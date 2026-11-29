@@ -655,6 +655,35 @@ public:
 };
 
 // ---------------------------------------------------------------------------
+// IsUndocking
+// ---------------------------------------------------------------------------
+
+/// Returns SUCCESS while an undock BackUp action (is_undock="true") is actively
+/// running (ctx->undocking_active, maintained by BackUp's onStart/onRunning/
+/// onHalted lifecycle). Pure read — no side effects on the context.
+///
+/// Used by LocalizationGuard and BoundaryGuard to exempt the blade-OFF undock
+/// reverse under command 1 so leaving the charger contacts under a dock canopy
+/// (poor GPS) or outside the mowing polygon does not cancel BackUp mid-reverse.
+/// Blade-ON mowing and mid-mow obstacle-recovery BackUp (is_undock=false) keep
+/// full guard protection.
+class IsUndocking : public BT::ConditionNode
+{
+public:
+  IsUndocking(const std::string& name, const BT::NodeConfig& config)
+      : BT::ConditionNode(name, config)
+  {
+  }
+
+  static BT::PortsList providedPorts()
+  {
+    return {};
+  }
+
+  BT::NodeStatus tick() override;
+};
+
+// ---------------------------------------------------------------------------
 // IsNewRain
 // ---------------------------------------------------------------------------
 

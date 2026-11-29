@@ -236,6 +236,10 @@ private:
 /// Input ports:
 ///   backup_dist  (double, default "0.5") – distance to reverse in metres.
 ///   backup_speed (double, default "0.15") – reverse speed in m/s.
+///   is_undock    (bool, default "false") – when true, maintains
+///                ctx->undocking_active for the lifetime of the action so
+///                LocalizationGuard and BoundaryGuard do not cancel the
+///                blade-off dock exit mid-reverse.
 class BackUp : public BT::StatefulActionNode
 {
 public:
@@ -250,7 +254,11 @@ public:
   static BT::PortsList providedPorts()
   {
     return {BT::InputPort<double>("backup_dist", 0.5, "Distance to reverse (m)"),
-            BT::InputPort<double>("backup_speed", 0.15, "Reverse speed (m/s)")};
+            BT::InputPort<double>("backup_speed", 0.15, "Reverse speed (m/s)"),
+            BT::InputPort<bool>(
+                "is_undock",
+                false,
+                "True when reversing off the dock (exempts LocalizationGuard/BoundaryGuard)")};
   }
 
   BT::NodeStatus onStart() override;
@@ -276,6 +284,7 @@ private:
   GoalHandle::SharedPtr goal_handle_;
   std::shared_future<WrappedResult> result_future_;
   bool result_requested_{false};
+  bool is_undock_{false};
 };
 
 // ---------------------------------------------------------------------------

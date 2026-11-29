@@ -973,6 +973,23 @@ struct BTContext
   /// docking_active is false there. See main_tree.xml BoundaryGuard.
   bool docking_active{false};
 
+  /// True while an undock BackUp action (is_undock="true") is actively running
+  /// (between onStart's RUNNING return and its terminal SUCCESS/FAILURE or a
+  /// parent halt). Maintained SOLELY by BackUp (onStart sets true when
+  /// is_undock is true, onRunning clears on any terminal status, onHalted
+  /// clears unconditionally) so the flag can never stick true.
+  ///
+  /// Consumed by IsUndocking, which LocalizationGuard and BoundaryGuard use to
+  /// EXEMPT the blade-off undock reverse under command 1: on the dock,
+  /// IsCharging short-circuits both guards, and the moment the robot backs off
+  /// the contacts (~10-20 cm) IsCharging drops while the robot is still in the
+  /// dock's GPS shadow (or outside the mowing polygon). Without this exemption,
+  /// LocalizationGuard/BoundaryGuard immediately halts BackUp and strands the
+  /// robot right in front of the dock instead of letting it reverse the full
+  /// undock_distance into open sky. Mid-mow obstacle recovery BackUp leaves
+  /// is_undock=false and keeps full guard protection.
+  bool undocking_active{false};
+
   // -----------------------------------------------------------------------
   // Docking point (set from parameter or service call)
   // -----------------------------------------------------------------------

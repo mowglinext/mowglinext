@@ -45,6 +45,7 @@ using mowgli_behavior::BTContext;
 using mowgli_behavior::IsBoundaryViolation;
 using mowgli_behavior::IsCommand;
 using mowgli_behavior::IsDocking;
+using mowgli_behavior::IsUndocking;
 
 // ---------------------------------------------------------------------------
 // Global ROS2 init/shutdown
@@ -152,6 +153,7 @@ protected:
     factory.registerNodeType<IsCommand>("IsCommand");
     factory.registerNodeType<IsBoundaryViolation>("IsBoundaryViolation");
     factory.registerNodeType<IsDocking>("IsDocking");
+    factory.registerNodeType<IsUndocking>("IsUndocking");
 
     // A ReactiveFallback returns SUCCESS when a whitelist child short-circuits
     // (i.e. BoundaryGuard is exempt / handler skipped), and FAILURE only when
@@ -168,6 +170,10 @@ protected:
             <Sequence name="DockTransitExempt">
               <IsCommand command="1"/>
               <IsDocking/>
+            </Sequence>
+            <Sequence name="UndockExempt">
+              <IsCommand command="1"/>
+              <IsUndocking/>
             </Sequence>
             <Inverter><IsBoundaryViolation/></Inverter>
             <AlwaysFailure/>
@@ -250,5 +256,21 @@ TEST_F(BoundaryGuardExemptTest, NoExemptionForUnrelatedCommandWithoutDocking)
   ctx->current_command = 4;  // COMMAND_S2 — not whitelisted
   ctx->docking_active = false;
   ctx->boundary_violation = true;
+  EXPECT_EQ(tick(), BT::NodeStatus::FAILURE);  // handler engaged
+}
+
+// Undock reverse (command 1, undocking_active, dock outside the perimeter)
+// MUST short-circuit BoundaryGuard so BackUp completes instead of cancelling
+// the instant IsCharging drops.
+TEST_F(BoundaryGuardExemptTest, ExemptsUndockReverseUnderCommand1)
+{
+  ctx->current_command = 1;
+  ctx->docking_active = false;
+  ctx->undocking_active = true;
+  ctx->boundary_violation = true;
+  EXPECT_EQ(tick(), BT::NodeStatus::SUCCESS);  // handler skipped
+
+  // Once undocking ends, boundary protection is immediately restored.
+  ctx->undocking_active = false;
   EXPECT_EQ(tick(), BT::NodeStatus::FAILURE);  // handler engaged
 }

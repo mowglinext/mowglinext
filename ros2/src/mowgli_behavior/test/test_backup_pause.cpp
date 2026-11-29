@@ -295,4 +295,84 @@ TEST_F(BackupPauseTest, AbortedGoalStillReturnsFailure)
   EXPECT_EQ(status, BT::NodeStatus::FAILURE);
 }
 
+TEST_F(BackupPauseTest, DefaultBackUpNeverSetsUndockingActive)
+{
+  EXPECT_FALSE(context->undocking_active);
+  ASSERT_EQ(tree->tickOnce(), BT::NodeStatus::RUNNING);
+  EXPECT_FALSE(context->undocking_active);
+  ASSERT_TRUE(spinUntil(
+      [this]
+      {
+        return goals.size() == 1 && responseReady();
+      }));
+  ASSERT_EQ(tree->tickOnce(), BT::NodeStatus::RUNNING);
+  EXPECT_FALSE(context->undocking_active);
+  tree->haltTree();
+  EXPECT_FALSE(context->undocking_active);
+}
+
+TEST_F(BackupPauseTest, UndockBackUpSetsAndClearsUndockingActiveOnSuccess)
+{
+  tree = std::make_unique<BT::Tree>(factory.createTreeFromText(
+      "<root BTCPP_format=\"4\"><BehaviorTree ID=\"Test\">"
+      "<BackUp backup_dist=\"{distance}\" backup_speed=\"0.15\" is_undock=\"true\"/>"
+      "</BehaviorTree></root>",
+      blackboard));
+
+  EXPECT_FALSE(context->undocking_active);
+  ASSERT_EQ(tree->tickOnce(), BT::NodeStatus::RUNNING);
+  EXPECT_TRUE(context->undocking_active);
+
+  ASSERT_TRUE(spinUntil(
+      [this]
+      {
+        return goals.size() == 1 && responseReady();
+      }));
+  ASSERT_EQ(tree->tickOnce(), BT::NodeStatus::RUNNING);
+  EXPECT_TRUE(context->undocking_active);
+
+  goals.front()->succeed(std::make_shared<Action::Result>());
+  BT::NodeStatus status = BT::NodeStatus::RUNNING;
+  ASSERT_TRUE(spinUntil(
+      [this, &status]
+      {
+        status = tree->tickOnce();
+        return status != BT::NodeStatus::RUNNING;
+      }));
+  EXPECT_EQ(status, BT::NodeStatus::SUCCESS);
+  EXPECT_FALSE(context->undocking_active);
+}
+
+TEST_F(BackupPauseTest, UndockBackUpClearsUndockingActiveOnHaltAndReject)
+{
+  tree = std::make_unique<BT::Tree>(factory.createTreeFromText(
+      "<root BTCPP_format=\"4\"><BehaviorTree ID=\"Test\">"
+      "<BackUp backup_dist=\"{distance}\" backup_speed=\"0.15\" is_undock=\"true\"/>"
+      "</BehaviorTree></root>",
+      blackboard));
+
+  // Halt before server acceptance must still clear undocking_active.
+  ASSERT_EQ(tree->tickOnce(), BT::NodeStatus::RUNNING);
+  EXPECT_TRUE(context->undocking_active);
+  tree->haltTree();
+  EXPECT_FALSE(context->undocking_active);
+  ASSERT_TRUE(spinUntil(
+      [this]
+      {
+        return canceling(1.0);
+      }));
+
+  // Rejected goal must clear undocking_active on FAILURE.
+  reject_goals = true;
+  ASSERT_EQ(tree->tickOnce(), BT::NodeStatus::RUNNING);
+  EXPECT_TRUE(context->undocking_active);
+  ASSERT_TRUE(spinUntil(
+      [this]
+      {
+        return responseReady();
+      }));
+  EXPECT_EQ(tree->tickOnce(), BT::NodeStatus::FAILURE);
+  EXPECT_FALSE(context->undocking_active);
+}
+
 }  // namespace

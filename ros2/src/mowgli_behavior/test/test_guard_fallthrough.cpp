@@ -318,6 +318,7 @@ BT::Tree MakeProductionLocalizationTree(BT::BehaviorTreeFactory& factory,
   factory.registerNodeType<IsCharging>("IsCharging");
   factory.registerNodeType<IsCommand>("IsCommand");
   factory.registerNodeType<mowgli_behavior::IsDocking>("IsDocking");
+  factory.registerNodeType<mowgli_behavior::IsUndocking>("IsUndocking");
   factory.registerNodeType<IsLocalizationDegraded>("IsLocalizationDegraded");
   factory.registerSimpleAction("MarkGuardHalt",
                                [](BT::TreeNode&)
@@ -423,6 +424,39 @@ TEST(GuardFallthroughTest, ProductionLocalizationGuardHonoursStopButStillGatesNe
   EXPECT_EQ(tree.tickOnce(), BT::NodeStatus::SUCCESS);
   EXPECT_EQ(probe.main_ticks, 2);
   EXPECT_EQ(ctx->current_command, 1);
+}
+
+// Regression: when leaving the dock with poor GPS (under a canopy or beside a
+// wall), IsCharging drops ~10-20 cm off the contacts while localization_degraded
+// is already latched. LocalizationGuard must exempt the blade-off undock BackUp
+// (command 1 + undocking_active) so the mower finishes reversing into open sky,
+// then engage WAITING_FOR_RTK as soon as the reverse completes if GPS is still
+// degraded.
+TEST(GuardFallthroughTest, ProductionLocalizationGuardExemptsUndockReverse)
+{
+  auto ctx = MakeContext("test_undock_during_degraded_gps");
+  ctx->current_command = 1;
+  ctx->latest_power.charger_enabled = false;
+  ctx->localization_degraded = true;
+  ctx->undocking_active = true;
+
+  LocalizationProbe probe;
+  BT::BehaviorTreeFactory factory;
+  auto tree = MakeProductionLocalizationTree(factory, ctx, probe);
+
+  // While BackUp(is_undock="true") is running, LocalizationGuard short-circuits.
+  EXPECT_EQ(tree.tickOnce(), BT::NodeStatus::SUCCESS);
+  EXPECT_EQ(probe.main_ticks, 1);
+  EXPECT_EQ(probe.wait_statuses, 0);
+  EXPECT_EQ(probe.stop_ticks, 0);
+
+  // Once the undock reverse completes, degraded GPS halts mowing as usual.
+  ctx->undocking_active = false;
+  EXPECT_EQ(tree.tickOnce(), BT::NodeStatus::FAILURE);
+  EXPECT_EQ(probe.main_ticks, 1);
+  EXPECT_EQ(probe.wait_statuses, 1);
+  EXPECT_EQ(probe.stop_ticks, 1);
+  EXPECT_EQ(probe.blade_off_ticks, 1);
 }
 
 // Every guard that must BLOCK MainLogic while its fault holds. Nav2ResumeGuard

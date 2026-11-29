@@ -451,6 +451,16 @@ BT::NodeStatus IsDocking::tick()
 }
 
 // ---------------------------------------------------------------------------
+// IsUndocking
+// ---------------------------------------------------------------------------
+
+BT::NodeStatus IsUndocking::tick()
+{
+  auto ctx = config().blackboard->get<std::shared_ptr<BTContext>>("context");
+  return ctx->undocking_active ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
+}
+
+// ---------------------------------------------------------------------------
 // IsNewRain
 // ---------------------------------------------------------------------------
 

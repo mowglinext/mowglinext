@@ -525,6 +525,7 @@ public:
             BT::InputPort<std::string>("dock_type"),
             BT::InputPort<double>("backup_dist"),
             BT::InputPort<double>("backup_speed"),
+            BT::InputPort<bool>("is_undock", false, "undock"),
             BT::InputPort<double>("duration_sec")};
   }
   BT::NodeStatus onStart() override

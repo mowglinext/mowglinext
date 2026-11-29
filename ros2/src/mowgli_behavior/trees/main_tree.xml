@@ -226,6 +226,18 @@
           <IsCommand command="1"/>
           <IsDocking/>
         </Sequence>
+        <!-- Short-circuit the BLADE-OFF undock reverse under COMMAND_START (1).
+             The dock sits at/outside the perimeter: on the contacts IsCharging
+             exempts this guard, and the moment BackUp clears the contacts the
+             robot is still outside the boundary until the reverse completes.
+             SAFETY: IsUndocking is true ONLY while a BackUp with
+             is_undock="true" runs (blade OFF, bounded to undock_distance);
+             mid-mow obstacle-recovery BackUp leaves is_undock="false" and
+             FollowStrip never sets it. -->
+        <Sequence name="UndockExempt">
+          <IsCommand command="1"/>
+          <IsUndocking/>
+        </Sequence>
         <!-- Same blade-OFF dock transit while COMMAND_GOTO (9) is still set:
              GotoLowBatteryHandler, or CriticalBatteryDock entered during a
              GOTO. IsDocking is false during the GOTO transit itself, so the
@@ -340,6 +352,22 @@
         <Sequence name="LocDockTransitExempt">
           <IsCommand command="1"/>
           <IsDocking/>
+        </Sequence>
+        <!-- Short-circuit the BLADE-OFF undock reverse under COMMAND_START (1).
+             Under a dock canopy or beside a wall, GNSS accuracy is often above
+             loc_gnss_acc_pause_m while parked, so localization_degraded is
+             already latched. PreFlightCheck deliberately allows undocking on
+             DGPS/Float so the robot can back out into open sky to acquire RTK
+             Fixed; without this exemption, IsCharging dropping ~10-20 cm off
+             the contacts immediately triggers WAITING_FOR_RTK and cancels
+             BackUp mid-reverse, stranding the mower in the dock's GPS shadow.
+             /backup runs on continuous odom (wheel+gyro) and needs no GPS.
+             Once BackUp finishes, IsUndocking clears and WaitForGpsFix /
+             LocalizationGuard take over before any navigation or blade-on
+             mowing. -->
+        <Sequence name="LocUndockExempt">
+          <IsCommand command="1"/>
+          <IsUndocking/>
         </Sequence>
         <Sequence name="LocGotoDockTransitExempt">
           <IsCommand command="9"/>
@@ -657,7 +685,7 @@
                       <Sequence>
                         <IsResumeUndockAllowed max_attempts="3"/>
                         <PublishHighLevelStatus state="2" state_name="RESUMING_UNDOCKING"/>
-                        <BackUp backup_dist="{undock_distance}" backup_speed="{undock_speed}"/>
+                        <BackUp backup_dist="{undock_distance}" backup_speed="{undock_speed}" is_undock="true"/>
                         <PublishHighLevelStatus state="2" state_name="MOWING"/>
                       </Sequence>
                     </ReactiveSequence>
@@ -789,7 +817,7 @@
                    given distance. undock_distance must be > 0.5 m so
                    CalibrateHeadingFromUndock has enough GPS displacement
                    to resolve the initial heading accurately. -->
-              <BackUp backup_dist="{undock_distance}" backup_speed="{undock_speed}"/>
+              <BackUp backup_dist="{undock_distance}" backup_speed="{undock_speed}" is_undock="true"/>
               <!-- Wait for RTK Fixed after undock. The dock often has a
                    metal canopy that attenuates GPS; once the robot is 2 m
                    out the F9P should re-acquire quickly. Timeout proceeds
@@ -819,7 +847,7 @@
                   <RemainingUndockDistance undock_distance="{undock_distance}"
                                            remaining="{undock_remaining}"/>
                 </Inverter>
-                <BackUp backup_dist="{undock_remaining}" backup_speed="{undock_speed}"/>
+                <BackUp backup_dist="{undock_remaining}" backup_speed="{undock_speed}" is_undock="true"/>
               </Fallback>
               <WaitForGpsFix timeout_sec="20.0" min_fix_type="4"/>
               <PublishHighLevelStatus state="2" state_name="CALIBRATING_HEADING"/>
@@ -837,7 +865,7 @@
               <PublishHighLevelStatus state="2" state_name="UNDOCKING"/>
               <RecordUndockStart/>
               <ClearCostmap/>
-              <BackUp backup_dist="{undock_distance}" backup_speed="{undock_speed}"/>
+              <BackUp backup_dist="{undock_distance}" backup_speed="{undock_speed}" is_undock="true"/>
               <WaitForGpsFix timeout_sec="20.0" min_fix_type="4"/>
               <PublishHighLevelStatus state="2" state_name="CALIBRATING_HEADING"/>
               <CalibrateHeadingFromUndock min_displacement_m="0.5"/>
@@ -952,7 +980,7 @@
                                  uses geometric distance to dock pose which fails with
                                  RTK drift near the dock canopy. BackUp reliably reverses
                                  off the dock via Nav2 behavior_server. -->
-                            <BackUp backup_dist="{undock_distance}" backup_speed="{undock_speed}"/>
+                            <BackUp backup_dist="{undock_distance}" backup_speed="{undock_speed}" is_undock="true"/>
                             <Sequence>
                               <RecordResumeUndockFailure/>
                               <ClearCommand/>
@@ -1070,7 +1098,7 @@
                    uses geometric distance to dock pose which fails with
                    RTK drift near the dock canopy. BackUp reliably reverses
                    off the dock via Nav2 behavior_server. -->
-              <BackUp backup_dist="{undock_distance}" backup_speed="{undock_speed}"/>
+              <BackUp backup_dist="{undock_distance}" backup_speed="{undock_speed}" is_undock="true"/>
                     <Sequence>
                       <RecordResumeUndockFailure/>
                       <ClearCommand/>

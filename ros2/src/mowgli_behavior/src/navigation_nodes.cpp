@@ -827,8 +827,10 @@ BT::NodeStatus BackUp::onStart()
 
   double dist = 0.5;
   double speed = 0.15;
+  is_undock_ = false;
   getInput("backup_dist", dist);
   getInput("backup_speed", speed);
+  getInput("is_undock", is_undock_);
 
   auto goal_msg = BackUpAction::Goal{};
   // BackUp target is negative X (reverse) in base_link frame
@@ -861,6 +863,10 @@ BT::NodeStatus BackUp::onStart()
   goal_handle_future_ = action_client_->async_send_goal(goal_msg, options);
   goal_handle_ = nullptr;
   result_requested_ = false;
+  if (is_undock_)
+  {
+    ctx->undocking_active = true;
+  }
   return BT::NodeStatus::RUNNING;
 }
 
@@ -879,6 +885,11 @@ BT::NodeStatus BackUp::onRunning()
     if (!goal_handle_)
     {
       RCLCPP_ERROR(ctx->node->get_logger(), "BackUp: goal rejected");
+      if (is_undock_)
+      {
+        ctx->undocking_active = false;
+        is_undock_ = false;
+      }
       return BT::NodeStatus::FAILURE;
     }
   }
@@ -893,6 +904,12 @@ BT::NodeStatus BackUp::onRunning()
   if (result_future_.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready)
   {
     return BT::NodeStatus::RUNNING;
+  }
+
+  if (is_undock_)
+  {
+    ctx->undocking_active = false;
+    is_undock_ = false;
   }
 
   auto wrapped = result_future_.get();
@@ -916,6 +933,12 @@ BT::NodeStatus BackUp::onRunning()
 
 void BackUp::onHalted()
 {
+  auto ctx = config().blackboard->get<std::shared_ptr<BTContext>>("context");
+  if (is_undock_)
+  {
+    ctx->undocking_active = false;
+    is_undock_ = false;
+  }
   GoalHandle::SharedPtr handle;
   if (goal_dispatch_)
   {
@@ -925,7 +948,6 @@ void BackUp::onHalted()
   }
   if (handle)
   {
-    auto ctx = config().blackboard->get<std::shared_ptr<BTContext>>("context");
     cancelGoalQuietly(action_client_, handle, ctx->node->get_logger(), "BackUp");
     RCLCPP_INFO(ctx->node->get_logger(), "BackUp: halted, goal cancelled");
   }
