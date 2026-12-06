@@ -1,0 +1,73 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+
+      {
+      "name": "Mowgli: debug_mode",
+      "type": "ros2",
+      "request": "launch",
+      "target": "${workspaceFolder}/ros2/src/mowgli_bringup/launch/sim_full_system.launch.py",
+ //    "target": "mowgli_bringup",
+ //     "launchFile": "sim_full_system.launch.py",
+      "arguments": ["use_lidar:=false","headless:=false","debug_mode:=true"],
+      "launch": [
+        "webots",
+        "webots-controller",
+        "rviz",
+        "rviz2",
+        "sim_wheel_slip",
+        "obstacle_tracker_node",
+        "sim_imu_noise",
+        "sim_imu_bias",
+        "ros2_supervisor",
+        "sim_navsat_rtk_fix",
+        "twist_mux",
+        "wait_for_tf",
+        "empty_static_map_pub",
+        "controller_server", 
+        "smoother_server", 
+        "planner_server", 
+        "collision_monitor", 
+        "bt_navigator",
+        "waypoint_follower", 
+        "cog_to_imu",
+    ],
+ 
+    }
+
+   ]
+}
+
+
+ /*   {
+       "name": "1. [Background] Simulation ROS 2",
+      "type": "ros2",
+      "request": "launch",
+      "target": "${workspaceFolder}/ros2/src/mowgli_bringup/launch/sim_full_system.launch.py",
+     // "arguments": ["use_lidar:=false", "headless:=false", "use_sim:=false","use_sim_time:=false"],
+      "arguments": ["use_lidar:=false", "headless:=false","debug_mode:=true"],
+     "launch": [
+      //  "foxglove_bridge",
+        "robot_state_publisher",
+        "gps_dock_detection_node",
+        "static_transform_publisher",
+         "docking_server",
+        "coverage_server",
+        "map_server_node",
+        "fusion_graph_node",
+        "diagnostics_node",
+         "navsat_to_absolute_pose_node",
+        "sim_actuation_node"
+],
+      "attachDebugger": [
+        "behavior_server",
+        "map_server_node",
+        "behavior_tree_node",
+        "fake_hardware_bridge_node",
+         ],
+      
+      "env": {
+      "RCUTILS_LOGGING_BUFFERED_STREAM": "1",
+      "ROS_LOG_DIR": "${workspaceFolder}/.vscode/ros_logs"
+}
+    },*/

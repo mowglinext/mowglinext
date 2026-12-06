@@ -59,6 +59,20 @@
         </Sequence>
       </Fallback>
 
+      <!-- Initial telemetry is a readiness event, not a timeout. Until the
+           first usable Power sample, battery/charger defaults say nothing
+           about whether it is safe to dock, undock or seed heading. Keep this
+           before every motion-capable guard; emergency handling stays first. -->
+      <ReactiveFallback name="InitialPowerGuard">
+        <HasPowerSample/>
+        <Sequence name="WaitingForPower">
+          <SetMowerEnabled enabled="false"/>
+          <StopMoving/>
+          <PublishHighLevelStatus state="1" state_name="WAITING_FOR_POWER"/>
+          <AlwaysFailure/>
+        </Sequence>
+      </ReactiveFallback>
+
       <!-- ================================================================
            GUARD 1.5: Sensor safety (SAFETY_REVIEW_2026-07-23 A-C2 + A-H1)
            Two faults, one response — halt mowing with the blade OFF:
@@ -79,6 +93,13 @@
            the operator is the safety in manual modes. Firmware remains the
            sole hard e-stop authority (invariant 9); this guard is the
            software-side blade-off that was missing.
+           The halt is a PAUSE, not a failure: MarkGuardHalt flags the
+           interrupted pass so GetNextUnmowedArea does not charge the
+           re-dispatch to the per-area no-progress budget. Field 2026-09-07/08:
+           a flaky LiDAR serial link tripped IsScanStale every few seconds and
+           three halts in 25 s exhausted the five attempts — the mow
+           "completed" with 0 swaths. A permanently dead scanner is still held
+           here, blade off, for as long as the fault lasts.
            ================================================================ -->
       <ReactiveFallback name="SensorSafetyGuard">
         <IsCharging/>
@@ -89,7 +110,17 @@
         <IsCommand command="6"/>
         <Inverter>
           <Fallback name="SensorFault">
-            <IsScanStale max_age_sec="1.0"/>
+            <!-- 20 s (was 1.0 — field 2026-09-12): a 1–2 s LiDAR dropout every
+                 15–20 s halted the Root each time (replan + transit + spin-up)
+                 and the robot never mowed. Short dropouts are now handled
+                 INSIDE FollowStrip (scan_pause.hpp: blade OFF at 1.0 s, goal
+                 kept, blade back after 0.5 s of fresh scans; collision_monitor's
+                 source_timeout 1.5 s already holds the wheels). This Root halt
+                 is the second stage, for a scanner that is really gone. Must
+                 stay UNDER controller_server's movement_time_allowance (30 s)
+                 so a long outage ends in this clean cursor resume, not in FTC's
+                 "Failed to make progress" abort. -->
+            <IsScanStale max_age_sec="20.0"/>
             <!-- 60 s (was 15 — field 2026-07-23): must exceed IsObstacleStuck's
                  full backoff sequence (~45-50 s) or this guard preempts the
                  recovery machinery. Freshness-gated (max_state_age_sec) so a
@@ -98,6 +129,13 @@
           </Fallback>
         </Inverter>
         <Sequence name="SensorFaultHandler">
+          <!-- FIRST child on purpose: the Root is already halted the tick
+               this handler starts, but the ReactiveFallback halts this
+               Sequence the moment the fault clears — a sub-1.5 s blip would
+               never get past StopMoving (0.5 s) + WaitForDuration (1 s) to a
+               marker placed at the end, and the pass would be charged after
+               all. Pure context write, no motion; idempotent across re-ticks. -->
+          <MarkGuardHalt reason="scan_stale"/>
           <SetMowerEnabled enabled="false"/>
           <StopMoving/>
           <WaitForDuration duration_sec="1.0"/>
@@ -133,6 +171,14 @@
              drift on idle can falsely put the reported pose outside the
              polygon. No reason to run any boundary handler in that state. -->
         <IsCharging/>
+        <!-- No autonomous motion exists in IDLE (0) or operator STOP (8).
+             A mower can be parked outside an area without charger contact;
+             GPS drift must not start boundary recovery or publish an
+             AUTONOMOUS status in either state. Recheck these on every tick
+             so STOP also cancels an in-progress recovery. A later START
+             still passes through the full boundary guard. -->
+        <IsCommand command="0"/>
+        <IsCommand command="8"/>
         <!-- Short-circuit during manual mowing (COMMAND_MANUAL_MOW = 7),
              the WHOLE area-recording lifecycle (COMMAND_RECORD_AREA = 3,
              COMMAND_RECORD_FINISH = 5, COMMAND_RECORD_CANCEL = 6), and going
@@ -256,9 +302,22 @@
            operator-supervised; HOME + the blade-off dock transit must not
            be stranded mid-return by a GPS outage (docking itself is
            charger-detection based).
+           Like SensorSafetyGuard, this pause must never FAIL the mow:
+           MarkGuardHalt flags the interrupted pass so GetNextUnmowedArea
+           re-dispatches the area without charging its no-progress budget
+           (field 2026-09-07/08 — repeated "Localization degraded … pausing"
+           halts retired the area at 0 swaths).
            ================================================================ -->
       <ReactiveFallback name="LocalizationGuard">
         <IsCharging/>
+        <!-- No autonomous mission exists in IDLE (0) or operator STOP (8).
+             Let MainLogic publish the idle/stop state even if GPS degrades.
+             Otherwise this handler falsely publishes AUTONOMOUS and the GUI
+             announces a new mow while the wheels and blade remain stopped.
+             Re-evaluate these before the handler so STOP also interrupts an
+             existing RTK wait; a subsequent START still needs healthy GPS. -->
+        <IsCommand command="0"/>
+        <IsCommand command="8"/>
         <IsCommand command="7"/>
         <IsCommand command="3"/>
         <IsCommand command="5"/>
@@ -275,6 +334,11 @@
              tick, so the guard releases within one tick of the hysteresis
              clearing and the resume-cursor machinery continues the strip. -->
         <Sequence name="LocalizationDegradedHandler">
+          <!-- FIRST child, same reasoning as SensorFaultHandler: the
+               ReactiveFallback halts this Sequence as soon as σ recovers, so
+               a marker after the 2 s WaitForDuration would miss every short
+               pause. Pure context write, no motion; idempotent. -->
+          <MarkGuardHalt reason="localization_degraded"/>
           <SetMowerEnabled enabled="false"/>
           <StopMoving/>
           <PublishHighLevelStatus state="2" state_name="WAITING_FOR_RTK"/>
@@ -296,6 +360,67 @@
                re-entered from the top instead of resuming the strip
                (issues #459, #445). The stop + blade-off + status above
                still run every tick before this. -->
+          <AlwaysFailure/>
+        </Sequence>
+      </ReactiveFallback>
+
+      <!-- ================================================================
+           GUARD 2c: Repeat-dig obstruction (reactive)
+           The hardware bridge latches /hardware_bridge/dig_escalated after
+           dig_escalate_count dig latches inside dig_escalate_radius_m within
+           dig_escalate_window_s. That is NOT a dig to route around, it is an
+           obstruction the robot cannot resolve on its own.
+
+           Field capture 2026-09-04 (issue #500): the robot wedged against a
+           physical object and latched SEVENTEEN times — five of them in 23 s
+           inside a 6 cm square around (-5.39, 11.85) — then kept latching for
+           5.5 more minutes while the chassis crawled 20 cm, with the blade
+           RPM collapsing to 0 and recovering repeatedly. The bridge's
+           per-event response is correct and unchanged (hard stop on the wire
+           + bounded reverse), and FollowStrip's dig skip zone keeps the
+           coverage path out of the spot (dig_skip.hpp), but neither can break
+           this loop: the robot is not re-entering a known cell, the next
+           planned manoeuvre simply aims it back at the same physical object.
+
+           So the mission has to stop, which is THIS layer's job — the bridge
+           only ever reduces motion and deliberately commands nothing extra.
+           Exemptions mirror BoundaryGuard: on the charger the latch is
+           already cleared; command 0 has no mission to stop; HOME (2) and the
+           manual/recording modes (3/5/6/7) are how the operator recovers the
+           robot and must never be blocked by this guard.
+           ================================================================ -->
+      <ReactiveFallback name="DigObstructionGuard">
+        <IsCharging/>
+        <IsCommand command="0"/>
+        <IsCommand command="2"/>
+        <IsCommand command="3"/>
+        <IsCommand command="5"/>
+        <IsCommand command="6"/>
+        <IsCommand command="7"/>
+        <Inverter><IsDigEscalated/></Inverter>
+
+        <!-- Blade off, wheels stopped, operator-visible reason. state="1"
+             (IDLE) is deliberate: the firmware turns it into a wheel + blade
+             hard stop for as long as the hold lasts. The bridge clears the
+             latch when the robot reaches the charger OR once the fused pose
+             is 2x dig_escalate_radius_m away from the escalation point, so
+             the robot holds here until the operator recalls it (COMMAND_HOME —
+             always plannable, a dig never stamps a keepout), lifts it clear,
+             or acknowledges the hold through ~/clear_dig_escalation (the
+             GUI's Play does that, with a confirmation) — then one more dig
+             at the spot re-escalates at once. Nothing here releases it, so
+             it cannot quietly resume into the same object. -->
+        <Sequence name="DigObstructionHandler">
+          <SetMowerEnabled enabled="false"/>
+          <StopMoving/>
+          <PublishHighLevelStatus state="1" state_name="DIG_OBSTRUCTION"/>
+          <WaitForDuration duration_sec="5.0"/>
+          <!-- Terminate with FAILURE so the Root ReactiveSequence is halted
+               before MainLogic while the latch holds — same contract as
+               EmergencyGuard / BoundaryGuard / LocalizationGuard. Without it
+               the wait returns SUCCESS and the tree re-enters MowingSequence
+               from its first node every 5 s, which is precisely the
+               reverse-and-retry loop this guard exists to end. -->
           <AlwaysFailure/>
         </Sequence>
       </ReactiveFallback>
@@ -365,67 +490,177 @@
              with FAILURE so the undock/resume tail is skipped.
              ============================================================ -->
         <Sequence name="CriticalBatteryDock">
-          <IsBatteryLow threshold="{battery_critical_pct}" voltage_threshold="{battery_critical_voltage}"/>
-          <SetMowerEnabled enabled="false"/>
-          <StopMoving/>
-          <PublishHighLevelStatus state="2" state_name="CRITICAL_BATTERY_DOCKING"/>
-          <SaveObstacles/>
-          <ClearCostmap/>
-          <Fallback name="CriticalNavOrStop">
-            <DockRobot dock_id="home_dock" dock_type="simple_charging_dock"/>
-            <!-- Docking failed — stay stopped, battery is critical -->
+          <!-- Re-enter either battery-driven charge hold after a guard halt
+               or reboot. Recovery shares the critical charging status even
+               when the original entry was the normal low-battery guard. -->
+          <Fallback name="CriticalBatteryLowOrDockFailureLatched">
+            <!-- A pending charge alone never moves an idle mower: it needs
+                 an active mow (START) or a battery still at/below the low
+                 threshold. Boot drops a saved pending flag unless the mow is
+                 auto-continued, and HOME/STOP/RECORD/MANUAL/EndSession clear
+                 it (docs/BATTERY_DOCK_RECOVERY.md, "Operator control"). -->
+            <Sequence name="BatteryChargePendingAuthorized">
+              <IsBatteryChargePending/>
+              <Fallback>
+                <IsCommand command="1"/>
+                <NeedsDocking threshold="{battery_low_pct}"/>
+              </Fallback>
+            </Sequence>
+            <IsCriticalDockFailureLatched/>
+            <IsBatteryLow threshold="{battery_critical_pct}" voltage_threshold="{battery_critical_voltage}"/>
+          </Fallback>
+          <!-- Once STOP is observed after docking, keep the stopped mower out
+               of this higher-priority branch on later root ticks. The same
+               gate is below the DockRobot action, so STOP during the safety
+               transit cannot cancel docking. -->
+          <Inverter name="CriticalChargeStopNotLatched">
+            <IsCriticalChargeStopHeld latch_current_stop="false"/>
+          </Inverter>
+          <SetBatteryChargePending pending="true"/>
+          <!-- After one failed critical docking attempt, hold in an explicit
+               failure state until a retry command or physical charger contact.
+               Check this before publishing docking status or attempting motion. -->
+          <Fallback name="CriticalDockRetryGate">
             <Sequence>
+              <!-- Charger contact wins over navigation and a saved failure
+                   latch. Recheck while DockRobot runs so contact halts it. -->
+              <ReactiveFallback name="CriticalDockOrCharging">
+                <ConfirmChargingDock/>
+                <Sequence>
+                  <Inverter><IsCriticalDockFailureLatched/></Inverter>
+                  <SetMowerEnabled enabled="false"/>
+                  <StopMoving/>
+                  <PublishHighLevelStatus state="2" state_name="CRITICAL_BATTERY_DOCKING"/>
+                  <SaveObstacles/>
+                  <ClearCostmap/>
+                  <Fallback name="CriticalNavOrStop">
+                    <DockRobot dock_id="home_dock" dock_type="simple_charging_dock"/>
+                    <!-- Docking failed — stay stopped, battery is critical -->
+                    <Sequence>
+                      <PublishHighLevelStatus state="0" state_name="CRITICAL_BATTERY_NAV_FAILED"/>
+                      <LatchCriticalDockFailure/>
+                      <AlwaysSuccess/>
+                    </Sequence>
+                  </Fallback>
+                </Sequence>
+              </ReactiveFallback>
+              <IfThenElse name="CriticalDockSucceededOrStayStopped">
+                <IsLastDockSucceeded/>
+                <Sequence>
+                  <!-- Hold on the charger until the pack charges to the resume level
+                         (battery_full_pct, 95 %). Each 5 s wait re-ticks the loop so a
+                         fresh battery sample is sampled; the AUTO-resume branch exits
+                         the loop only once BOTH IsBatteryAbove AND IsChargeCurrentBelow
+                         clear — battery_percent is derived from raw pack voltage, which
+                         reads well above the true state of charge for the whole CC/CV
+                         charge while the charger is pushing current in, so voltage alone
+                         can cross battery_full_pct long before the pack is genuinely full
+                         (see condition_nodes.hpp IsChargeCurrentBelow). A stalled charger trips
+                         IsChargingProgressing → CriticalChargerFailed, which ends the
+                         session and aborts the branch so we don't sit here forever.
+                         IsChargingProgressing gets full_pct because waiting for the
+                         current taper means waiting through the CV tail, where the
+                         voltage-derived percentage is flat by construction; it must
+                         not read that as a dead charger (charge_progress.hpp).
+
+                         MANUAL RESUME: the operator can press Play (COMMAND_START)
+                         during this hold to resume the mow before the pack is full.
+                         The handler flags it and IsManualResumeRequested consumes it —
+                         but it is honoured ONLY above battery_manual_resume_pct
+                         (battery_manual_resume_percent, default 30 %); below the floor
+                         the request is refused (WARN) and the hold continues, so a
+                         critical pack can never be forced back onto the lawn. The
+                         5 s tick keeps a Play press from waiting up to a full 30 s.
+
+                         BOUND: 5760 attempts x 5.0 s = 8 h (unchanged from the former
+                         960 x 30 s). -->
+                  <PublishHighLevelStatus state="1" state_name="CRITICAL_BATTERY_CHARGING"/>
+                  <!-- STOP is accepted only after docking completed and the charge hold
+                         is active. It fails this sequence immediately, so MainLogic
+                         reaches StopHoldSequence without the undock/resume tail. Keep it
+                         here rather than before DockRobot: critical docking remains a
+                         safety action, not a casually cancellable transit. -->
+                  <ReactiveSequence name="CriticalChargeHold">
+                    <Inverter name="CriticalChargeHoldNotStopped">
+                      <IsCriticalChargeStopHeld latch_current_stop="true"/>
+                    </Inverter>
+                    <Fallback name="CriticalChargeOrAbort">
+                      <RetryUntilSuccessful num_attempts="5760">
+                        <Sequence>
+                          <IsChargingProgressing full_pct="{battery_full_pct}"/>
+                          <Fallback>
+                            <Sequence>
+                              <IsBatteryAbove threshold="{battery_full_pct}"/>
+                              <IsChargeCurrentBelow threshold="{battery_charge_tail_current_a}"/>
+                            </Sequence>
+                            <IsManualResumeRequested min_battery_pct="{battery_manual_resume_pct}"/>
+                            <Sequence>
+                              <WaitForDuration duration_sec="5.0"/>
+                              <AlwaysFailure/>
+                            </Sequence>
+                          </Fallback>
+                        </Sequence>
+                      </RetryUntilSuccessful>
+                      <!-- Charger looks dead — END the session (never resume mowing on a
+                           critical pack) and terminate this branch with FAILURE so the
+                           undock/resume tail below is skipped and the robot stays docked
+                           in a settled state instead of a frozen one. -->
+                      <Sequence name="CriticalChargerFailed">
+                        <PublishHighLevelStatus state="1" state_name="CHARGER_FAILED"/>
+                        <SetBatteryChargePending pending="false"/>
+                        <SetStopReason reason="CHARGER_FAILED" detail="The mower reached the dock but never started charging."/>
+                        <EndSession/>
+                        <ClearCommand/>
+                        <AlwaysFailure/>
+                      </Sequence>
+                    </Fallback>
+                  </ReactiveSequence>
+                  <SetBatteryChargePending pending="false"/>
+                  <!-- Recovered to the resume level — AUTO-CONTINUE. Undock (BackUp,
+                         not opennav UndockRobot: isDocked() is fragile with RTK drift at
+                         the dock) and fall through WITHOUT EndSession/ClearCommand, so
+                         current_command stays 1 and MowingSequence resumes coverage from
+                         the saved cursor on the next tick. Mirrors BatteryGuard's tail. -->
+                  <!-- Critical docking protects every command, including IDLE.
+                       Only an active mow authorizes the recovery motion. The
+                       reactive gate also cancels an undock on a new command. -->
+                  <ReactiveSequence name="CriticalResumeMow">
+                    <IsCommand command="1"/>
+                    <Sequence>
+                      <IsResumeUndockAllowed max_attempts="3"/>
+                      <PublishHighLevelStatus state="2" state_name="RESUMING_UNDOCKING"/>
+                      <BackUp backup_dist="{undock_distance}" backup_speed="{undock_speed}"/>
+                      <PublishHighLevelStatus state="2" state_name="MOWING"/>
+                    </Sequence>
+                  </ReactiveSequence>
+                </Sequence>
+                <AlwaysSuccess/>
+              </IfThenElse>
+            </Sequence>
+            <Sequence name="CriticalDockFailureLatched">
+              <IsCriticalDockFailureLatched/>
               <PublishHighLevelStatus state="0" state_name="CRITICAL_BATTERY_NAV_FAILED"/>
               <AlwaysSuccess/>
             </Sequence>
           </Fallback>
-          <!-- Hold on the charger until the pack charges to the resume level
-               (battery_full_pct, 95 %). Each 30 s wait re-ticks the loop so a
-               fresh battery sample is sampled; IsBatteryAbove exits the loop
-               the moment we clear battery_full_pct. A stalled charger trips
-               IsChargingProgressing → CriticalChargerFailed, which ends the
-               session and aborts the branch so we don't sit here forever. -->
-          <PublishHighLevelStatus state="1" state_name="CRITICAL_BATTERY_CHARGING"/>
-          <Fallback name="CriticalChargeOrAbort">
-            <RetryUntilSuccessful num_attempts="960">
-              <Sequence>
-                <IsChargingProgressing/>
-                <Fallback>
-                  <IsBatteryAbove threshold="{battery_full_pct}"/>
-                  <Sequence>
-                    <WaitForDuration duration_sec="30.0"/>
-                    <AlwaysFailure/>
-                  </Sequence>
-                </Fallback>
-              </Sequence>
-            </RetryUntilSuccessful>
-            <!-- Charger looks dead — END the session (never resume mowing on a
-                 critical pack) and terminate this branch with FAILURE so the
-                 undock/resume tail below is skipped and the robot stays docked
-                 in a settled state instead of a frozen one. -->
-            <Sequence name="CriticalChargerFailed">
-              <PublishHighLevelStatus state="1" state_name="CHARGER_FAILED"/>
-              <EndSession/>
-              <ClearCommand/>
-              <AlwaysFailure/>
-            </Sequence>
-          </Fallback>
-          <!-- Recovered to the resume level — AUTO-CONTINUE. Undock (BackUp,
-               not opennav UndockRobot: isDocked() is fragile with RTK drift at
-               the dock) and fall through WITHOUT EndSession/ClearCommand, so
-               current_command stays 1 and MowingSequence resumes coverage from
-               the saved cursor on the next tick. Mirrors BatteryGuard's tail. -->
-          <IsResumeUndockAllowed max_attempts="3"/>
-          <PublishHighLevelStatus state="2" state_name="RESUMING_UNDOCKING"/>
-          <BackUp backup_dist="{undock_distance}" backup_speed="{undock_speed}"/>
-          <PublishHighLevelStatus state="2" state_name="MOWING"/>
         </Sequence>
 
         <!-- ============================================================
              b. Mowing (COMMAND_START = 1)
              ============================================================ -->
-        <Sequence name="MowingSequence">
+        <!-- Re-check the operator command throughout startup as well as coverage.
+             Keep the work in a memory Sequence so completed preflight/undock
+             steps are not replayed while a later action is RUNNING. -->
+        <ReactiveSequence name="MowingSequence">
           <IsCommand command="1"/>
+          <!-- A restored charge sample can arrive while startup is already
+               running. Yield to shared battery recovery before undocking.
+               Preserve an in-flight low-battery safety docking action. -->
+          <Fallback name="MowChargeRecoveryGate">
+            <Inverter><IsBatteryChargePending/></Inverter>
+            <IsDocking/>
+          </Fallback>
+          <Sequence name="MowingAction">
 
           <!-- Wait for Nav2 to be fully active. Polled check: finishes in
                ~50 ms once the four lifecycle_manager_navigation nodes
@@ -467,6 +702,10 @@
                  cycle does not re-trigger the forward drive mid-session. -->
             <Sequence name="NotDockedBranch">
               <Inverter><IsCharging/></Inverter>
+              <!-- Never while an undock reverse is unfinished: the robot
+                   then still faces the dock, and this 1 m FORWARD drive
+                   would push it back onto it (ResumeInterruptedUndock). -->
+              <Inverter><IsUndockInterrupted/></Inverter>
               <PublishHighLevelStatus state="2" state_name="CALIBRATING_HEADING"/>
               <SeedYawFromMotion distance_m="1.0" speed_ms="0.2" timeout_sec="30.0"/>
               <!-- Drop stale obstacle marks projected during the pre-seed
@@ -536,10 +775,32 @@
                    cleared before navigation starts. -->
               <ClearCostmap/>
             </Sequence>
+            <!-- Off the dock with the undock reverse unfinished (Pause,
+                 emergency or a failed BackUp after RecordUndockStart):
+                 finish the reverse — only what is left of undock_distance
+                 from the recorded start — then calibrate as a normal undock.
+                 A failure here takes UndockFailed, never the forward seed. -->
+            <Sequence name="ResumeInterruptedUndock">
+              <Inverter><IsCharging/></Inverter>
+              <IsUndockInterrupted/>
+              <PublishHighLevelStatus state="2" state_name="UNDOCKING"/>
+              <Fallback>
+                <Inverter>
+                  <RemainingUndockDistance undock_distance="{undock_distance}"
+                                           remaining="{undock_remaining}"/>
+                </Inverter>
+                <BackUp backup_dist="{undock_remaining}" backup_speed="{undock_speed}"/>
+              </Fallback>
+              <WaitForGpsFix timeout_sec="20.0" min_fix_type="4"/>
+              <PublishHighLevelStatus state="2" state_name="CALIBRATING_HEADING"/>
+              <CalibrateHeadingFromUndock min_displacement_m="0.5"/>
+              <ClearCostmap/>
+            </Sequence>
             <!-- Undock failed — abort -->
             <Sequence name="UndockFailed">
               <StopMoving/>
               <PublishHighLevelStatus state="1" state_name="UNDOCK_FAILED"/>
+              <SetStopReason reason="UNDOCK_FAILED" detail="The mower could not back out of the dock."/>
               <ClearCommand/>
               <AlwaysFailure/>
             </Sequence>
@@ -575,7 +836,24 @@
                    out where the robot stands. -->
               <Fallback name="RainGuard">
                 <Inverter><IsNewRain/></Inverter>
-                <Sequence name="RainHandle">
+                <Sequence name="RainGuardHandler">
+                  <!-- FIRST child, same reasoning as SensorFaultHandler /
+                       LocalizationDegradedHandler: without it, every rain
+                       pause is charged to GetNextUnmowedArea's per-area
+                       no-progress budget (BTContext::kMaxAreaAttempts) —
+                       RainGuard was the one guard listed in
+                       test_guard_fallthrough.cpp's own "pausing guards"
+                       comment that never actually got this marker. Field
+                       2026-09-23: two rain events on the same area (each a
+                       genuine, real-progress pass — 2%->14%->25%->27%) were
+                       enough to exhaust the area's attempt budget and end
+                       the whole session with COVERAGE_FAILED_DOCKING,
+                       because a shower has nothing to do with the area
+                       being unmowable. Rain pauses are now exempt up to the
+                       same bounded kMaxGuardHaltedPasses every other guard
+                       shares (a pathological flap still eventually charges
+                       the area, same as scan_stale/localization_degraded). -->
+                  <MarkGuardHalt reason="rain"/>
                   <SetMowerEnabled enabled="false"/>
                   <StopMoving/>
                   <Fallback name="RainDockBranch">
@@ -606,27 +884,46 @@
                       <AlwaysFailure/>
                     </Sequence>
                   </Fallback>
-                  <!-- Resume: only undock if we actually docked above
-                       (rain_mode >= 2). Otherwise we stayed in place and
-                       can resume directly. -->
+                  <!-- Pause-in-place resumes directly. Dock-and-pause may
+                       depart only when the mower is currently charging:
+                       RainNavOrStay can swallow a failed dock attempt, and
+                       an operator can remove a successfully docked mower
+                       during the rain wait. -->
                   <Fallback name="RainResume">
                     <Inverter><IsRainModeAtLeast mode="2"/></Inverter>
-                    <Sequence name="RainResumeFromDock">
-                      <IsResumeUndockAllowed max_attempts="3"/>
-                      <PublishHighLevelStatus state="2" state_name="RESUMING_AFTER_RAIN"/>
+                    <Sequence name="RainResumeDockCheck">
                       <WaitForDuration duration_sec="1.0"/>
-                      <Fallback name="RainResumeUndock">
-                        <!-- BackUp instead of UndockRobot: opennav_docking isDocked()
-                       uses geometric distance to dock pose which fails with
-                       RTK drift near the dock canopy. BackUp reliably reverses
-                       off the dock via Nav2 behavior_server. -->
-                        <BackUp backup_dist="{undock_distance}" backup_speed="{undock_speed}"/>
-                        <Sequence>
-                          <RecordResumeUndockFailure/>
-                          <ClearCommand/>
-                          <AlwaysFailure/>
+                      <!-- Sample dock contact after preparation, immediately
+                           before dispatch; departure itself releases contact. -->
+                      <IfThenElse name="RainDockedOrHold">
+                        <IsCharging/>
+                        <Sequence name="RainResumeFromDock">
+                          <IsResumeUndockAllowed max_attempts="3"/>
+                          <PublishHighLevelStatus state="2" state_name="RESUMING_AFTER_RAIN"/>
+                          <Fallback name="RainResumeUndock">
+                            <!-- BackUp instead of UndockRobot: opennav_docking isDocked()
+                                 uses geometric distance to dock pose which fails with
+                                 RTK drift near the dock canopy. BackUp reliably reverses
+                                 off the dock via Nav2 behavior_server. -->
+                            <BackUp backup_dist="{undock_distance}" backup_speed="{undock_speed}"/>
+                            <Sequence>
+                              <RecordResumeUndockFailure/>
+                              <ClearCommand/>
+                              <AlwaysFailure/>
+                            </Sequence>
+                          </Fallback>
                         </Sequence>
-                      </Fallback>
+                        <Sequence name="RainResumeNotDocked">
+                          <StopMoving/>
+                          <PublishHighLevelStatus state="1" state_name="RAIN_DOCK_FAILED"/>
+                          <ClearCommand/>
+                          <!-- Stay RUNNING until MowingCommandGuard observes the
+                               cleared command next tick. FAILURE here would
+                               fall through into CoverageEnded's docking action
+                               in this tick; SUCCESS would resume coverage. -->
+                          <KeepRunningUntilFailure><AlwaysSuccess/></KeepRunningUntilFailure>
+                        </Sequence>
+                      </IfThenElse>
                     </Sequence>
                   </Fallback>
                   <PublishHighLevelStatus state="2" state_name="MOWING"/>
@@ -636,21 +933,72 @@
               <!-- Reactive battery check -->
               <Fallback name="BatteryGuard">
                 <Inverter><NeedsDocking threshold="{battery_low_pct}"/></Inverter>
-                <Sequence name="BatteryDockAndResume">
+                <Sequence name="BatteryGuardHandler">
+                  <!-- FIRST child, same reasoning as RainGuardHandler /
+                       SensorFaultHandler / LocalizationDegradedHandler:
+                       without it, every battery-triggered dock-and-charge
+                       cycle is charged to GetNextUnmowedArea's per-area
+                       no-progress budget (BTContext::kMaxAreaAttempts) —
+                       BatteryGuard is structurally identical to RainGuard
+                       (same StripGuards ReactiveSequence, same mid-swath
+                       FollowStrip interruption) and was one of the guards
+                       named in test_guard_fallthrough.cpp's own "pausing
+                       guards" comment that never actually got this marker.
+                       A low-battery dock-and-recharge is routine, expected
+                       behaviour on every area, not evidence the area is
+                       unmowable; charging it against the attempt budget
+                       compounds with issue #759 (a mower that ends up
+                       cycling dock/undock repeatedly, e.g. from a premature
+                       "battery full" read while still under charge current,
+                       can exhaust the budget and abandon a genuinely
+                       mowable area after only a couple of cycles). -->
+                  <MarkGuardHalt reason="battery"/>
                   <SetMowerEnabled enabled="false"/>
                   <StopMoving/>
+                  <SetBatteryChargePending pending="true"/>
                   <PublishHighLevelStatus state="2" state_name="LOW_BATTERY_DOCKING"/>
                   <ClearCostmap/>
-                  <DockRobot dock_id="home_dock" dock_type="simple_charging_dock"/>
+                  <ReactiveFallback name="LowBatteryDockOrCharging">
+                    <ConfirmChargingDock/>
+                    <DockRobot dock_id="home_dock" dock_type="simple_charging_dock"/>
+                  </ReactiveFallback>
                   <PublishHighLevelStatus state="1" state_name="CHARGING"/>
-                  <Fallback name="ChargeOrAbort">
-                    <RetryUntilSuccessful num_attempts="960">
+                  <!-- Charge hold until battery_full_pct AND the charge current
+                       has tapered (IsChargeCurrentBelow) — battery_full_pct
+                       alone is not enough, see the identical note on
+                       CriticalBatteryDock's charge hold above and
+                       condition_nodes.hpp's IsChargeCurrentBelow — and the same
+                       reason IsChargingProgressing gets full_pct: the CV tail
+                       this waits through has a flat percentage by construction
+                       (charge_progress.hpp). MANUAL
+                       RESUME: a Play press (COMMAND_START) during this hold
+                       is flagged by the handler and consumed by
+                       IsManualResumeRequested, which honours it only above
+                       battery_manual_resume_pct (battery_manual_resume_percent,
+                       default 30 %) — below the floor it is refused (WARN)
+                       and the hold continues. The 5 s tick keeps a Play press
+                       from waiting up to 30 s.
+
+                       BOUND: 5760 attempts x 5.0 s = 8 h (unchanged from the
+                       former 960 x 30 s). -->
+                  <!-- Once docked and in the charge hold, STOP must leave the
+                       wait promptly and reach StopHoldSequence. Keep this
+                       after DockRobot so low-battery docking remains
+                       non-cancellable. -->
+                  <ReactiveSequence name="ChargeHold">
+                    <Inverter name="ChargeHoldNotStopped"><IsCommand command="8"/></Inverter>
+                    <Fallback name="ChargeOrAbort">
+                    <RetryUntilSuccessful num_attempts="5760">
                       <Sequence>
-                        <IsChargingProgressing/>
+                        <IsChargingProgressing full_pct="{battery_full_pct}"/>
                         <Fallback>
-                          <IsBatteryAbove threshold="{battery_full_pct}"/>
                           <Sequence>
-                            <WaitForDuration duration_sec="30.0"/>
+                            <IsBatteryAbove threshold="{battery_full_pct}"/>
+                            <IsChargeCurrentBelow threshold="{battery_charge_tail_current_a}"/>
+                          </Sequence>
+                          <IsManualResumeRequested min_battery_pct="{battery_manual_resume_pct}"/>
+                          <Sequence>
+                            <WaitForDuration duration_sec="5.0"/>
                             <AlwaysFailure/>
                           </Sequence>
                         </Fallback>
@@ -658,10 +1006,15 @@
                     </RetryUntilSuccessful>
                     <Sequence name="ChargerFailed">
                       <PublishHighLevelStatus state="1" state_name="CHARGER_FAILED"/>
+                      <SetBatteryChargePending pending="false"/>
+                      <SetStopReason reason="CHARGER_FAILED" detail="The mower reached the dock but never started charging."/>
                       <ClearCommand/>
                       <AlwaysFailure/>
                     </Sequence>
-                  </Fallback>
+                    </Fallback>
+                  </ReactiveSequence>
+                  <SetBatteryChargePending pending="false"/>
+                  <IsCommand command="1"/>
                   <IsResumeUndockAllowed max_attempts="3"/>
                   <PublishHighLevelStatus state="2" state_name="RESUMING_UNDOCKING"/>
                   <WaitForDuration duration_sec="1.0"/>
@@ -677,6 +1030,96 @@
                       <AlwaysFailure/>
                     </Sequence>
                   </Fallback>
+                  <PublishHighLevelStatus state="2" state_name="MOWING"/>
+                </Sequence>
+              </Fallback>
+
+              <!-- Manual charge guard: the operator has physically put the
+                   mower back on the dock mid-mow, OUTSIDE a cycle driven by
+                   RainGuard or BatteryGuard (battery not low, no rain). Without
+                   this guard the coverage loop keeps running and republishing
+                   MOWING at a robot that cannot go anywhere, until the pack
+                   finally sags to battery_low_pct and BatteryGuard's
+                   auto-continue undocks it - an undock nobody asked for. So:
+                   blade off, stop, publish CHARGING, and hold until the
+                   operator physically lifts the mower off again.
+
+                   ENTRY IS DEBOUNCED (stable_for_sec="3.0"), and it matters
+                   what the <Inverter> makes of a debounced condition:
+
+                     not charging        IsCharging FAILURE -> Inverter SUCCESS
+                                         -> Fallback SUCCESS on the first child.
+                                         The guard costs one condition tick and
+                                         mowing continues. This is the case
+                                         99.9 % of the time.
+                     charging < 3.0 s    IsCharging still FAILURE (the window
+                                         has not elapsed) -> Inverter SUCCESS
+                                         -> mowing continues. This is how a
+                                         transient is ridden out.
+                     charging >= 3.0 s   IsCharging SUCCESS -> Inverter FAILURE
+                                         -> the handler below engages.
+
+                   i.e. the inverted debounced condition reads "not (charging,
+                   settled)", which is exactly the pass-through predicate we
+                   want, and it errs in the direction that keeps mowing rather
+                   than the direction that stops it.
+
+                   The debounce exists because the firmware charger bit is not
+                   clean: it stays high ~100 ms into a BackUp undock (CLAUDE.md
+                   invariant 11) and it can bounce when the mower brushes the
+                   dock contacts while mowing a swath that passes close to the
+                   station. Every other <IsCharging/> in this tree treats a
+                   transient as harmless; here a single flickered sample would
+                   cost a real blade stop and a CHARGING/MOWING status round
+                   trip mid-mow. StripGuards is a ReactiveSequence, so this node
+                   is re-ticked every tick and the window genuinely accumulates.
+                   stable_for_sec defaults to 0.0 (raw bit), so the other ten
+                   <IsCharging/> call sites in this tree are untouched.
+
+                   The EXIT condition inside the retry loop below is
+                   deliberately left RAW. It is a different node instance with
+                   its own independent window, so a debounced exit would read
+                   FAILURE on its very first tick (window just started) and
+                   release the guard immediately - the opposite of the intent.
+                   Raw is also what we want on the way out: resume the moment
+                   the operator takes the mower off. -->
+              <Fallback name="ManualChargeGuard">
+                <Inverter><IsCharging stable_for_sec="3.0"/></Inverter>
+                <Sequence name="ManualChargeHandler">
+                  <SetMowerEnabled enabled="false"/>
+                  <StopMoving/>
+                  <PublishHighLevelStatus state="1" state_name="MANUAL_CHARGING"/>
+                  <!-- Wait for the operator to take the mower off the dock. No
+                       battery-threshold auto-undock here on purpose: the
+                       operator docked it, so the operator undocks it.
+
+                       BOUND: 17280 attempts x 5.0 s = 24 h. On expiry
+                       RetryUntilSuccessful returns FAILURE, so
+                       ManualChargeHandler fails -> ManualChargeGuard fails ->
+                       the StripGuards ReactiveSequence fails -> the parent
+                       "StripCoverageWithRecovery" Fallback falls through to its
+                       other child, CoverageEnded. In other words: after a full
+                       day parked on the dock, the run is treated as FINISHED.
+
+                       That is the intended outcome, not an accident. A mower
+                       that has sat on its dock for 24 h is not mid-mow any
+                       more: the coverage plan and the mow_progress grid are
+                       stale, and the operator's intent has plainly changed.
+                       Ending the session drops the robot back into the normal
+                       docked/idle state, from which the scheduler or the
+                       operator starts a fresh, freshly-planned run. The
+                       alternative - waiting forever - would pin the BT in this
+                       branch across days and silently swallow every scheduled
+                       mow, with no status anywhere saying why. -->
+                  <RetryUntilSuccessful num_attempts="17280">
+                    <Fallback>
+                      <Inverter><IsCharging/></Inverter>
+                      <Sequence>
+                        <WaitForDuration duration_sec="5.0"/>
+                        <AlwaysFailure/>
+                      </Sequence>
+                    </Fallback>
+                  </RetryUntilSuccessful>
                   <PublishHighLevelStatus state="2" state_name="MOWING"/>
                 </Sequence>
               </Fallback>
@@ -771,8 +1214,11 @@
                              (kMaxStartBlockedAttempts) eventually retires the
                              area rather than looping.
 
-                             SAFETY — the escape motion (issue #487
-                             follow-up, option B): EscapeStartBlocked nudges
+                             SAFETY — the optional escape motion (issue #487
+                             follow-up, option B) is disabled by default after
+                             the 2026-09-09 field bag showed repeated direction
+                             guesses leading into a boundary violation. When a
+                             site explicitly enables it, EscapeStartBlocked nudges
                              the robot OPPOSITE the last motion it was actually
                              commanded to make, bounded to
                              start_blocked_escape_distance (0.40 m default) AND
@@ -869,13 +1315,25 @@
               <Sequence name="CoverageCompleteDock">
                 <IsCoverageComplete/>
                 <SetMowerEnabled enabled="false"/>
-                <PublishHighLevelStatus state="1" state_name="MOWING_COMPLETE"/>
+                <!-- state=2 (AUTONOMOUS), NOT 1 (IDLE). The firmware hard-stops the
+                     wheels whenever the forwarded high-level mode is IDLE
+                     (cpp_main.cpp motors_handler: "else if
+                     main_eOpenmowerStatus == OPENMOWER_STATUS_IDLE ->
+                     hard_stop"). Publishing IDLE here froze the wheels for
+                     the DockRobot drive that follows, so a completed run
+                     could never reach the dock and DockRobot never returned.
+                     state_name still reads MOWING_COMPLETE for the GUI, and
+                     IDLE_DOCKED below remains the real idle transition. This
+                     matches FailedCoverageDock, which already publishes
+                     state=2 before its own dock. -->
+                <PublishHighLevelStatus state="2" state_name="MOWING_COMPLETE"/>
                 <SaveObstacles/>
                 <ClearCostmap/>
                 <Fallback name="CompleteNavOrStop">
                   <DockRobot dock_id="home_dock" dock_type="simple_charging_dock"/>
                   <Sequence>
                     <PublishHighLevelStatus state="0" state_name="NAV_TO_DOCK_FAILED"/>
+                    <SetStopReason reason="DOCK_NAV_FAILED" detail="The mower could not drive back to the dock and is standing where it stopped."/>
                     <AlwaysSuccess/>
                   </Sequence>
                 </Fallback>
@@ -893,11 +1351,14 @@
                   <DockRobot dock_id="home_dock" dock_type="simple_charging_dock"/>
                   <Sequence>
                     <PublishHighLevelStatus state="0" state_name="NAV_TO_DOCK_FAILED"/>
+                    <SetStopReason reason="DOCK_NAV_FAILED" detail="The mower could not drive back to the dock and is standing where it stopped."/>
                     <AlwaysSuccess/>
                   </Sequence>
                 </Fallback>
                 <PublishHighLevelStatus state="1" state_name="IDLE_DOCKED"/>
-                <EndSession/>
+                <!-- The coverage did NOT finish: keep its progress, so the next Play resumes
+                     the area that was in progress instead of starting the lawn over. -->
+                <EndSession keep_incomplete="true"/>
                 <ClearCommand/>
               </Sequence>
             </Fallback>
@@ -908,9 +1369,9 @@
                * ReactiveSequence re-checks IsCommand(1) every tick, so a
                  new operator command (HOME, cancel, delete-maps, …) halts
                  the in-flight DockRobot instead of holding the BT hostage
-                 for the full retry budget. The plain parent <Sequence>
-                 only evaluates IsCommand(1) on entry, so without this
-                 wrapper the terminal dock was un-interruptible — the
+                 for the full retry budget. Before the mission-wide command
+                 guard, the plain parent <Sequence> evaluated IsCommand(1)
+                 only on entry, so the terminal dock was un-interruptible — the
                  "Mowing Complete, nothing responds" lockup.
                * ReactiveFallback(IsCharging) short-circuits the moment the
                  charging pins engage, even if opennav_docking hasn't
@@ -928,7 +1389,10 @@
             <IsCommand command="1"/>
             <Sequence name="MowingCompleteAction">
               <SetMowerEnabled enabled="false"/>
-              <PublishHighLevelStatus state="1" state_name="MOWING_COMPLETE"/>
+              <!-- state=2 (AUTONOMOUS), NOT 1 (IDLE) - the firmware hard-stops
+                   the wheels while the forwarded HL mode is IDLE, which would
+                   freeze the DockRobot drive below. See CoverageCompleteDock. -->
+              <PublishHighLevelStatus state="2" state_name="MOWING_COMPLETE"/>
               <SaveObstacles/>
               <ClearCostmap/>
               <ReactiveFallback name="MowingCompleteOrDocked">
@@ -937,6 +1401,7 @@
                   <DockRobot dock_id="home_dock" dock_type="simple_charging_dock"/>
                   <Sequence>
                     <PublishHighLevelStatus state="0" state_name="NAV_TO_DOCK_FAILED"/>
+                    <SetStopReason reason="DOCK_NAV_FAILED" detail="The mower could not drive back to the dock and is standing where it stopped."/>
                     <AlwaysSuccess/>
                   </Sequence>
                 </Fallback>
@@ -946,7 +1411,8 @@
               <ClearCommand/>
             </Sequence>
           </ReactiveSequence>
-        </Sequence>
+          </Sequence>
+        </ReactiveSequence>
 
         <!-- ============================================================
              c. Home (COMMAND_HOME = 2)
@@ -975,7 +1441,15 @@
             <ReactiveFallback name="HomeOrAlreadyDocked">
               <IsCharging/>
               <Sequence name="NavigateHome">
-                <PublishHighLevelStatus state="2" state_name="RETURNING_HOME"/>
+                 <PublishHighLevelStatus state="2" state_name="RETURNING_HOME"/>
+                <!-- DIG_OBSTRUCTION exit: nothing to free here any more. A dig is
+                     only a PROPOSAL in map_server (never stamped into the
+                     keepout mask), so this dock transit can always plan from
+                     the robot's own pose. The old DiscardNearbyDigKeepouts
+                     step existed because three same-spot latches used to leave
+                     three 0.60 m keepouts under the robot (START_OCCUPIED,
+                     field report 2026-09-14). The dig detector stays armed on
+                     the way out. Pinned by test_dig_obstruction_recovery. -->
                 <SaveObstacles/>
                 <!-- Wipe stale obstacle cells so the nav-to-staging dock
                      approach isn't walled off (see MowingCompleteSequence). -->
@@ -984,13 +1458,15 @@
                   <DockRobot dock_id="home_dock" dock_type="simple_charging_dock"/>
                   <Sequence>
                     <PublishHighLevelStatus state="0" state_name="NAV_TO_DOCK_FAILED"/>
+                    <SetStopReason reason="DOCK_NAV_FAILED" detail="The mower could not drive back to the dock and is standing where it stopped."/>
                     <AlwaysSuccess/>
                   </Sequence>
                 </Fallback>
               </Sequence>
             </ReactiveFallback>
             <PublishHighLevelStatus state="1" state_name="IDLE_DOCKED"/>
-            <EndSession/>
+            <!-- HOME interrupts a mow: keep whatever progress it had, so Play continues it. -->
+            <EndSession keep_incomplete="true"/>
             <ClearCommand/>
           </Sequence>
         </ReactiveSequence>

@@ -5,6 +5,17 @@ import (
 	"github.com/mowglinext/mowglinext/pkg/msgs/geometry"
 )
 
+// AddLidarIgnoreCorridorReq for mowgli_interfaces/srv/AddLidarIgnoreCorridor request.
+type AddLidarIgnoreCorridorReq struct {
+	Corridor                  LidarIgnoreCorridor            `json:"corridor"`
+}
+
+// AddLidarIgnoreCorridorRes for mowgli_interfaces/srv/AddLidarIgnoreCorridor response.
+type AddLidarIgnoreCorridorRes struct {
+	Success                   bool                           `json:"success"`
+	Id                        uint32                         `json:"id"`
+}
+
 // AddMowingAreaReq for mowgli_interfaces/srv/AddMowingArea request.
 type AddMowingAreaReq struct {
 	Area                      MapArea                        `json:"area"`
@@ -28,6 +39,19 @@ type AreaRecordingRes struct {
 	Success                   bool                           `json:"success"`
 	Message                   string                         `json:"message"`
 	Polygon                   geometry.Polygon               `json:"polygon"`
+}
+
+// BladeControlReq for mowgli_interfaces/srv/BladeControl request.
+type BladeControlReq struct {
+	MowEnabled                uint8                          `json:"mow_enabled"`
+	MowDirection              uint8                          `json:"mow_direction"`
+}
+
+// BladeControlRes for mowgli_interfaces/srv/BladeControl response.
+type BladeControlRes struct {
+	Success                   bool                           `json:"success"`
+	Forwarded                 bool                           `json:"forwarded"`
+	Message                   string                         `json:"message"`
 }
 
 // CalibrateImuYawReq for mowgli_interfaces/srv/CalibrateImuYaw request.
@@ -59,6 +83,14 @@ type CalibrateImuYawRes struct {
 	DockUndockDisplacementM   float64                        `json:"dock_undock_displacement_m"`
 }
 
+// ClearLidarIgnoreCorridorsReq for mowgli_interfaces/srv/ClearLidarIgnoreCorridors request (empty).
+type ClearLidarIgnoreCorridorsReq struct{}
+
+// ClearLidarIgnoreCorridorsRes for mowgli_interfaces/srv/ClearLidarIgnoreCorridors response.
+type ClearLidarIgnoreCorridorsRes struct {
+	Success                   bool                           `json:"success"`
+}
+
 // ClearMapReq for mowgli_interfaces/srv/ClearMap request (empty).
 type ClearMapReq struct{}
 
@@ -78,6 +110,36 @@ type ClearObstacleRes struct {
 	Message                   string                         `json:"message"`
 }
 
+// CorrectRecordedObstacleReq for mowgli_interfaces/srv/CorrectRecordedObstacle request.
+type CorrectRecordedObstacleReq struct {
+	Polygon                   geometry.Polygon               `json:"polygon"`
+}
+
+// CorrectRecordedObstacleRes for mowgli_interfaces/srv/CorrectRecordedObstacle response.
+type CorrectRecordedObstacleRes struct {
+	Corrected                 geometry.Polygon               `json:"corrected"`
+	Success                   bool                           `json:"success"`
+	Message                   string                         `json:"message"`
+}
+
+// CoverageOrientationReq for mowgli_interfaces/srv/CoverageOrientation request.
+type CoverageOrientationReq struct {
+	AreaIndex                 uint32                         `json:"area_index"`
+	SetNext                   bool                           `json:"set_next"`
+	Perpendicular             bool                           `json:"perpendicular"`
+}
+
+// CoverageOrientationRes for mowgli_interfaces/srv/CoverageOrientation response.
+type CoverageOrientationRes struct {
+	Success                   bool                           `json:"success"`
+	Message                   string                         `json:"message"`
+	Enabled                   bool                           `json:"enabled"`
+	CurrentActive             bool                           `json:"current_active"`
+	CurrentPerpendicular      bool                           `json:"current_perpendicular"`
+	NextPerpendicular         bool                           `json:"next_perpendicular"`
+	BaseAngleDeg              float64                        `json:"base_angle_deg"`
+}
+
 // EmergencyStopReq for mowgli_interfaces/srv/EmergencyStop request.
 type EmergencyStopReq struct {
 	Emergency                 uint8                          `json:"emergency"`
@@ -85,6 +147,30 @@ type EmergencyStopReq struct {
 
 // EmergencyStopRes for mowgli_interfaces/srv/EmergencyStop response.
 type EmergencyStopRes struct {
+	Success                   bool                           `json:"success"`
+}
+
+// FleetYieldReq for mowgli_interfaces/srv/FleetYield request.
+type FleetYieldReq struct {
+	Operation                 uint8                          `json:"operation"`
+	Epoch                     string                         `json:"epoch"`
+	RequestId                 string                         `json:"request_id"`
+}
+
+// FleetYieldRes for mowgli_interfaces/srv/FleetYield response.
+type FleetYieldRes struct {
+	Result                    uint8                          `json:"result"`
+	Epoch                     string                         `json:"epoch"`
+	Held                      bool                           `json:"held"`
+	Message                   string                         `json:"message"`
+}
+
+// GetLidarIgnoreCorridorsReq for mowgli_interfaces/srv/GetLidarIgnoreCorridors request (empty).
+type GetLidarIgnoreCorridorsReq struct{}
+
+// GetLidarIgnoreCorridorsRes for mowgli_interfaces/srv/GetLidarIgnoreCorridors response.
+type GetLidarIgnoreCorridorsRes struct {
+	Corridors                 []LidarIgnoreCorridor          `json:"corridors"`
 	Success                   bool                           `json:"success"`
 }
 
@@ -131,6 +217,46 @@ type MowerControlRes struct {
 	Success                   bool                           `json:"success"`
 }
 
+// PreviewCoverageReq for mowgli_interfaces/srv/PreviewCoverage request.
+type PreviewCoverageReq struct {
+	OuterBoundary             geometry.Polygon               `json:"outer_boundary"`
+	Obstacles                 []geometry.Polygon             `json:"obstacles"`
+	MowAngleDeg               float64                        `json:"mow_angle_deg"`
+	Perpendicular             bool                           `json:"perpendicular"`
+	RingDirection             int32                          `json:"ring_direction"`
+	HasStartPoint             bool                           `json:"has_start_point"`
+	StartX                    float64                        `json:"start_x"`
+	StartY                    float64                        `json:"start_y"`
+}
+
+// PreviewCoverageRes for mowgli_interfaces/srv/PreviewCoverage response.
+type PreviewCoverageRes struct {
+	Success                   bool                           `json:"success"`
+	Message                   string                         `json:"message"`
+	Rings                     []geometry.Polygon             `json:"rings"`
+	Swaths                    []geometry.Polygon             `json:"swaths"`
+	MowAngleDeg               float64                        `json:"mow_angle_deg"`
+	HeadlandPasses            int32                          `json:"headland_passes"`
+	RingDirection             int32                          `json:"ring_direction"`
+	PlannedFraction           float64                        `json:"planned_fraction"`
+	FieldAreaM2               float64                        `json:"field_area_m2"`
+	DroppedPieces             uint32                         `json:"dropped_pieces"`
+	StartAdjustable           bool                           `json:"start_adjustable"`
+	StartX                    float64                        `json:"start_x"`
+	StartY                    float64                        `json:"start_y"`
+}
+
+// PreviewObstacleClearanceReq for mowgli_interfaces/srv/PreviewObstacleClearance request.
+type PreviewObstacleClearanceReq struct {
+	Obstacles                 []geometry.Polygon             `json:"obstacles"`
+}
+
+// PreviewObstacleClearanceRes for mowgli_interfaces/srv/PreviewObstacleClearance response.
+type PreviewObstacleClearanceRes struct {
+	Buffered                  []geometry.Polygon             `json:"buffered"`
+	ObstacleMarginM           float64                        `json:"obstacle_margin_m"`
+}
+
 // PromoteObstacleReq for mowgli_interfaces/srv/PromoteObstacle request.
 type PromoteObstacleReq struct {
 	AreaIndex                 uint32                         `json:"area_index"`
@@ -146,17 +272,72 @@ type PromoteObstacleRes struct {
 	Message                   string                         `json:"message"`
 }
 
+// ReplaceLidarIgnoreCorridorsReq for mowgli_interfaces/srv/ReplaceLidarIgnoreCorridors request.
+type ReplaceLidarIgnoreCorridorsReq struct {
+	Corridors                 []LidarIgnoreCorridor          `json:"corridors"`
+	ClientOperationId         string                         `json:"client_operation_id"`
+}
+
+// ReplaceLidarIgnoreCorridorsRes for mowgli_interfaces/srv/ReplaceLidarIgnoreCorridors response.
+type ReplaceLidarIgnoreCorridorsRes struct {
+	Success                   bool                           `json:"success"`
+	Outcome                   string                         `json:"outcome"`
+	Message                   string                         `json:"message"`
+	Committed                 bool                           `json:"committed"`
+	Persisted                 bool                           `json:"persisted"`
+	Published                 bool                           `json:"published"`
+	ClientOperationId         string                         `json:"client_operation_id"`
+	ServerInstanceId          string                         `json:"server_instance_id"`
+	Revision                  uint64                         `json:"revision"`
+	Corridors                 []LidarIgnoreCorridor          `json:"corridors"`
+}
+
+// SetAreaCoverageLinesReq for mowgli_interfaces/srv/SetAreaCoverageLines request.
+type SetAreaCoverageLinesReq struct {
+	Id                        uint32                         `json:"id"`
+	HasMowAngle               bool                           `json:"has_mow_angle"`
+	MowAngleDeg               float64                        `json:"mow_angle_deg"`
+	HasRingDirection          bool                           `json:"has_ring_direction"`
+	RingDirection             uint8                          `json:"ring_direction"`
+	HasStartPoint             bool                           `json:"has_start_point"`
+	StartX                    float64                        `json:"start_x"`
+	StartY                    float64                        `json:"start_y"`
+}
+
+// SetAreaCoverageLinesRes for mowgli_interfaces/srv/SetAreaCoverageLines response.
+type SetAreaCoverageLinesRes struct {
+	Success                   bool                           `json:"success"`
+	Message                   string                         `json:"message"`
+}
+
 // SetDockingPointReq for mowgli_interfaces/srv/SetDockingPoint request.
 type SetDockingPointReq struct {
 	DockingPose               geometry.Pose                  `json:"docking_pose"`
 	UseGpsPosition            bool                           `json:"use_gps_position"`
 	YawSource                 uint8                          `json:"yaw_source"`
 	YawRad                    float64                        `json:"yaw_rad"`
+	PreservePosition          bool                           `json:"preserve_position"`
+	UsePendingAntenna         bool                           `json:"use_pending_antenna"`
 }
 
 // SetDockingPointRes for mowgli_interfaces/srv/SetDockingPoint response.
 type SetDockingPointRes struct {
 	Success                   bool                           `json:"success"`
+	Message                   string                         `json:"message"`
+	StoredPose                geometry.Pose                  `json:"stored_pose"`
+}
+
+// SetFleetAssignmentReq for mowgli_interfaces/srv/SetFleetAssignment request.
+type SetFleetAssignmentReq struct {
+	ExcludedAreas             []uint32                       `json:"excluded_areas"`
+	PreferredStartIndex       int32                          `json:"preferred_start_index"`
+	Reason                    string                         `json:"reason"`
+}
+
+// SetFleetAssignmentRes for mowgli_interfaces/srv/SetFleetAssignment response.
+type SetFleetAssignmentRes struct {
+	Success                   bool                           `json:"success"`
+	Message                   string                         `json:"message"`
 }
 
 // StartInAreaReq for mowgli_interfaces/srv/StartInArea request.

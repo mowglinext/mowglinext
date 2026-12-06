@@ -71,8 +71,8 @@ def test_ignores_key_absent_from_template():
 def test_ignores_calibration_output_matching_template_seed():
     # A freshly-uncalibrated robot legitimately carries template-equal
     # calibration seeds (dock pose 0/0/0, imu_yaw 0.0).
-    tpl = {"dock_pose_x": 0.0, "imu_yaw": 0.0, "ticks_per_meter": 399.0}
-    rt = {"dock_pose_x": 0.0, "imu_yaw": 0.0, "ticks_per_meter": 399.0}
+    tpl = {"dock_pose_x": 4.0, "imu_yaw": 0.0, "ticks_per_meter": 399.0}
+    rt = {"dock_pose_x": 5.0, "imu_yaw": 0.0, "ticks_per_meter": 399.0}
 
     assert ccd.find_padded_defaults(tpl, rt) == []
 

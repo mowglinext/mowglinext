@@ -21,7 +21,9 @@
 
 #include "mowgli_monitoring/diagnostics_node.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -29,6 +31,7 @@
 #include "diagnostic_msgs/msg/diagnostic_array.hpp"
 #include "diagnostic_msgs/msg/diagnostic_status.hpp"
 #include "diagnostic_msgs/msg/key_value.hpp"
+#include "mowgli_monitoring/battery_percentage.hpp"
 #include "nav_msgs/msg/odometry.hpp"
 #include "rclcpp/qos.hpp"
 #include "sensor_msgs/msg/imu.hpp"
@@ -83,6 +86,27 @@ uint8_t classify_temperature(double temp_c, double warn_c, double error_c)
   return DiagLevel::OK;
 }
 
+uint8_t classify_path_tracking(std::size_t recent_samples,
+                               std::size_t min_samples,
+                               double percentile_m,
+                               double warn_m,
+                               double error_m)
+{
+  if (recent_samples < min_samples)
+  {
+    return DiagLevel::OK;
+  }
+  if (percentile_m >= error_m)
+  {
+    return DiagLevel::ERROR;
+  }
+  if (percentile_m >= warn_m)
+  {
+    return DiagLevel::WARN;
+  }
+  return DiagLevel::OK;
+}
+
 std::string level_name(uint8_t level)
 {
   switch (level)
@@ -129,11 +153,18 @@ void DiagnosticsNode::declare_parameters()
   publish_rate_ = declare_parameter<double>("publish_rate", 1.0);
   freshness_warn_sec_ = declare_parameter<double>("freshness_warn_sec", 5.0);
   freshness_error_sec_ = declare_parameter<double>("freshness_error_sec", 10.0);
+  battery_empty_voltage_ = declare_parameter<double>("battery_empty_voltage", 24.0);
+  battery_full_voltage_ = declare_parameter<double>("battery_full_voltage", 28.0);
   battery_warn_pct_ = declare_parameter<double>("battery_warn_pct", 20.0);
   battery_error_pct_ = declare_parameter<double>("battery_error_pct", 10.0);
   motor_temp_warn_c_ = declare_parameter<double>("motor_temp_warn_c", 60.0);
   motor_temp_error_c_ = declare_parameter<double>("motor_temp_error_c", 80.0);
   lidar_enabled_ = declare_parameter<bool>("lidar_enabled", false);
+  path_tracking_warn_m_ = declare_parameter<double>("path_tracking_warn_m", 0.20);
+  path_tracking_error_m_ = declare_parameter<double>("path_tracking_error_m", 0.35);
+  path_tracking_min_samples_ = static_cast<std::size_t>(
+      std::max<int64_t>(1, declare_parameter<int64_t>("path_tracking_min_samples", 20)));
+  path_tracking_idle_sec_ = declare_parameter<double>("path_tracking_idle_sec", 2.0);
 
   // Clamp publish_rate to [0.1, 100.0] Hz to prevent zero-division.
   if (publish_rate_ < 0.1 || publish_rate_ > 100.0)
@@ -215,6 +246,25 @@ void DiagnosticsNode::create_subscriptions()
       {
         on_gps(msg);
       });
+
+  // Path-tracking error, published by controller_server for whichever controller
+  // is driving (FTC on coverage, RotationShim+RPP on transit). Reliable, depth 10:
+  // this is a low-rate status stream, not sensor data, and a dropped sample at the
+  // very moment the robot swings wide is exactly the one worth keeping.
+  //
+  // ROOT namespace, NOT `/controller_server/tracking_feedback`: Nav2 creates this
+  // publisher with a RELATIVE name, which resolves against the node's namespace
+  // (empty) rather than its name — exactly like the server's `/lookahead_point`
+  // and `/transformed_global_plan`. Verified on the robot 2026-09-17; the
+  // node-prefixed guess subscribes to a topic nobody publishes and the status
+  // sits at "Idle" forever.
+  sub_tracking_ = create_subscription<nav2_msgs::msg::TrackingFeedback>(
+      "/tracking_feedback",
+      10,
+      [this](nav2_msgs::msg::TrackingFeedback::ConstSharedPtr msg)
+      {
+        on_tracking_feedback(msg);
+      });
 }
 
 void DiagnosticsNode::create_publishers()
@@ -245,6 +295,7 @@ void DiagnosticsNode::on_status(mowgli_interfaces::msg::Status::ConstSharedPtr m
 void DiagnosticsNode::on_emergency(mowgli_interfaces::msg::Emergency::ConstSharedPtr msg)
 {
   state_.last_emergency = *msg;
+  RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 10000,"Emergency Ractive=%d latched=%d",  msg->active_emergency,    msg->latched_emergency);//Renaud
 }
 
 void DiagnosticsNode::on_power(mowgli_interfaces::msg::Power::ConstSharedPtr msg)
@@ -296,6 +347,15 @@ void DiagnosticsNode::on_gps(sensor_msgs::msg::NavSatFix::ConstSharedPtr msg)
   state_.gps_ever_received = true;
 }
 
+void DiagnosticsNode::on_tracking_feedback(nav2_msgs::msg::TrackingFeedback::ConstSharedPtr msg)
+{
+  state_.path_tracking.Add({static_cast<double>(msg->position_tracking_error),
+                            static_cast<double>(msg->heading_tracking_error),
+                            msg->current_path_index});
+  state_.last_tracking_time = now();
+  state_.tracking_ever_received = true;
+}
+
 // ---------------------------------------------------------------------------
 // Timer callback
 // ---------------------------------------------------------------------------
@@ -316,6 +376,7 @@ void DiagnosticsNode::publish_diagnostics()
   array.status.push_back(check_odometry(t));
   array.status.push_back(check_fusion(t));
   array.status.push_back(check_motors());
+  array.status.push_back(check_path_tracking(t));
 
   pub_diagnostics_->publish(array);
 }
@@ -404,14 +465,10 @@ diagnostic_msgs::msg::DiagnosticStatus DiagnosticsNode::check_battery() const
 
   const auto& p = *state_.last_power;
 
-  // The hardware does not expose a percentage directly; derive it from the
-  // known LiPo 4S cell voltage range (full: 16.8V, empty: 12.0V).
-  constexpr double kVFull = 16.8;
-  constexpr double kVEmpty = 12.0;
+  // This is a voltage estimate, using the same pack endpoints as the BT.
   const double voltage = static_cast<double>(p.v_battery);
-
-  double percentage = 100.0 * (voltage - kVEmpty) / (kVFull - kVEmpty);
-  percentage = std::max(0.0, std::min(100.0, percentage));
+  const double percentage =
+      battery_percentage(voltage, battery_empty_voltage_, battery_full_voltage_);
 
   status.level = classify_battery(percentage, battery_warn_pct_, battery_error_pct_);
   status.message = fmt_float(percentage, 0) + "% (" + fmt_float(voltage, 2) + " V)";
@@ -662,7 +719,79 @@ diagnostic_msgs::msg::DiagnosticStatus DiagnosticsNode::check_motors() const
   status.values.push_back(
       kv("mower_esc_current_a", fmt_float(static_cast<double>(s.mower_esc_current), 2)));
   status.values.push_back(kv("mower_rpm", fmt_float(static_cast<double>(s.mower_motor_rpm), 0)));
+  status.values.push_back(
+      kv("blade_requested_direction",
+         s.blade_requested_direction.empty() ? "unknown" : s.blade_requested_direction));
 
+  return status;
+}
+
+diagnostic_msgs::msg::DiagnosticStatus DiagnosticsNode::check_path_tracking(
+    const rclcpp::Time& now) const
+{
+  diagnostic_msgs::msg::DiagnosticStatus status;
+  status.name = "Path Tracking";
+  status.hardware_id = "mowgli/controller_server";
+
+  // The controller server only publishes while a FollowPath goal is running, so
+  // silence is the NORMAL state of a parked, docked or idle robot. Neither
+  // "never seen" nor "stale" may raise an alert here: the GUI turns level >= WARN
+  // into an operator-visible alarm, and a mower sitting on its dock is not a
+  // fault. Staleness of the CONTROLLER is covered by the navigation stack's own
+  // lifecycle, not by this status.
+  if (!state_.tracking_ever_received)
+  {
+    status.level = DiagLevel::OK;
+    status.message = "Idle — no FollowPath goal since startup";
+    return status;
+  }
+
+  const double age_sec = (now - state_.last_tracking_time).seconds();
+  const bool idle = age_sec > path_tracking_idle_sec_;
+
+  // Whether live or idle, report the summary of the goal these samples belong
+  // to: right after a mow, "how well did it track?" is exactly the question, and
+  // the answer would otherwise vanish the moment the action completed.
+  const double max_abs_m = state_.path_tracking.MaxAbsPositionErrorM();
+  const double p95_m = state_.path_tracking.RecentPercentileAbsPositionErrorM(0.95);
+  const std::size_t recent_samples = state_.path_tracking.RecentCount();
+  const double mean_abs_m = state_.path_tracking.MeanAbsPositionErrorM();
+  const double rms_m = state_.path_tracking.RmsPositionErrorM();
+  const double last_signed_m = state_.path_tracking.LastPositionErrorM();
+  const double max_heading_deg = state_.path_tracking.MaxAbsHeadingErrorRad() * 180.0 / M_PI;
+
+  // The level is judged on the recent-window p95, not on the goal-wide max: a single
+  // obstacle-avoidance excursion would otherwise hold ERROR for the rest of the goal.
+  status.values.push_back(kv("recent_p95_lateral_error_m", fmt_float(p95_m, 3)));
+  status.values.push_back(kv("recent_samples", std::to_string(recent_samples)));
+  status.values.push_back(kv("max_lateral_error_m", fmt_float(max_abs_m, 3)));
+  status.values.push_back(kv("mean_lateral_error_m", fmt_float(mean_abs_m, 3)));
+  status.values.push_back(kv("rms_lateral_error_m", fmt_float(rms_m, 3)));
+  status.values.push_back(kv("last_lateral_error_m", fmt_float(last_signed_m, 3)));
+  // Nav2 sign convention: positive lateral error means the robot is LEFT of the
+  // path. Spelled out because a bare sign in a GUI table is unreadable.
+  status.values.push_back(kv("last_side", last_signed_m >= 0.0 ? "left" : "right"));
+  status.values.push_back(kv("max_heading_error_deg", fmt_float(max_heading_deg, 1)));
+  status.values.push_back(kv("samples", std::to_string(state_.path_tracking.Count())));
+  status.values.push_back(kv("path_index", std::to_string(state_.path_tracking.LastPathIndex())));
+  status.values.push_back(kv("age_sec", fmt_float(age_sec, 2)));
+
+  if (idle)
+  {
+    status.level = DiagLevel::OK;
+    status.message = "Idle — last goal max " + fmt_float(max_abs_m, 3) + "m";
+    return status;
+  }
+
+  status.level = classify_path_tracking(recent_samples,
+                                        path_tracking_min_samples_,
+                                        p95_m,
+                                        path_tracking_warn_m_,
+                                        path_tracking_error_m_);
+
+  status.message = "Lateral p95 " + fmt_float(p95_m, 3) + "m (last " +
+                   std::to_string(recent_samples) + " samples), max " + fmt_float(max_abs_m, 3) +
+                   "m, mean " + fmt_float(mean_abs_m, 3) + "m";
   return status;
 }
 

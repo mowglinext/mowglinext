@@ -1,0 +1,49 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "1. [LAUNCH] Simulation ROS 2 (Mode Debug)",
+      "type": "ros2",
+      "request": "launch",
+      "target": "${workspaceFolder}/ros2/src/mowgli_bringup/launch/sim_full_system.launch.py",
+      "arguments": [
+        "use_lidar:=false", 
+        "headless:=false",
+        "debug_mode:=true"
+      ],
+      "env": {
+        "RCUTILS_LOGGING_BUFFERED_STREAM": "1",
+        "ROS_LOG_DIR": "${workspaceFolder}/.vscode/ros_logs"
+      }
+    },
+    {
+      "name": "2. [INTERNAL] CodeLLDB Attachement Asynchrone",
+      "type": "lldb",
+      "request": "attach",
+      // Remplacer par le nom exact du binaire compilé de votre noeud à débugger
+      "program": "behavior_tree_node", 
+      "stopOnEntry": false, // REQUIS : empêche LLDB de figer le processus au démarrage
+      "waitFor": true // Attend passivement que ROS lance le nœud sans bloquer le reste
+    },
+    {
+      "name": "3. [RUN] Simulation ROS 2 (Sans Debug)",
+      "type": "ros2",
+      "request": "launch",
+      "target": "${workspaceFolder}/ros2/src/mowgli_bringup/launch/sim_full_system.launch.py",
+      "arguments": [
+        "use_lidar:=false", 
+        "headless:=false",
+        "debug_mode:=false"
+      ]
+    }
+  ],
+  "compounds": [
+    {
+      "name": "DEBUG - Simulation ROS 2",
+      "configurations": [
+        "1. [LAUNCH] Simulation ROS 2 (Mode Debug)",
+        "2. [INTERNAL] CodeLLDB Attachement Automatique"
+      ]
+    }
+  ]
+}

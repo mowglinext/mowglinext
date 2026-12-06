@@ -15,6 +15,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <string>
 
 #include "behaviortree_cpp/behavior_tree.h"
@@ -48,14 +49,14 @@ public:
 };
 
 // ---------------------------------------------------------------------------
-// IsCharging
+// HasPowerSample
 // ---------------------------------------------------------------------------
 
-/// Returns SUCCESS when the charger relay is enabled (robot is on the dock).
-class IsCharging : public BT::ConditionNode
+/// Startup readiness only; runtime stream freshness keeps its existing policy.
+class HasPowerSample : public BT::ConditionNode
 {
 public:
-  IsCharging(const std::string& name, const BT::NodeConfig& config)
+  HasPowerSample(const std::string& name, const BT::NodeConfig& config)
       : BT::ConditionNode(name, config)
   {
   }
@@ -66,6 +67,63 @@ public:
   }
 
   BT::NodeStatus tick() override;
+};
+
+// ---------------------------------------------------------------------------
+// IsCharging
+// ---------------------------------------------------------------------------
+
+/// Returns SUCCESS when the charger relay is enabled (robot is on the dock).
+///
+/// Input ports:
+///   stable_for_sec (double, default "0.0") - debounce window. SUCCESS is only
+///     returned once charger_enabled has read true on every tick for at least
+///     this many seconds. 0.0 reports the RAW bit and is the default precisely
+///     so that every pre-existing <IsCharging/> call site keeps its exact
+///     current semantics; only a site that opts in by naming the port pays for
+///     the debounce.
+///
+/// Why the port exists: the firmware charger bit is not a clean signal. It
+/// stays high for ~100 ms into a BackUp undock (CLAUDE.md invariant 11) and it
+/// can bounce when the mower brushes the dock contacts on a swath that passes
+/// close to the station. Every historical reader of this node treated a
+/// transient as harmless, so the raw bit was fine. ManualChargeGuard is the
+/// first reader for which a transient is a STATE TRANSITION (blade off, stop,
+/// publish CHARGING, wait, publish MOWING), so it needs the bit to have
+/// settled before it acts.
+class IsCharging : public BT::ConditionNode
+{
+public:
+  IsCharging(const std::string& name, const BT::NodeConfig& config)
+      : BT::ConditionNode(name, config)
+  {
+  }
+
+  static BT::PortsList providedPorts()
+  {
+    return {BT::InputPort<double>("stable_for_sec",
+                                  0.0,
+                                  "Seconds the charger bit must read true "
+                                  "continuously before SUCCESS. 0 = raw bit.")};
+  }
+
+  BT::NodeStatus tick() override;
+
+private:
+  // Steady-clock stamp of the first tick in the current unbroken run of
+  // charger_enabled == true. Default-constructed (epoch) means "the last tick
+  // saw the charger off", matching the IsNewRain / rain_first_detected_time
+  // idiom. Deliberately PER-INSTANCE rather than on BTContext: the debounced
+  // ManualChargeGuard node must not share a window with the other ten raw
+  // <IsCharging/> nodes elsewhere in the tree.
+  //
+  // BT.CPP halts (and therefore stops ticking) this node whenever an earlier
+  // child of the StripGuards ReactiveSequence goes RUNNING, and halt does not
+  // clear this member. That is deliberate: the only way the stamp survives a
+  // halt is if charging was already true when the halt began, in which case
+  // re-engaging the guard promptly on re-entry is the correct outcome anyway -
+  // the mower really is sitting on the dock.
+  std::chrono::steady_clock::time_point charging_since_{};
 };
 
 // ---------------------------------------------------------------------------
@@ -106,7 +164,8 @@ public:
 // IsRainDetected
 // ---------------------------------------------------------------------------
 
-/// Returns SUCCESS when the rain sensor reports rain.
+/// Returns SUCCESS when it is raining: the mower's own rain sensor OR a fresh
+/// external "wet" verdict from /external_rain (BTContext::RainingNow).
 class IsRainDetected : public BT::ConditionNode
 {
 public:
@@ -173,6 +232,90 @@ public:
 };
 
 // ---------------------------------------------------------------------------
+// IsChargeCurrentBelow
+// ---------------------------------------------------------------------------
+
+/// Returns SUCCESS when the live charge current is at or below the given
+/// threshold AND the charger reports itself enabled. Combined with
+/// IsBatteryAbove (both required — see main_tree.xml's BatteryGuard /
+/// CriticalBatteryDock charge-hold loops) this closes the gap where
+/// battery_percent, derived from raw pack voltage under load
+/// (battery_filter.hpp), reads a premature "full" while the charger is still
+/// in constant-voltage bulk charging: charging current polarizes the
+/// terminal voltage well above the true state-of-charge-equivalent resting
+/// voltage for the whole CC/CV charge, not just a brief transient, so no
+/// amount of voltage smoothing fixes it — only the current actually has to
+/// taper. The default threshold (0.08 A) mirrors the firmware's OWN
+/// already-calibrated "battery full" tail-current constant,
+/// CHARGE_END_LIMIT_CURRENT (firmware/stm32/ros_usbnode/include/
+/// board_defaults.h) — charger.c's CHARGER_STATE_CHARGING_CV case tests the
+/// identical `current < CHARGE_END_LIMIT_CURRENT` condition itself (its own
+/// state transition to CHARGER_STATE_END_CHARGING is dead code, commented
+/// out, but the tail-current physics it tests is real and already the
+/// firmware's answer to "is this pack actually full").
+///
+/// Requiring charger_enabled==true (not just a low current reading) is
+/// deliberate: an unset/never-received Power message default-constructs to
+/// charger_enabled=false, so a missing or stale charging telemetry feed
+/// FAILS this condition rather than being silently read as "tapered,
+/// therefore full" — errs toward waiting, never toward a premature resume.
+///
+/// Input ports:
+///   threshold (float, default "0.08") – charge current in amps at/below
+///                                       which the pack is considered full.
+class IsChargeCurrentBelow : public BT::ConditionNode
+{
+public:
+  IsChargeCurrentBelow(const std::string& name, const BT::NodeConfig& config)
+      : BT::ConditionNode(name, config)
+  {
+  }
+
+  static BT::PortsList providedPorts()
+  {
+    return {BT::InputPort<float>("threshold", 0.08f, "Charge current threshold (A)")};
+  }
+
+  BT::NodeStatus tick() override;
+};
+
+// ---------------------------------------------------------------------------
+// IsManualResumeRequested
+// ---------------------------------------------------------------------------
+
+/// Operator-forced exit from a charge hold. Returns SUCCESS — and CONSUMES
+/// BTContext::manual_resume_requested — when the ~/high_level_control handler
+/// has flagged a COMMAND_START received during CHARGING /
+/// CRITICAL_BATTERY_CHARGING AND the battery is at or above min_battery_pct.
+///
+/// A request below the floor is REFUSED: logged once at WARN, cleared, and the
+/// node returns FAILURE so the wait loop keeps charging. A request older than
+/// BTContext::kManualResumeMaxAgeSec is dropped the same way (stale token from
+/// a branch that never consumed it). With no request pending it is a plain
+/// FAILURE, so the enclosing Fallback falls through to the timed wait.
+///
+/// Input ports:
+///   min_battery_pct (float): floor below which a manual resume is refused;
+///                            the tree pulls {battery_manual_resume_pct}.
+class IsManualResumeRequested : public BT::ConditionNode
+{
+public:
+  IsManualResumeRequested(const std::string& name, const BT::NodeConfig& config)
+      : BT::ConditionNode(name, config)
+  {
+  }
+
+  static BT::PortsList providedPorts()
+  {
+    return {BT::InputPort<float>("min_battery_pct",
+                                 30.0f,
+                                 "Battery percent floor for an operator-forced resume")};
+  }
+
+  BT::NodeStatus tick() override;
+};
+
+// ---------------------------------------------------------------------------
 // IsCommand
 // ---------------------------------------------------------------------------
 
@@ -192,6 +335,127 @@ public:
     return {BT::InputPort<uint8_t>("command", "Expected HighLevelControl command value")};
   }
 
+  BT::NodeStatus tick() override;
+};
+
+/// Returns SUCCESS for a latched critical charge-hold STOP. The optional port
+/// also latches a current COMMAND_STOP when used inside the post-dock hold.
+/// Used before critical docking and within its charge hold so the completed
+/// dock action is not reissued on later root ticks.
+class IsCriticalChargeStopHeld : public BT::ConditionNode
+{
+public:
+  IsCriticalChargeStopHeld(const std::string& name, const BT::NodeConfig& config)
+      : BT::ConditionNode(name, config)
+  {
+  }
+
+  static BT::PortsList providedPorts()
+  {
+    return {BT::InputPort<bool>("latch_current_stop",
+                                false,
+                                "Latch COMMAND_STOP here; false only reads the persisted latch")};
+  }
+
+  BT::NodeStatus tick() override;
+};
+
+/// Succeeds only when the most recent DockRobot action completed successfully.
+class IsLastDockSucceeded : public BT::ConditionNode
+{
+public:
+  IsLastDockSucceeded(const std::string& name, const BT::NodeConfig& config)
+      : BT::ConditionNode(name, config)
+  {
+  }
+
+  static BT::PortsList providedPorts()
+  {
+    return {};
+  }
+
+  BT::NodeStatus tick() override;
+};
+
+/// Reads the critical docking failure latch, reset by a command or charger contact.
+class IsCriticalDockFailureLatched : public BT::ConditionNode
+{
+public:
+  IsCriticalDockFailureLatched(const std::string& name, const BT::NodeConfig& config)
+      : BT::ConditionNode(name, config)
+  {
+  }
+
+  static BT::PortsList providedPorts()
+  {
+    return {};
+  }
+
+  BT::NodeStatus tick() override;
+};
+
+/// Latches a failed critical docking attempt until a command or charger contact.
+class LatchCriticalDockFailure : public BT::SyncActionNode
+{
+public:
+  LatchCriticalDockFailure(const std::string& name, const BT::NodeConfig& config)
+      : BT::SyncActionNode(name, config)
+  {
+  }
+
+  static BT::PortsList providedPorts()
+  {
+    return {};
+  }
+
+  BT::NodeStatus tick() override;
+};
+
+/// Accept physical charger contact as docking success. Used reactively before
+/// DockRobot so an already charging robot never navigates to its staging pose.
+/// Contact also resolves a previous critical docking failure, including one
+/// restored from disk after the operator placed the mower on its charger.
+class ConfirmChargingDock : public BT::SyncActionNode
+{
+public:
+  ConfirmChargingDock(const std::string& name, const BT::NodeConfig& config)
+      : BT::SyncActionNode(name, config)
+  {
+  }
+
+  static BT::PortsList providedPorts()
+  {
+    return {};
+  }
+
+  BT::NodeStatus tick() override;
+};
+
+class IsBatteryChargePending : public BT::ConditionNode
+{
+public:
+  IsBatteryChargePending(const std::string& name, const BT::NodeConfig& config)
+      : BT::ConditionNode(name, config)
+  {
+  }
+  static BT::PortsList providedPorts()
+  {
+    return {};
+  }
+  BT::NodeStatus tick() override;
+};
+
+class SetBatteryChargePending : public BT::SyncActionNode
+{
+public:
+  SetBatteryChargePending(const std::string& name, const BT::NodeConfig& config)
+      : BT::SyncActionNode(name, config)
+  {
+  }
+  static BT::PortsList providedPorts()
+  {
+    return {BT::InputPort<bool>("pending")};
+  }
   BT::NodeStatus tick() override;
 };
 
@@ -294,6 +558,35 @@ class IsLocalizationDegraded : public BT::ConditionNode
 {
 public:
   IsLocalizationDegraded(const std::string& name, const BT::NodeConfig& config)
+      : BT::ConditionNode(name, config)
+  {
+  }
+
+  static BT::PortsList providedPorts()
+  {
+    return {};
+  }
+
+  BT::NodeStatus tick() override;
+};
+
+// ---------------------------------------------------------------------------
+// IsDigEscalated — the robot has latched the dig detector repeatedly at one
+// spot and cannot free itself there (issue #500).
+// ---------------------------------------------------------------------------
+
+/// Returns SUCCESS while /hardware_bridge/dig_escalated is true, i.e. the
+/// bridge has seen dig_escalate_count latches inside dig_escalate_radius_m
+/// within dig_escalate_window_s. A single dig is handled entirely by the
+/// bridge (hard stop, bounded reverse) and by map_server's pending keepout,
+/// and does NOT set this; repeated latches at one spot mean the next planned
+/// manoeuvre keeps aiming the robot back at the same physical object, which
+/// no amount of reversing or keeping-out can fix. The bridge only raises the
+/// flag — stopping the mission is the tree's job.
+class IsDigEscalated : public BT::ConditionNode
+{
+public:
+  IsDigEscalated(const std::string& name, const BT::NodeConfig& config)
       : BT::ConditionNode(name, config)
   {
   }
@@ -446,6 +739,12 @@ public:
 /// 30 minutes of charging.  Returns FAILURE if charging appears stalled
 /// (broken charger, bad connection, etc.).  On first call it records the
 /// baseline and always returns SUCCESS.
+///
+/// At or above `full_pct` the pack is SATURATED and a flat percentage is not a
+/// stall (charge_progress.hpp): battery_percent is voltage-derived and cannot
+/// rise during the charger's CV tail, which is exactly where the charge loops
+/// wait for IsChargeCurrentBelow. Leaving `full_pct` unset keeps the classic
+/// rule everywhere.
 class IsChargingProgressing : public BT::ConditionNode
 {
 public:
@@ -456,7 +755,9 @@ public:
 
   static BT::PortsList providedPorts()
   {
-    return {};
+    return {BT::InputPort<float>(
+        "full_pct",
+        "Resume level [%]; at or above it a flat percentage is a saturated pack, not a stall")};
   }
 
   BT::NodeStatus tick() override;

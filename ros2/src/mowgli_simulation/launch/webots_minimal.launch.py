@@ -29,7 +29,8 @@ import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
+from launch.actions import DeclareLaunchArgument, GroupAction
+from launch.conditions import IfCondition, UnlessCondition
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from webots_ros2_driver.wait_for_controller_connection import WaitForControllerConnection
@@ -42,6 +43,7 @@ def generate_launch_description():
 
     # ── Args ──────────────────────────────────────────────────────────────────
     use_sim_time_arg = DeclareLaunchArgument('use_sim_time', default_value='true')
+    debug_mode_arg = DeclareLaunchArgument('debug_mode', default_value='false')
     mode_arg = DeclareLaunchArgument(
         'mode',
         default_value='realtime',
@@ -54,6 +56,7 @@ def generate_launch_description():
     )
 
     use_sim_time = LaunchConfiguration('use_sim_time')
+    debug_mode = LaunchConfiguration('debug_mode')
 
     # ── Webots ────────────────────────────────────────────────────────────────
     webots = WebotsLauncher(
@@ -135,7 +138,23 @@ def generate_launch_description():
         package='controller_manager',
         executable='spawner',
         output='screen',
-        arguments=['diffdrive_controller'] + controller_manager_timeout,
+      #  arguments=[
+       #   'diffdrive_controller',
+        #  *controller_manager_timeout,
+         # '--param-file',
+          #ros2_control_params,
+        #] 
+        arguments=[
+         'diffdrive_controller',
+         '--param-file',
+         ros2_control_params,
+         '--controller-ros-args=-r '
+         '/diffdrive_controller/cmd_vel:=/cmd_vel_wheels',
+         '--controller-ros-args=-r '
+         '/diffdrive_controller/odom:=/wheel_odom_raw',
+        *controller_manager_timeout,
+        ]
+        #Renaud+ controller_manager_timeout,
     )
     joint_state_spawner = Node(
         package='controller_manager',
@@ -153,13 +172,24 @@ def generate_launch_description():
 
     return LaunchDescription(
         [
-            use_sim_time_arg,
-            mode_arg,
-            world_arg,
-            webots,
-            webots._supervisor,
-            rsp_node,
-            mowgli_driver,
-            waiting,
+           use_sim_time_arg,
+           debug_mode_arg,
+           mode_arg,
+           world_arg,
+            GroupAction(
+                   condition=UnlessCondition(debug_mode),
+                  actions=[
+           webots,
+           webots._supervisor,
+           rsp_node,
+           mowgli_driver,
+           waiting,
+                    ],
+             ),
+               GroupAction(
+                   condition=IfCondition(debug_mode),
+                   actions=[
+                          ],
+               )
         ]
     )

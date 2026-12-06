@@ -377,7 +377,7 @@ def generate_launch_description() -> LaunchDescription:
             # the dock happens to be exactly there. The hardware_bridge
             # already receives the same dock_pose_*; here we forward to
             # the planner / keepout-mask path too.
-            {"dock_pose_x": float(robot_params.get("dock_pose_x", 0.0))},
+            {"dock_pose_x": float(robot_params.get("dock_pose_x", 1.1))},
             {"dock_pose_y": float(robot_params.get("dock_pose_y", 0.0))},
             {"dock_pose_yaw": float(robot_params.get("dock_pose_yaw", 0.0))},
             {"dock_body_length_m": float(robot_params.get("dock_body_length_m", 0.80))},

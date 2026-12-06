@@ -216,13 +216,15 @@ class SimNavSatRtkFix(Node):
     # ------------------------------------------------------------------
 
     def _on_fix(self, msg: NavSatFix) -> None:
+        lat = msg.latitude
+        lon = msg.longitude
+        if not math.isfinite(lat) or not math.isfinite(lon): #Renaud
+            self.get_logger().warning(f"fix_raw non fini ignoré (lat={lat}, lon={lon})", throttle_duration_sec=5.0)
+            return 
         ros_now_s = self.get_clock().now().nanoseconds * 1e-9
         regime = self._current_regime(ros_now_s)
         status_code, sigma_xy, sigma_z = QUALITY_REGIMES[regime]
         self._regime_counts[regime] += 1
-
-        lat = msg.latitude
-        lon = msg.longitude
         # Add Gaussian position noise above the RTK-Fixed bedrock.
         if sigma_xy > 0.01:
             # 1 deg latitude  ~= 111 320 m  =>  m_per_deg_lat = 111320

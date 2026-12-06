@@ -1,0 +1,51 @@
+[INFO] [1791788152.112875419] [map_server_node]: MapServerNode: resolution=0.050 m, size=20.0×20.0 m, frame='map'
+[INFO] [1791788152.283839388] [map_server_node]: Dock pose from mowgli_robot.yaml: (-3.364, -3.141) yaw=1.952
+[INFO] [1791788152.283936809] [map_server_node]: Loaded area 'main_mow': 4 vertices, mowing, 0 obstacles
+[INFO] [1791788152.284094490] [map_server_node]: Loaded area 'Mowing area 1': 13 vertices, mowing, 0 obstacles
+[INFO] [1791788152.284355677] [map_server_node]: Loaded area 'Mowing area 2': 149 vertices, mowing, 1 obstacles
+[INFO] [1791788152.284721991] [map_server_node]: Loaded area 'Mowing area 3': 262 vertices, mowing, 0 obstacles
+[INFO] [1791788152.284797444] [map_server_node]: Loaded area '': 35 vertices, navigation, 0 obstacles
+[INFO] [1791788152.288774982] [map_server_node]: Map resized to 31.5×29.3 m (center: -4.4, -8.8) to fit 4 areas
+[INFO] [1791788152.288859386] [map_server_node]: Loaded persisted areas from /ros2_ws/maps/areas.dat
+[INFO] [1791788152.288933204] [map_server_node]: Dock polygons: pose=(-3.36, -3.14) yaw=1.95 rad — body 0.80m × 0.55m (OBSTACLE_PERMANENT), corridor 0.70m × 0.80m (DOCKING_AREA, keepout carve-out)
+[INFO] [1791788152.288985506] [map_server_node]: MapServerNode ready (4 areas loaded).
+[INFO] [1791788157.693836635] [map_server_node]: GetMowingArea[0]: area='Mowing area 1', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791788157.711633396] [map_server_node]: GetMowingArea[1]: area='Mowing area 2', 1 obstacles (1 static + 0 tracked)
+[INFO] [1791788157.712575093] [map_server_node]: GetMowingArea[2]: area='Mowing area 3', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791788157.713534909] [map_server_node]: GetMowingArea[3]: area='', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791788159.542213207] [map_server_node]: GetMowingArea[0]: area='Mowing area 1', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791788159.542863725] [map_server_node]: GetMowingArea[1]: area='Mowing area 2', 1 obstacles (1 static + 0 tracked)
+[INFO] [1791788159.543661237] [map_server_node]: GetMowingArea[2]: area='Mowing area 3', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791788159.544792041] [map_server_node]: GetMowingArea[3]: area='', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791788164.542281436] [map_server_node]: GetMowingArea[0]: area='Mowing area 1', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791788164.542908836] [map_server_node]: GetMowingArea[1]: area='Mowing area 2', 1 obstacles (1 static + 0 tracked)
+[INFO] [1791788164.543665357] [map_server_node]: GetMowingArea[2]: area='Mowing area 3', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791788164.544996572] [map_server_node]: GetMowingArea[3]: area='', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791788169.543072492] [map_server_node]: GetMowingArea[0]: area='Mowing area 1', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791788169.543662668] [map_server_node]: GetMowingArea[1]: area='Mowing area 2', 1 obstacles (1 static + 0 tracked)
+[INFO] [1791788169.544424937] [map_server_node]: GetMowingArea[2]: area='Mowing area 3', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791788169.545440480] [map_server_node]: GetMowingArea[3]: area='', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791788174.542920301] [map_server_node]: GetMowingArea[0]: area='Mowing area 1', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791788174.543560724] [map_server_node]: GetMowingArea[1]: area='Mowing area 2', 1 obstacles (1 static + 0 tracked)
+[INFO] [1791788174.544659225] [map_server_node]: GetMowingArea[2]: area='Mowing area 3', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791788174.545592932] [map_server_node]: GetMowingArea[3]: area='', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791788179.542808926] [map_server_node]: GetMowingArea[0]: area='Mowing area 1', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791788179.543359341] [map_server_node]: GetMowingArea[1]: area='Mowing area 2', 1 obstacles (1 static + 0 tracked)
+[INFO] [1791788179.544297001] [map_server_node]: GetMowingArea[2]: area='Mowing area 3', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791788179.545207773] [map_server_node]: GetMowingArea[3]: area='', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791788184.543144902] [map_server_node]: GetMowingArea[0]: area='Mowing area 1', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791788184.543899639] [map_server_node]: GetMowingArea[1]: area='Mowing area 2', 1 obstacles (1 static + 0 tracked)
+[INFO] [1791788184.544777851] [map_server_node]: GetMowingArea[2]: area='Mowing area 3', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791788184.546028623] [map_server_node]: GetMowingArea[3]: area='', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791788189.542999315] [map_server_node]: GetMowingArea[0]: area='Mowing area 1', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791788189.543643338] [map_server_node]: GetMowingArea[1]: area='Mowing area 2', 1 obstacles (1 static + 0 tracked)
+[INFO] [1791788189.544402926] [map_server_node]: GetMowingArea[2]: area='Mowing area 3', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791788189.545624368] [map_server_node]: GetMowingArea[3]: area='', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791788194.542074134] [map_server_node]: GetMowingArea[0]: area='Mowing area 1', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791788194.542861983] [map_server_node]: GetMowingArea[1]: area='Mowing area 2', 1 obstacles (1 static + 0 tracked)
+[INFO] [1791788194.543921673] [map_server_node]: GetMowingArea[2]: area='Mowing area 3', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791788194.544941907] [map_server_node]: GetMowingArea[3]: area='', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791788199.543124683] [map_server_node]: GetMowingArea[0]: area='Mowing area 1', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791788199.543722523] [map_server_node]: GetMowingArea[1]: area='Mowing area 2', 1 obstacles (1 static + 0 tracked)
+[INFO] [1791788199.544603010] [map_server_node]: GetMowingArea[2]: area='Mowing area 3', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791788199.545743925] [map_server_node]: GetMowingArea[3]: area='', 0 obstacles (0 static + 0 tracked)

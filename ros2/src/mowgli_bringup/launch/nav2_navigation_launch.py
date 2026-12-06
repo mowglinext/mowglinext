@@ -34,7 +34,7 @@ from nav2_common.launch import RewrittenYaml
 
 def generate_launch_description():
     # Get the launch directory
-    bringup_dir = get_package_share_directory('nav2_bringup')
+    bringup_dir = get_package_share_directory('mowgli_bringup')
 
     namespace = LaunchConfiguration('namespace')
     use_sim_time = LaunchConfiguration('use_sim_time')
@@ -86,6 +86,7 @@ def generate_launch_description():
         default_value='false',
         description='Use simulation (Gazebo) clock if true',
     )
+    declare_debug_mode_cmd = DeclareLaunchArgument('debug_mode', default_value='false')
 
     declare_params_file_cmd = DeclareLaunchArgument(
         'params_file',
@@ -196,7 +197,7 @@ def generate_launch_description():
             # 2026-04-26: velocity_smoother removed. The job it was doing
             # (velocity caps + accel limits + deadband) is duplicated by
             # the controller plugins themselves (FTCController has its own
-            # accel/cap params, RPP has desired_linear_vel) and by the
+            # accel/cap params, RPP has max_linear_vel) and by the
             # firmware deadband. Having the smoother in the pipeline added
             # a hidden layer that mismatched the controller intent and
             # confused tuning. Pipeline now:
@@ -345,6 +346,7 @@ def generate_launch_description():
     # Declare the launch options
     ld.add_action(declare_namespace_cmd)
     ld.add_action(declare_use_sim_time_cmd)
+    ld.add_action(declare_debug_mode_cmd)
     ld.add_action(declare_params_file_cmd)
     ld.add_action(declare_autostart_cmd)
     ld.add_action(declare_use_composition_cmd)

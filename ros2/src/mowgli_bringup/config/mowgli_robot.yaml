@@ -15,7 +15,7 @@ mowgli:
     # -----------------------------------------------------------------
     # Hardware / Physical
     # -----------------------------------------------------------------
-    mower_model: "YardForce500"
+    mower_model: "YardForce500B"
 
     # Chassis dimensions (metres) — physically measured on the actual
     # YardForce 500. Earlier the runtime YAML had 0.54 m which silently
@@ -161,7 +161,7 @@ mowgli:
     loc_sigma_pause_m: 5.0
     loc_sigma_resume_m: 2.0
     loc_sigma_backstop_persist_s: 10.0
-    bt_debug_logging: false
+    bt_debug_logging: true #Renaud
     # idle_nav2_suspend (default false): when true, the BT PAUSEs the Nav2
     # lifecycle stack while parked on the dock so the costmaps stop looping and
     # idle CPU/thermal load drops sharply. Nav2 is RESUMEd (collision_monitor
@@ -201,6 +201,7 @@ mowgli:
     # back-to-front so the cable side faces aft). Values per real
     # mechanical mount, not OpenMower defaults.
     # -----------------------------------------------------------------
+    lidar_enabled: false
     lidar_x: 0.0               # forward offset from wheel axis (m)
     lidar_y: 0.024             # lateral offset (m)
     lidar_z: 0.30              # vertical offset (m)
@@ -269,8 +270,14 @@ mowgli:
     gnss_receiver_family: "auto"
     gnss_serial_device: "/dev/ttyAMA4"
     gnss_serial_baud: 921600
-    datum_lat: 0.000000000     # map origin latitude  (set per-site)
-    datum_lon: 0.000000000     # map origin longitude (set per-site)
+    datum_lat: 44.461007677
+    datum_lon: -0.367992471
+    #dock_pose_x: -3.364             # sim: robot at world origin; area is centred on origin instead
+    #dock_pose_y: -3.141
+    #dock_pose_yaw: 1.952             # sim: match MowgliMower world rotation (yaw 0, facing +X/east)
+
+    #datum_lat: 0.000000000     # map origin latitude  (set per-site)
+    #datum_lon: 0.000000000     # map origin longitude (set per-site)
     gps_wait_after_undock_sec: 10.0   # wait for RTK fix after undocking
     gps_timeout_sec: 5.0              # pause mowing if no GPS for this long
 
@@ -418,8 +425,13 @@ mowgli:
     # -----------------------------------------------------------------
     # Docking
     # -----------------------------------------------------------------
-    dock_pose_x: 0.0             # sim: robot at world origin; area is centred on origin instead
-    dock_pose_y: 0.0
+    dock_pose_x: -3.364             # sim: robot at world origin; area is centred on origin instead
+    dock_pose_y: -3.141
+    dock_pose_yaw: 1.952             # sim: match MowgliMower world rotation (yaw 0, facing +X/east)
+   
+    #dock_pose_x: 0.0             # sim: robot at world origin; area is centred on origin instead
+    #dock_pose_y: 0.0
+    
     # dock_pose_yaw MUST be a map-frame ENU yaw (rad) — opennav_docking
     # consumes it directly as the dock heading. Set it via the GUI
     # "Set Docking Point" button (robot seated on dock, charging,
@@ -428,7 +440,7 @@ mowgli:
     # /odometry/filtered_map yaw equals this. NOTE: 4.17 below is a stale
     # hand-entered phone-compass seed (239°) — NOT a valid ENU yaw;
     # recalibrate per-site before relying on docking.
-    dock_pose_yaw: 0.0             # sim: match MowgliMower world rotation (yaw 0, facing +X/east)
+    #dock_pose_yaw: 0.0             # sim: match MowgliMower world rotation (yaw 0, facing +X/east)
     undock_distance: 1.5           # reverse distance when undocking (m); must be > 0.5 m for CalibrateHeadingFromUndock
     undock_speed: 0.16             # reverse speed (m/s) — above kMinLinVel=0.15 host clamp
     # Distance (m) to the staging pose behind the dock — the final

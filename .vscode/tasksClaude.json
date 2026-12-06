@@ -1,0 +1,57 @@
+{
+  "version": "2.0.0",
+  "options": {
+    "cwd": "${workspaceFolder}/ros2"
+  },
+  "tasks": [
+    {
+      "label": "MowgliNext: build DEBUG de tous les paquets mowgli (sans GPS)",
+      "type": "process",
+      "command": "bash",
+      "args": [
+        "-lc",
+        "unset AMENT_PREFIX_PATH CMAKE_PREFIX_PATH COLCON_PREFIX_PATH; source /opt/ros/lyrical/setup.bash; [ -f ../source_env.sh ] && source ../source_env.sh; export CMAKE_PREFIX_PATH=/opt/gtsam:/opt/fields2cover-300:/opt/lyrical_vendor:$CMAKE_PREFIX_PATH; export LD_LIBRARY_PATH=/opt/gtsam/lib:/opt/fields2cover-300/lib:$LD_LIBRARY_PATH; export WEBOTS_HOME=/usr/local/webots; export MAKEFLAGS=-j1 CMAKE_BUILD_PARALLEL_LEVEL=1; colcon build --executor sequential --parallel-workers 1 --symlink-install --event-handlers console_direct+ --packages-select-regex '^(mowgli_.*|fusion_graph)$' --packages-skip mowgli_gnss_bridge --cmake-args -DGTSAM_DIR=/opt/gtsam/lib/cmake/GTSAM -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS_DEBUG='-O0 -g3' -DCMAKE_EXPORT_COMPILE_COMMANDS=ON"
+      ],
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "problemMatcher": {
+        "base": "$gcc",
+        "fileLocation": ["relative", "${workspaceFolder}/ros2"]
+      }
+    },
+    {
+      "label": "MowgliNext: lancer la simulation (sans GPS)",
+      "type": "shell",
+      "options": {
+        "cwd": "${workspaceFolder}/ros2"
+      },
+      "command": "bash -lc 'unset AMENT_PREFIX_PATH CMAKE_PREFIX_PATH COLCON_PREFIX_PATH; source /opt/ros/lyrical/setup.bash; [ -f ../source_env.sh ] && source ../source_env.sh; source install/setup.bash; export WEBOTS_HOME=/usr/local/webots; export LD_LIBRARY_PATH=/usr/local/webots/lib/controller:/opt/gtsam/lib:/opt/fields2cover-300/lib:$LD_LIBRARY_PATH; ros2 launch /home/oldtour/mowglinext/.vscode/sim_debug.launch.py'",
+      "problemMatcher": [],
+      "presentation": {
+        "echo": true,
+        "reveal": "always",
+        "focus": false,
+        "panel": "dedicated"
+      }
+    },
+    {
+      "label": "Démarrer Simulation Webots (Background)",
+      "dependsOn": [
+        "MowgliNext: build DEBUG de tous les paquets mowgli (sans GPS)",
+        "MowgliNext: lancer la simulation (sans GPS)"
+      ],
+      "dependsOrder": "sequence",
+      "problemMatcher": {
+        "owner": "custom",
+        "pattern": { "regexp": "^$" },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": ".*",
+          "endsPattern": ".*Webots.*|.*ros2_supervisor.*|.*sim_full_system.*"
+        }
+      }
+    }
+  ]
+}

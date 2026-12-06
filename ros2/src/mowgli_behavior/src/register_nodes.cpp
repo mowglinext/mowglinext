@@ -30,12 +30,22 @@ void registerAllNodes(BT::BehaviorTreeFactory& factory)
 {
   // Condition nodes
   factory.registerNodeType<IsEmergency>("IsEmergency");
+  factory.registerNodeType<HasPowerSample>("HasPowerSample");
   factory.registerNodeType<IsCharging>("IsCharging");
   factory.registerNodeType<IsBatteryLow>("IsBatteryLow");
   factory.registerNodeType<IsRainDetected>("IsRainDetected");
   factory.registerNodeType<NeedsDocking>("NeedsDocking");
   factory.registerNodeType<IsBatteryAbove>("IsBatteryAbove");
+  factory.registerNodeType<IsChargeCurrentBelow>("IsChargeCurrentBelow");
+  factory.registerNodeType<IsManualResumeRequested>("IsManualResumeRequested");
   factory.registerNodeType<IsCommand>("IsCommand");
+  factory.registerNodeType<IsCriticalChargeStopHeld>("IsCriticalChargeStopHeld");
+  factory.registerNodeType<IsLastDockSucceeded>("IsLastDockSucceeded");
+  factory.registerNodeType<IsCriticalDockFailureLatched>("IsCriticalDockFailureLatched");
+  factory.registerNodeType<LatchCriticalDockFailure>("LatchCriticalDockFailure");
+  factory.registerNodeType<ConfirmChargingDock>("ConfirmChargingDock");
+  factory.registerNodeType<IsBatteryChargePending>("IsBatteryChargePending");
+  factory.registerNodeType<SetBatteryChargePending>("SetBatteryChargePending");
 
   factory.registerNodeType<IsGPSFixed>("IsGPSFixed");
   factory.registerNodeType<IsCoverageComplete>("IsCoverageComplete");
@@ -43,6 +53,7 @@ void registerAllNodes(BT::BehaviorTreeFactory& factory)
   factory.registerNodeType<IsBoundaryViolation>("IsBoundaryViolation");
   factory.registerNodeType<IsLocalizationDegraded>("IsLocalizationDegraded");
   factory.registerNodeType<IsLethalBoundaryViolation>("IsLethalBoundaryViolation");
+  factory.registerNodeType<IsDigEscalated>("IsDigEscalated");
   factory.registerNodeType<IsDocking>("IsDocking");
   factory.registerNodeType<IsNewRain>("IsNewRain");
   factory.registerNodeType<IsRainModeAtLeast>("IsRainModeAtLeast");
@@ -72,12 +83,19 @@ void registerAllNodes(BT::BehaviorTreeFactory& factory)
   factory.registerNodeType<NavigateInsideBoundary>("NavigateInsideBoundary");
   factory.registerNodeType<BackUp>("BackUp");
   factory.registerNodeType<ClearCommand>("ClearCommand");
+  factory.registerNodeType<SetStopReason>("SetStopReason");
+  // Guard-halt marker: a guard handler that halts the Root mid-mow must tick
+  // this, or its pauses are charged to GetNextUnmowedArea's no-progress budget
+  // and a flapping sensor fails the mow at 0 swaths (field 2026-09-07/08).
+  factory.registerNodeType<MarkGuardHalt>("MarkGuardHalt");
   factory.registerNodeType<EndSession>("EndSession");
   factory.registerNodeType<IncrementSkippedSwaths>("IncrementSkippedSwaths");
   factory.registerNodeType<SaveObstacles>("SaveObstacles");
   factory.registerNodeType<SetNavMode>("SetNavMode");
   factory.registerNodeType<WasRainingAtStart>("WasRainingAtStart");
   factory.registerNodeType<RecordUndockStart>("RecordUndockStart");
+  factory.registerNodeType<IsUndockInterrupted>("IsUndockInterrupted");
+  factory.registerNodeType<RemainingUndockDistance>("RemainingUndockDistance");
   factory.registerNodeType<CalibrateHeadingFromUndock>("CalibrateHeadingFromUndock");
   factory.registerNodeType<SeedYawFromMotion>("SeedYawFromMotion");
   factory.registerNodeType<DockRobot>("DockRobot");

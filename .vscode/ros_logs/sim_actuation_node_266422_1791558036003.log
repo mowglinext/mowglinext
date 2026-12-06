@@ -1,0 +1,1 @@
+[INFO] [1791558038.162314966] [sim_actuation]: sim_actuation: per-wheel model ON (static=40 kinetic=30 PWM, min_vx=0.05), wz passthrough (Option C, firmware owns the yaw loop) — /cmd_vel -> /cmd_vel_wheels

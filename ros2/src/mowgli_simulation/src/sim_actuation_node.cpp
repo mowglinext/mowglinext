@@ -176,6 +176,9 @@ private:
 
 int main(int argc, char** argv)
 {
+   std::this_thread::sleep_for(std::chrono::seconds(60));//Renaud
+
+
   rclcpp::init(argc, argv);
   rclcpp::spin(std::make_shared<mowgli_simulation::SimActuationNode>());
   rclcpp::shutdown();

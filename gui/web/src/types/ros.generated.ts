@@ -159,6 +159,20 @@ export type CoveragePath = {
   path?: Path;
 };
 
+export type CoveragePlanPreview = {
+  header?: { stamp: { sec: number; nanosec: number }; frame_id: string };
+  xy?: number[];
+  subpath_offsets?: number[];
+};
+
+export type CoverageSession = {
+  session_active?: boolean;
+  current_area?: number;
+  completed_areas?: number[];
+  attempted_areas?: number[];
+  excluded_areas?: number[];
+};
+
 export type DigEvent = {
   header?: { stamp: { sec: number; nanosec: number }; frame_id: string };
   position?: Point;
@@ -176,6 +190,7 @@ export const enum DockCalibrationStatusConstants {
   PHASE_PERSIST = 5,
   PHASE_IDLE = 6,
   PHASE_DONE = 7,
+  PHASE_CAPTURE_POSITION = 8,
 };
 
 export type DockCalibrationStatus = {
@@ -216,12 +231,62 @@ export type Emergency = {
   reason?: string;
 };
 
+export const enum FirmwareParamConstants {
+  STATUS_OK = 0,
+  STATUS_CLAMPED = 1,
+  STATUS_UNKNOWN_ID = 2,
+  STATUS_REJECTED = 3,
+};
+
+export type FirmwareParam = {
+  id?: number;
+  name?: string;
+  requested_valid?: boolean;
+  requested?: number;
+  reported?: boolean;
+  applied?: number;
+  default_value?: number;
+  min_value?: number;
+  max_value?: number;
+  status?: number;
+  persisted?: boolean;
+  is_volatile?: boolean;
+};
+
+export const enum FirmwareParamsConstants {
+  BOOT_UNKNOWN = 255,
+  BOOT_DEFAULTS = 0,
+  BOOT_FLASH = 1,
+  BOOT_FLASH_ERASED = 2,
+  COMMIT_NONE = 0,
+  COMMIT_WRITTEN = 1,
+  COMMIT_UNCHANGED = 2,
+  COMMIT_PENDING = 3,
+  COMMIT_LOG_FULL = 4,
+  COMMIT_ERROR = 5,
+  COMMIT_RESET_PENDING = 6,
+};
+
+export type FirmwareParams = {
+  stamp?: { sec: number; nanosec: number };
+  firmware_incompatible?: boolean;
+  boot_source?: number;
+  last_commit?: number;
+  records_left?: number;
+  reset_request_id?: number;
+  store_status_sequence?: number;
+  params?: FirmwareParam[];
+};
+
 export const enum GnssStatusConstants {
   FIX_TYPE_NO_FIX = 0,
   FIX_TYPE_GPS_FIX = 1,
   FIX_TYPE_RTK_FLOAT = 2,
   FIX_TYPE_RTK_FIXED = 3,
   FIX_TYPE_DEAD_RECKONING = 4,
+  FIX_TYPE_2D_FIX = 5,
+  FIX_TYPE_3D_FIX = 6,
+  FIX_TYPE_DGPS = 7,
   RTK_MODE_UNKNOWN = 0,
   RTK_MODE_NONE = 1,
   RTK_MODE_FLOAT = 2,
@@ -240,6 +305,25 @@ export const enum GnssStatusConstants {
   CORRECTION_STREAM_STATUS_ACTIVE = 3,
   CORRECTION_STREAM_STATUS_UNAVAILABLE = 4,
   CORRECTION_STREAM_STATUS_ERROR = 5,
+  CORRECTION_TRANSPORT_STATUS_UNKNOWN = 0,
+  CORRECTION_TRANSPORT_STATUS_DISCONNECTED = 1,
+  CORRECTION_TRANSPORT_STATUS_CONNECTING = 2,
+  CORRECTION_TRANSPORT_STATUS_CONNECTED = 3,
+  CORRECTION_TRANSPORT_STATUS_STREAMING = 4,
+  CORRECTION_TRANSPORT_STATUS_RECONNECTING = 5,
+  CORRECTION_TRANSPORT_STATUS_FAILED = 6,
+  CORRECTION_FLOW_STATUS_UNKNOWN = 0,
+  CORRECTION_FLOW_STATUS_IDLE = 1,
+  CORRECTION_FLOW_STATUS_WAITING = 2,
+  CORRECTION_FLOW_STATUS_ACTIVE = 3,
+  CORRECTION_FLOW_STATUS_STALE = 4,
+  CORRECTION_FLOW_STATUS_INVALID = 5,
+  CORRECTION_SEMANTIC_STATUS_UNKNOWN = 0,
+  CORRECTION_SEMANTIC_STATUS_UNAVAILABLE = 1,
+  CORRECTION_SEMANTIC_STATUS_WAITING = 2,
+  CORRECTION_SEMANTIC_STATUS_HEALTHY = 3,
+  CORRECTION_SEMANTIC_STATUS_STALE = 4,
+  CORRECTION_SEMANTIC_STATUS_INVALID = 5,
   CAP_RTK_MODE = 1,
   CAP_HDOP = 2,
   CAP_VDOP = 4,
@@ -265,6 +349,9 @@ export const enum GnssStatusConstants {
   CAP_BASELINE_SOLUTION_STATUS = 4194304,
   CAP_CORRECTION_STREAM = 8388608,
   CAP_MSM_SUMMARY = 16777216,
+  CAP_CORRECTION_TRANSPORT = 33554432,
+  CAP_CORRECTION_FLOW = 67108864,
+  CAP_CORRECTION_SEMANTIC = 134217728,
 };
 
 export type GnssStatus = {
@@ -314,6 +401,15 @@ export type GnssStatus = {
   msm_summary_cell_count?: number;
   msm_summary_age_s?: number;
   position_observation_sequence?: number;
+  correction_transport_status?: number;
+  correction_response_accepted?: boolean;
+  correction_flow_status?: number;
+  correction_semantic_status?: number;
+  correction_source?: string;
+  correction_forwarding_source?: string;
+  msm_summary_source?: string;
+  source_id?: string;
+  source_incarnation?: string;
 };
 
 export const enum HighLevelStatusConstants {
@@ -339,6 +435,8 @@ export type HighLevelStatus = {
   battery_percent?: number;
   is_charging?: boolean;
   emergency?: boolean;
+  stop_reason?: string;
+  stop_detail?: string;
 };
 
 export type ImuRaw = {
@@ -354,12 +452,34 @@ export type ImuRaw = {
   mz?: number;
 };
 
+export type LidarIgnoreCorridor = {
+  name?: string;
+  polyline?: Polygon;
+  width_m?: number;
+  id?: number;
+};
+
+export type LidarIgnoreCorridorArray = {
+  header?: { stamp: { sec: number; nanosec: number }; frame_id: string };
+  corridors?: LidarIgnoreCorridor[];
+};
+
 export type MapArea = {
   name?: string;
   area?: Polygon;
   obstacles?: Polygon[];
   is_navigation_area?: boolean;
   obstacle_info?: MapObstacleInfo[];
+  proposed_obstacles?: Polygon[];
+  proposed_obstacle_info?: MapObstacleInfo[];
+  id?: number;
+  has_mow_angle?: boolean;
+  mow_angle_deg?: number;
+  has_ring_direction?: boolean;
+  ring_direction?: number;
+  has_start_point?: boolean;
+  start_x?: number;
+  start_y?: number;
 };
 
 export const enum MapObstacleInfoConstants {
@@ -389,6 +509,15 @@ export type Power = {
   charger_status?: string;
 };
 
+export type RecordedAreaPolygon = {
+  area?: Polygon;
+};
+
+export type RecordedAreaPolygonArray = {
+  header?: { stamp: { sec: number; nanosec: number }; frame_id: string };
+  areas?: RecordedAreaPolygon[];
+};
+
 export const enum StatusConstants {
   MOWER_STATUS_INITIALIZING = 0,
   MOWER_STATUS_OK = 255,
@@ -416,12 +545,16 @@ export type Status = {
   ui_board_available?: boolean;
   mow_enabled?: boolean;
   firmware_debug_enabled?: boolean;
+  dig_escalated?: boolean;
+  dig_escalated_distance_m?: number;
+  dig_escalated_required_distance_m?: number;
   mower_esc_status?: number;
   mower_esc_temperature?: number;
   mower_esc_current?: number;
   mower_motor_temperature?: number;
   mower_motor_rpm?: number;
   blade_status_stamp?: { sec: number; nanosec: number };
+  blade_requested_direction?: string;
   firmware_version?: string;
   firmware_protocol_version?: number;
   firmware_compatible?: boolean;
@@ -477,6 +610,7 @@ export type Map = {
   map_center_y?: number;
   navigation_areas?: MapArea[];
   working_area?: MapArea[];
+  working_area_indices?: number[];
   dock_x?: number;
   dock_y?: number;
   dock_heading?: number;

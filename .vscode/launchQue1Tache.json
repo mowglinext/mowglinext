@@ -1,0 +1,21 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "🚀 SIMULATION + DEBUG TOUS NOEUDS (F5)",
+      "type": "ros2",
+      "request": "launch",
+      "target": "${workspaceFolder}/ros2/install/mowgli_bringup/share/mowgli_bringup/launch/sim_full_system.launch.py",
+      "attachDebugger": [
+        "fusion_graph_node",
+        "behavior_tree_node",
+        "map_server_node",
+        "diagnostics_node",
+        "obstacle_tracker_node",
+        "fake_hardware_bridge_node",
+        "navsat_to_absolute_pose_node",
+        "sim_actuation_node"
+      ]
+    }
+  ]
+}

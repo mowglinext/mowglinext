@@ -161,6 +161,7 @@ def generate_launch_description() -> LaunchDescription:
         default_value="false",
         description="Use simulation (Gazebo) clock when true.",
     )
+    debug_mode_arg = DeclareLaunchArgument("debug_mode", default_value="false")
 
 
     use_lidar_arg = DeclareLaunchArgument(
@@ -226,6 +227,7 @@ def generate_launch_description() -> LaunchDescription:
     # Resolved substitutions
     # ------------------------------------------------------------------
     use_sim_time = LaunchConfiguration("use_sim_time")
+    debug_mode = LaunchConfiguration("debug_mode")
     use_lidar = LaunchConfiguration("use_lidar")
     use_magnetometer = LaunchConfiguration("use_magnetometer")
     use_scan_matching = LaunchConfiguration("use_scan_matching")
@@ -320,9 +322,12 @@ def generate_launch_description() -> LaunchDescription:
     # pose feeds docking_server's home_dock.pose below. The WGS84 datum
     # is read by full_system.launch.py and passed to navsat_to_absolute_pose_node
     # directly — not needed here.
-    dock_pose_x = 0.0
-    dock_pose_y = 0.0
-    dock_pose_yaw = 0.0
+    #dock_pose_x = 0.0
+    #dock_pose_y = 0.0
+    dock_pose_yaw = 1.952
+    dock_pose_x = -3.364             # sim: robot at world origin; area is centred on origin instead
+    dock_pose_y = -3.141
+   
     # Speeds are operator-facing knobs in mowgli_robot.yaml. Nothing read
     # them before — they were orphan params — so editing them looked like
     # it should do something but didn't. Load here and inject into the
@@ -1020,6 +1025,7 @@ def generate_launch_description() -> LaunchDescription:
                     "use_sim_time": use_sim_time,
                     "params_file": nav2_params,
                     "use_composition": "False",
+                    "debug_mode": debug_mode,
                 }.items(),
             ),
         ]
@@ -1080,6 +1086,7 @@ def generate_launch_description() -> LaunchDescription:
         ),
         launch_arguments={
             "use_sim_time": use_sim_time,
+            "debug_mode": debug_mode,
             "use_magnetometer": use_magnetometer,
             # LiDAR-gated: no scanner -> no scan factors, and no subscription to
             # a topic nothing publishes. See lidar_gated() above.
@@ -1292,6 +1299,7 @@ def generate_launch_description() -> LaunchDescription:
     return LaunchDescription(
         [
             use_sim_time_arg,
+            debug_mode_arg,
             use_lidar_arg,
             use_magnetometer_arg,
             use_scan_matching_arg,
@@ -1300,18 +1308,31 @@ def generate_launch_description() -> LaunchDescription:
             cog_stationary_seed_rate_hz_arg,
             fusion_graph_tf_lead_arg,
             fusion_graph_node_period_arg,
+            fusion_graph_launch,
+            GroupAction(
+                  condition=UnlessCondition(debug_mode),
+                 actions=[
             # Localization helpers + fusion_graph_node (single localizer
             # for both map→odom AND odom→base_footprint; ekf_odom_node
             # was removed 2026-05-18).
             static_gps_link_alias,
-            fusion_graph_launch,
             cog_to_imu,
             mag_yaw_publisher,
             scan_deskew,
-            costmap_scan_filter,
             gps_dock_detection,
-            wait_for_map_odom_tf,
-            nav2_after_tf,
+            #wait_for_map_odom_tf,
+            #nav2_after_tf,
             empty_static_map_pub,
+            costmap_scan_filter,
+                  ],
+            ),
+              GroupAction(
+                  condition=IfCondition(debug_mode),
+                  actions=[
+            wait_for_map_odom_tf,
+            #nav2_after_tf,
+            nav2_navigation_group
+                          ],
+              )
         ]
     )

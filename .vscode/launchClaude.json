@@ -1,0 +1,21 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "🚀 SIMULATION + DEBUG C++ (1x F5)",
+      "type": "cppdbg",
+      "request": "attach",
+      "program": "${workspaceFolder}/ros2/install/fusion_graph/lib/fusion_graph/fusion_graph_node",
+      "processId": "${command:pickProcess}",
+      "MIMode": "gdb",
+      "miDebuggerPath": "/usr/bin/gdb",
+      "setupCommands": [
+        { "text": "-enable-pretty-printing", "ignoreFailures": true }
+      ],
+      "sourceFileMap": {
+        "/home/oldtour/mowglinext": "${workspaceFolder}"
+      },
+      "preLaunchTask": "Démarrer Simulation Webots (Background)"
+    }
+  ]
+}

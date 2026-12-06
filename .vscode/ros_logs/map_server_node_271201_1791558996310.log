@@ -1,0 +1,40 @@
+[INFO] [1791558997.494430063] [map_server_node]: MapServerNode: resolution=0.050 m, size=20.0×20.0 m, frame='map'
+[INFO] [1791558998.852831281] [map_server_node]: Dock pose from mowgli_robot.yaml: (-3.364, -3.141) yaw=1.952
+[INFO] [1791558998.852928600] [map_server_node]: Loaded area 'main_mow': 4 vertices, mowing, 0 obstacles
+[INFO] [1791558998.853069768] [map_server_node]: Loaded area 'Mowing area 1': 13 vertices, mowing, 0 obstacles
+[INFO] [1791558998.853270761] [map_server_node]: Loaded area 'Mowing area 2': 149 vertices, mowing, 1 obstacles
+[INFO] [1791558998.854366176] [map_server_node]: Loaded area 'Mowing area 3': 262 vertices, mowing, 0 obstacles
+[INFO] [1791558998.854458652] [map_server_node]: Loaded area '': 35 vertices, navigation, 0 obstacles
+[INFO] [1791558998.861958455] [map_server_node]: Map resized to 31.5×29.3 m (center: -4.4, -8.8) to fit 4 areas
+[INFO] [1791558998.862046717] [map_server_node]: Loaded persisted areas from /ros2_ws/maps/areas.dat
+[INFO] [1791558998.862111397] [map_server_node]: Dock polygons: pose=(-3.36, -3.14) yaw=1.95 rad — body 0.80m × 0.55m (OBSTACLE_PERMANENT), corridor 0.70m × 0.80m (DOCKING_AREA, keepout carve-out)
+[INFO] [1791558998.862160434] [map_server_node]: MapServerNode ready (4 areas loaded).
+[INFO] [1791564985.989805328] [map_server_node]: GetMowingArea[0]: area='Mowing area 1', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791565011.703174486] [map_server_node]: GetMowingArea[0]: area='Mowing area 1', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791565011.703874026] [map_server_node]: GetMowingArea[1]: area='Mowing area 2', 1 obstacles (1 static + 0 tracked)
+[INFO] [1791565011.705224377] [map_server_node]: GetMowingArea[2]: area='Mowing area 3', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791565011.706671978] [map_server_node]: GetMowingArea[3]: area='', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791565016.703060918] [map_server_node]: GetMowingArea[0]: area='Mowing area 1', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791565016.705352611] [map_server_node]: GetMowingArea[1]: area='Mowing area 2', 1 obstacles (1 static + 0 tracked)
+[INFO] [1791565016.706935655] [map_server_node]: GetMowingArea[2]: area='Mowing area 3', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791565016.708182563] [map_server_node]: GetMowingArea[3]: area='', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791565021.703125133] [map_server_node]: GetMowingArea[0]: area='Mowing area 1', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791565021.703938059] [map_server_node]: GetMowingArea[1]: area='Mowing area 2', 1 obstacles (1 static + 0 tracked)
+[INFO] [1791565021.705007804] [map_server_node]: GetMowingArea[2]: area='Mowing area 3', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791565021.706321333] [map_server_node]: GetMowingArea[3]: area='', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791565026.703141572] [map_server_node]: GetMowingArea[0]: area='Mowing area 1', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791565026.703819809] [map_server_node]: GetMowingArea[1]: area='Mowing area 2', 1 obstacles (1 static + 0 tracked)
+[INFO] [1791565026.704941063] [map_server_node]: GetMowingArea[2]: area='Mowing area 3', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791565026.705992795] [map_server_node]: GetMowingArea[3]: area='', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791565031.702990127] [map_server_node]: GetMowingArea[0]: area='Mowing area 1', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791565031.703665429] [map_server_node]: GetMowingArea[1]: area='Mowing area 2', 1 obstacles (1 static + 0 tracked)
+[INFO] [1791565031.704756131] [map_server_node]: GetMowingArea[2]: area='Mowing area 3', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791565031.706006241] [map_server_node]: GetMowingArea[3]: area='', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791565036.702390678] [map_server_node]: GetMowingArea[0]: area='Mowing area 1', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791565036.703122697] [map_server_node]: GetMowingArea[1]: area='Mowing area 2', 1 obstacles (1 static + 0 tracked)
+[INFO] [1791565036.703986699] [map_server_node]: GetMowingArea[2]: area='Mowing area 3', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791565036.705086188] [map_server_node]: GetMowingArea[3]: area='', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791565041.703203229] [map_server_node]: GetMowingArea[0]: area='Mowing area 1', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791565041.705329781] [map_server_node]: GetMowingArea[1]: area='Mowing area 2', 1 obstacles (1 static + 0 tracked)
+[INFO] [1791565041.707986259] [map_server_node]: GetMowingArea[2]: area='Mowing area 3', 0 obstacles (0 static + 0 tracked)
+[INFO] [1791565041.709968767] [map_server_node]: GetMowingArea[3]: area='', 0 obstacles (0 static + 0 tracked)

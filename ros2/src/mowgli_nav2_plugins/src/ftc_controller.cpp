@@ -806,11 +806,11 @@ void FTCController::setSpeedLimit(const double& speed_limit, const bool& percent
 
 // ── computeVelocityCommands ───────────────────────────────────────────────────
 geometry_msgs::msg::TwistStamped FTCController::computeVelocityCommands(
-    const geometry_msgs::msg::PoseStamped& pose,
+    const geometry_msgs::msg::PoseStamped& ,//pose,
     const geometry_msgs::msg::Twist& velocity,
     nav2_core::GoalChecker* goal_checker,
-    const nav_msgs::msg::Path& transformed_global_plan,
-    const geometry_msgs::msg::PoseStamped& global_goal) 
+    const nav_msgs::msg::Path& ,//transformed_global_plan,
+    const geometry_msgs::msg::PoseStamped& )//global_goal) 
 /*geometry_msgs::msg::TwistStamped FTCController::computeVelocityCommands(
     const geometry_msgs::msg::PoseStamped& ,
     const geometry_msgs::msg::Twist& velocity,
@@ -820,6 +820,7 @@ geometry_msgs::msg::TwistStamped FTCController::computeVelocityCommands(
   cmd_vel.header.frame_id = "base_link";
   cmd_vel.header.stamp = clock_->now();
 
+  
   const rclcpp::Time now = clock_->now();
   const double dt = (now - last_time_).seconds();
   last_time_ = now;

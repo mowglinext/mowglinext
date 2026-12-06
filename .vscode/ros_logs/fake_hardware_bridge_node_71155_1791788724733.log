@@ -1,0 +1,14 @@
+[WARN] [1791788724.734215688] [fake_hardware_bridge]: i  1 "--ros-args"
+
+[WARN] [1791788726.734356170] [fake_hardware_bridge]: i  2 "-r"
+
+[WARN] [1791788728.735325387] [fake_hardware_bridge]: i  3 "__node:=fake_hardware_bridge"
+
+[WARN] [1791788730.735429328] [fake_hardware_bridge]: i  4 "--params-file"
+
+[WARN] [1791788732.735523055] [fake_hardware_bridge]: i  5 "/tmp/launch_params_fzpvlm92"
+
+[WARN] [1791788734.735616250] [fake_hardware_bridge]: Attente Demarre=6
+[INFO] [1791788735.096658016] [fake_hardware_bridge]: Fake hardware bridge started (simulation mode)
+[INFO] [1791788736.395270994] [fake_hardware_bridge]: Fake mower_control: mow_enabled=0
+[INFO] [1791788737.573374266] [fake_hardware_bridge]: Fake mower_control: mow_enabled=0

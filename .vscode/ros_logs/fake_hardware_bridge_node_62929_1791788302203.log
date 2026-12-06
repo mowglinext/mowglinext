@@ -1,0 +1,12 @@
+[WARN] [1791788302.203629250] [fake_hardware_bridge]: i  1 "--ros-args"
+
+[WARN] [1791788304.203747860] [fake_hardware_bridge]: i  2 "-r"
+
+[WARN] [1791788306.203870082] [fake_hardware_bridge]: i  3 "__node:=fake_hardware_bridge"
+
+[WARN] [1791788308.203988455] [fake_hardware_bridge]: i  4 "--params-file"
+
+[WARN] [1791788310.204082165] [fake_hardware_bridge]: i  5 "/tmp/launch_params_rk2cm6c0"
+
+[WARN] [1791788312.204189944] [fake_hardware_bridge]: Attente Demarre=6
+[INFO] [1791788312.313912885] [fake_hardware_bridge]: Fake hardware bridge started (simulation mode)

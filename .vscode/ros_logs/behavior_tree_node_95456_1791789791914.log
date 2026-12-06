@@ -1,0 +1,1822 @@
+[INFO] [1791789792.119994096] [behavior_tree_node]: Initializing mowgli_behavior_node
+[INFO] [1791789792.380393917] [behavior_tree_node]: Start-pose escape (#487): ENABLED, 0.10 m/s, bounded to 0.40 m / 6.0 s; direction signal deadband 0.030 m/s, max age 90 s
+[INFO] [1791789792.504992593] [behavior_tree_node]: Loading behavior tree from: /home/oldtour/mowglinext/ros2/install/mowgli_behavior/share/mowgli_behavior/trees/main_tree.xml
+[INFO] [1791789792.511476956] [behavior_tree_node]: Behavior tree loaded successfully
+[INFO] [1791789792.511511434] [behavior_tree_node]: Behavior tree tick rate: 10.0 Hz (100 ms)
+[INFO] [1791789792.570211394] [behavior_tree_node]: Waiting for Nav2 action servers (/navigate_to_pose, /undock_robot)...
+[INFO] [1791789792.570510626] [behavior_tree_node]: mowgli_behavior_node ready
+[WARN] [1791789793.615448916] [behavior_tree_node]: Service '/hardware_bridge/mower_control' not available
+[WARN] [1791789793.615501725] [behavior_tree_node]: SetMowerEnabled: hardware service unavailable, continuing (simulation mode)
+[INFO] [1791789793.618294870] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[ERROR] [1791789793.619242548] [behavior_tree_node]: IsScanStale: /scan_collision silent for 1.0s (>1.0s) — LiDAR/scan-filter chain is DEAD, halting mowing (blade off)
+[WARN] [1791789794.620285518] [behavior_tree_node]: Service '/hardware_bridge/mower_control' not available
+[WARN] [1791789794.620385610] [behavior_tree_node]: SetMowerEnabled: hardware service unavailable, continuing (simulation mode)
+[INFO] [1791789794.622464505] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789794.622895108] [behavior_tree_node]: Still waiting for Nav2 (navigate=waiting, undock=waiting)...
+[WARN] [1791789795.623915968] [behavior_tree_node]: Service '/hardware_bridge/mower_control' not available
+[WARN] [1791789795.623981842] [behavior_tree_node]: SetMowerEnabled: hardware service unavailable, continuing (simulation mode)
+[INFO] [1791789795.625903736] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[WARN] [1791789797.311728005] [behavior_tree_node]: Behavior tree root returned FAILURE
+[WARN] [1791789798.414451840] [behavior_tree_node]: Service '/hardware_bridge/mower_control' not available
+[WARN] [1791789798.414565169] [behavior_tree_node]: SetMowerEnabled: hardware service unavailable, continuing (simulation mode)
+[INFO] [1791789798.414692561] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[WARN] [1791789801.011792947] [behavior_tree_node]: Service '/hardware_bridge/mower_control' not available
+[WARN] [1791789801.011830757] [behavior_tree_node]: SetMowerEnabled: hardware service unavailable, continuing (simulation mode)
+[INFO] [1791789801.011902682] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[WARN] [1791789803.912146919] [behavior_tree_node]: Service '/hardware_bridge/mower_control' not available
+[WARN] [1791789803.912309724] [behavior_tree_node]: SetMowerEnabled: hardware service unavailable, continuing (simulation mode)
+[INFO] [1791789803.917367171] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[WARN] [1791789805.617608462] [behavior_tree_node]: Behavior tree root returned FAILURE
+[WARN] [1791789806.715477916] [behavior_tree_node]: Service '/hardware_bridge/mower_control' not available
+[WARN] [1791789806.715558600] [behavior_tree_node]: SetMowerEnabled: hardware service unavailable, continuing (simulation mode)
+[INFO] [1791789806.715676582] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789808.570899516] [behavior_tree_node]: Still waiting for Nav2 (navigate=waiting, undock=waiting)...
+[WARN] [1791789809.613953637] [behavior_tree_node]: Service '/hardware_bridge/mower_control' not available
+[WARN] [1791789809.614071009] [behavior_tree_node]: SetMowerEnabled: hardware service unavailable, continuing (simulation mode)
+[INFO] [1791789809.614248875] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[WARN] [1791789811.211945571] [behavior_tree_node]: Behavior tree root returned FAILURE
+[WARN] [1791789812.312668606] [behavior_tree_node]: Service '/hardware_bridge/mower_control' not available
+[WARN] [1791789812.313049758] [behavior_tree_node]: SetMowerEnabled: hardware service unavailable, continuing (simulation mode)
+[INFO] [1791789812.314439083] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[WARN] [1791789815.118310998] [behavior_tree_node]: Service '/hardware_bridge/mower_control' not available
+[WARN] [1791789815.118465597] [behavior_tree_node]: SetMowerEnabled: hardware service unavailable, continuing (simulation mode)
+[INFO] [1791789815.118758144] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[WARN] [1791789816.811872619] [behavior_tree_node]: Behavior tree root returned FAILURE
+[INFO] [1791789816.913993495] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789816.914461139] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789818.117968996] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789818.118310849] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789819.214128975] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789819.217091735] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789820.530060160] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789820.530207514] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789820.571994993] [behavior_tree_node]: Still waiting for Nav2 (navigate=waiting, undock=waiting)...
+[INFO] [1791789821.817273841] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789821.817691518] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789823.113829498] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789823.114295087] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789824.420453971] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789824.420922191] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789825.616572883] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789825.617015518] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789826.812351983] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789826.812570015] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789828.014089119] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789828.014601489] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789829.320031782] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789829.322121854] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789830.613928533] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789830.614162810] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789832.012877017] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789832.012969854] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789832.571693489] [behavior_tree_node]: Still waiting for Nav2 (navigate=waiting, undock=waiting)...
+[INFO] [1791789833.433605981] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789833.435292262] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789834.619562267] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789834.623045274] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789835.913782646] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789835.915841929] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789837.118364769] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789837.119038390] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789838.414720610] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789838.415835855] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789839.614665317] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789839.614907162] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789840.914483455] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789840.914701748] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789842.119252694] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789842.119607117] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789843.316576509] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789843.318775418] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789844.512926042] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789844.513068131] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789844.571532519] [behavior_tree_node]: Still waiting for Nav2 (navigate=waiting, undock=waiting)...
+[INFO] [1791789845.812229066] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789845.816458756] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789847.112683764] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789847.112826092] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789848.312444570] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789848.312550189] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789849.512298983] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789849.512373581] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789850.713658063] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789850.715214793] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789852.023889065] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789852.024485872] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789853.212909602] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789853.213062674] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789854.415332278] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789854.416959009] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789855.613745335] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789855.618439297] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789856.571140796] [behavior_tree_node]: Still waiting for Nav2 (navigate=waiting, undock=waiting)...
+[INFO] [1791789856.917164413] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789856.917730793] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789858.213939745] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789858.215684075] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789859.519626168] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789859.520407653] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789860.614885272] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789860.616772455] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789861.918893873] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789861.919001876] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789863.114210361] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789863.114499144] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789864.414952713] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789864.415210068] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789865.713829081] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789865.714281743] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789866.914211483] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789866.915568133] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789868.215364714] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789868.216614587] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789868.570892889] [behavior_tree_node]: Still waiting for Nav2 (navigate=waiting, undock=waiting)...
+[INFO] [1791789869.419946385] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789869.421122644] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789870.519980776] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789870.520120100] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789871.614555783] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789871.615054411] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789872.813940102] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789872.814151517] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789874.015565547] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789874.017137461] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789875.312567868] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789875.313773035] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789876.619942799] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789876.620231544] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789877.817792644] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789877.818021717] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789879.113234524] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789879.115427318] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789880.413820409] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789880.414504343] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789880.574814539] [behavior_tree_node]: Still waiting for Nav2 (navigate=waiting, undock=waiting)...
+[INFO] [1791789881.519106436] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789881.520590100] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789882.815980033] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789882.816349882] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789884.022349369] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789884.022576914] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789885.317086906] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789885.321644850] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789886.512843800] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789886.516250481] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789887.817265838] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789887.818805255] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789889.115959932] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789889.116080770] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789890.414758284] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789890.415262192] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789891.714815147] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789891.714951013] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789892.573212563] [behavior_tree_node]: Still waiting for Nav2 (navigate=waiting, undock=waiting)...
+[INFO] [1791789892.813970578] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789892.816919730] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789894.013190831] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789894.013564067] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789895.217401756] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789895.228843095] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789896.415587709] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789896.415687033] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789897.613030771] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789897.622581396] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789898.714406259] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789898.716897705] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789900.015069371] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789900.017600376] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789901.315528549] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789901.318042741] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789902.617518401] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789902.617884984] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789903.814432825] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789903.815650360] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789904.570777119] [behavior_tree_node]: Still waiting for Nav2 (navigate=waiting, undock=waiting)...
+[INFO] [1791789904.914841064] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789904.915232916] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789906.212738195] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789906.212867574] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789907.412885592] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789907.413613116] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789908.614587554] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789908.615980757] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789909.814236579] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789909.814939182] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789911.014057669] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789911.014200342] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789912.317376839] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789912.321125356] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[WARN] [1791789912.570856003] [behavior_tree_node]: Timed out waiting for Nav2 action servers — BT continues without them
+[INFO] [1791789913.512420998] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789913.513294867] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789914.813502406] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789914.814183682] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789915.912306486] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789915.913556556] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789917.113539053] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789917.113832530] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789918.214723557] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789918.214971609] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789919.415214538] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789919.417079584] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789920.614848505] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789920.615091850] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789921.914237675] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789921.915592990] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789923.212878569] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789923.218072472] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789924.514805406] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789924.519517613] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789925.613423420] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789925.614797024] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789926.913293583] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789926.920642927] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789928.213413296] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789928.213775707] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789929.412564797] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789929.412635287] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789930.718504633] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789930.718738021] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789931.913294500] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789931.913638166] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789933.216332993] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789933.216481561] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789934.416060154] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789934.416650716] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789935.613789420] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789935.613881056] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789936.813507201] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789936.813933524] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789938.116293029] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789938.116550010] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789939.514757694] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789939.515606355] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789940.712766995] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789940.715115292] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789942.022299530] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789942.022939824] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789943.221769167] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789943.222389120] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789944.519356376] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789944.519545068] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789945.814745895] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789945.824185654] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789947.018081380] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789947.018503821] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789948.215146612] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789948.215391139] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789949.517042875] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789949.517227423] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789950.616110495] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789950.617662283] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789951.813532889] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789951.815894704] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789953.014218622] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789953.017596131] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789954.212066911] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789954.212145273] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[ERROR] [1791789954.611694611] [behavior_tree_node]: IsScanStale: /scan_collision silent for 1.0s (>1.0s) — LiDAR/scan-filter chain is DEAD, halting mowing (blade off)
+[INFO] [1791789954.612017582] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789954.612077154] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789955.212298858] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789955.212596743] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789956.412141891] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789956.412267093] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789957.612198221] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789957.612353992] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789958.912587451] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789958.912787819] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789960.012381976] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789960.012838127] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789961.212714469] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789961.212889244] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789962.513111342] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789962.513292718] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789963.812358167] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789963.812572189] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789965.111916862] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789965.111986178] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789966.312072348] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789966.312184508] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789967.613110034] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789967.613559711] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789968.912380459] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789968.912528683] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789970.212018113] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789970.212128634] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789971.513437339] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789971.513713426] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789972.712997686] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789972.713236633] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789974.013772058] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789974.014278007] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789975.212170285] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789975.212386306] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789976.412406642] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789976.412577272] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789977.612466000] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789977.612650920] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789978.913630193] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789978.913762142] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789980.112133680] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789980.112300509] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789981.313441880] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789981.313787606] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789982.513078073] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789982.513248940] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789983.612339633] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789983.612489250] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789984.912945066] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789984.913258839] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789986.212756414] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789986.212955800] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789987.512557106] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789987.512678441] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789988.612424355] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789988.612544083] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789989.812296511] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789989.812447124] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789991.012155212] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789991.012331045] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789992.312981075] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789992.313140776] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789993.612228128] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789993.612374669] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789994.911915309] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789994.912001801] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789996.112253449] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789996.112339484] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789997.312012011] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789997.312188052] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789998.612907098] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789998.613342345] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791789999.812750225] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791789999.812988079] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790001.113331585] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790001.113489607] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790002.413446155] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790002.413853372] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790003.612249349] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790003.612958697] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790004.812007503] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790004.812142373] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790006.113368106] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790006.113702092] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790007.412718003] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790007.413271140] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790008.713269008] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790008.713645586] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790009.914252900] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790009.914692667] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790011.213256730] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790011.213420948] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790012.412633905] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790012.412827209] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790013.612154923] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790013.612274983] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790014.912302605] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790014.912507083] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790016.113059520] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790016.113822245] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790017.313039443] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790017.313728089] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790018.612163238] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790018.612228542] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790019.812234797] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790019.812549648] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790021.013986212] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790021.014277116] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790022.212173615] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790022.212329256] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790023.513371871] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790023.513529150] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790024.612062948] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790024.612145395] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790025.912962184] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790025.913281503] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790027.212025612] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790027.212118303] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790028.412099758] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790028.412232443] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790029.712704986] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790029.712783979] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790030.913482238] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790030.914075182] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790032.112182259] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790032.112298354] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790033.312326296] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790033.312501635] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790034.612032433] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790034.612101147] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790035.912380970] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790035.912620745] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790037.212412587] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790037.212546780] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790038.413764078] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790038.414059320] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790039.712460923] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790039.712620897] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790040.812784560] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790040.812865748] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790042.012228293] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790042.012378624] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790043.213369977] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790043.214222622] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790044.512468929] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790044.512662903] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790045.812026933] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790045.812136500] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790047.113239703] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790047.113441923] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790048.412580919] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790048.412838819] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790049.612353552] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790049.612619153] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790050.813126434] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790050.813345112] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790052.012663664] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790052.013412479] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790053.313538479] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790053.314161288] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790054.514078389] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790054.516065585] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790055.813049923] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790055.813295318] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790057.012489059] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790057.012852926] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790058.212669431] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790058.215444867] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790059.513257766] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790059.513511429] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790060.612475222] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790060.612588881] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790061.912494863] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790061.912836731] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790063.212272621] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790063.212415999] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790064.413537202] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790064.414129475] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790065.612414784] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790065.614864855] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790066.812301075] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790066.812474056] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790068.112700315] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790068.113066500] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790069.212920487] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790069.213258954] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790070.512517426] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790070.512748362] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790071.612260812] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790071.612391859] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790072.812022700] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790072.812144477] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790073.914455827] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790073.915023727] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790075.213993563] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790075.214220603] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790076.513701951] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790076.513963787] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790077.812042386] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790077.812115530] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790079.412637747] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790079.412834418] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790080.612243604] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790080.613500541] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790081.712261648] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790081.712402450] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[ERROR] [1791790083.011874711] [behavior_tree_node]: IsScanStale: /scan_collision silent for 1.0s (>1.0s) — LiDAR/scan-filter chain is DEAD, halting mowing (blade off)
+[INFO] [1791790083.012922346] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790083.013138415] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790084.012058031] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790084.012153222] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[WARN] [1791790340.611956719] [behavior_tree_node]: Behavior tree root returned FAILURE
+[WARN] [1791790341.712940318] [behavior_tree_node]: Service '/hardware_bridge/mower_control' not available
+[WARN] [1791790341.713031918] [behavior_tree_node]: SetMowerEnabled: hardware service unavailable, continuing (simulation mode)
+[INFO] [1791790341.713093140] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790343.713804803] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790343.714008897] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790345.513795465] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790345.514138117] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790346.811974304] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790346.812101476] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790348.112919890] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790348.113056649] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790349.412990405] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790349.413269512] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[ERROR] [1791790350.011880954] [behavior_tree_node]: IsScanStale: /scan_collision silent for 1.1s (>1.0s) — LiDAR/scan-filter chain is DEAD, halting mowing (blade off)
+[INFO] [1791790350.012982912] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790350.013239922] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790350.912398910] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790350.912599715] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[WARN] [1791790352.312045078] [behavior_tree_node]: Behavior tree root returned FAILURE
+[INFO] [1791790352.413091535] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790352.413508186] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790353.713395572] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790353.713674305] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790354.111947735] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790354.112006609] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790355.111939605] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790355.112008334] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[WARN] [1791790361.911674567] [behavior_tree_node]: Behavior tree root returned FAILURE
+[INFO] [1791790362.014066503] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790362.014181495] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790363.312381279] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790363.312508956] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790364.512889437] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790364.513002804] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790365.813335331] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790365.814359509] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790367.013200146] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790367.013602531] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790368.312587970] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790368.312665599] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790369.614943834] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790369.615921269] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790370.812079392] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790370.812169055] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790372.113257149] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790372.113651042] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790373.312142028] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790373.312428202] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790374.612372025] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790374.612542848] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790375.912897243] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790375.913032562] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790377.212024084] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790377.212143760] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790378.512861493] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790378.512992070] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790379.812853207] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790379.813044700] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790381.012045233] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790381.012150969] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790382.313014092] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790382.313310975] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790383.613079889] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790383.613492227] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790384.812479772] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790384.812629341] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790386.112342827] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790386.112531554] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790387.412131558] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790387.412450422] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790388.712068621] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790388.712179279] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790389.912727417] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790389.912832856] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790391.212028122] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790391.212121411] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790392.512449599] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790392.512517731] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790393.812159898] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790393.812267797] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790395.012801712] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790395.012981231] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790396.312076312] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790396.312180040] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790397.512391558] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790397.512485707] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790398.712297700] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790398.712412709] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790400.012252964] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790400.012392817] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790401.311972939] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790401.312063901] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790402.513429992] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790402.513550741] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790403.612819114] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790403.613044661] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790404.911968636] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790404.912071403] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790406.112478500] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790406.112951198] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790407.412065146] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790407.412164370] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790408.611976688] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790408.612057821] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790409.912521761] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790409.913012978] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790411.212377593] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790411.212479057] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790412.512732262] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790412.512871142] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790413.711984531] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790413.712067281] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790414.913273387] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790414.913603790] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790416.112268325] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790416.112482154] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790417.312218768] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790417.312433226] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790418.612463450] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790418.612609661] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790419.812386053] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790419.812705242] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790421.012387522] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790421.012506051] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790422.212187705] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790422.212347128] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790423.412337999] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790423.412560412] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790424.612276916] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790424.612624224] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790425.912756434] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790425.913194720] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790427.212509720] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790427.212692693] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790428.512432137] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790428.512514020] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790429.712024151] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790429.712122911] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790430.912728958] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790430.912889623] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790432.112372144] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790432.112466367] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790433.312504241] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790433.312652157] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790434.613470893] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790434.613649665] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790435.812073496] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790435.812177127] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790437.112506058] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790437.112692140] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790438.412196145] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790438.412341161] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790439.715153201] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790439.717091672] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790441.012380198] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790441.012616611] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790442.311963293] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790442.312077336] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790443.513104209] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790443.513253935] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790444.612181204] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790444.612295220] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790445.812048950] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790445.812136784] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790447.012694945] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790447.012899840] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790448.312271173] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790448.312391920] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[ERROR] [1791790449.411674549] [behavior_tree_node]: IsScanStale: /scan_collision silent for 1.0s (>1.0s) — LiDAR/scan-filter chain is DEAD, halting mowing (blade off)
+[INFO] [1791790449.411946393] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790449.411994350] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790450.312791209] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790450.313064293] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790451.512974021] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790451.513154853] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790452.612290519] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790452.612746820] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790453.912183021] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790453.912266290] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790455.012039289] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790455.012198128] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790456.212403988] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790456.212502239] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790457.414106407] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790457.414448497] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790458.712127920] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790458.712309078] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790459.916291690] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790459.916656243] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790461.212623490] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790461.212863358] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790462.512561026] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790462.512662327] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790463.612298947] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790463.612424345] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790464.912074551] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790464.912150308] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790466.112126980] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790466.112212679] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790467.312050582] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790467.312167433] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790468.612748433] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790468.613036024] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790469.912644377] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790469.912874824] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790471.112256209] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790471.112411128] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790472.412261694] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790472.412510130] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790473.612772582] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790473.613094992] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790474.812240648] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790474.812570131] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790476.117387290] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790476.120941994] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790477.212668236] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790477.213993366] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790478.514575835] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790478.514814816] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790479.813257141] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790479.820215274] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790481.120326412] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790481.121870865] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790482.412266129] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790482.412593930] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790483.612281187] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790483.612410305] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790484.816424686] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790484.817003186] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790486.013645177] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790486.013949953] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790487.212805964] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790487.212963444] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790488.412181657] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790488.412260572] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790489.612815233] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790489.613114758] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790490.912110905] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790490.912249235] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790492.112249584] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790492.112365533] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790493.212070020] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790493.212214043] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790494.513345725] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790494.513544727] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790495.812055041] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790495.812159476] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790497.115413887] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790497.115533793] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790498.411959170] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790498.412021301] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790499.612706394] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790499.612866599] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790500.912066252] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790500.912188977] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790502.112513588] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790502.112744741] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790503.412090524] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790503.412232693] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790504.612165816] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790504.612228590] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790505.911999052] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790505.912112959] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790507.113155604] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790507.113529107] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790508.413050936] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790508.413227414] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790509.612274564] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790509.612503229] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790510.912978332] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790510.913121855] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790512.213083117] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790512.213386782] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790513.513986180] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790513.514231284] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790514.812140417] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790514.812233604] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790516.013101635] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790516.013288796] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790517.312465930] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790517.312568501] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790518.612885251] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790518.613067086] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790519.812364483] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790519.812475703] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790521.112380171] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790521.112468234] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790522.412064893] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790522.412159374] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790523.613281961] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790523.613407959] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790524.812048935] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790524.812153544] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790526.012650017] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790526.012809358] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790527.313302213] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790527.313679937] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790528.612032629] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790528.612129038] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790529.812699572] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790529.812953121] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790531.112039084] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790531.112136382] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790532.413896255] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790532.414077999] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790533.612512605] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790533.612776550] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790534.812453505] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790534.812631745] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790536.011967320] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790536.012097122] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790537.212376952] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790537.212486683] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790538.413186641] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790538.413748947] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790539.612662027] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790539.612830910] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790540.812101316] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790540.812190904] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790542.012637423] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790542.012838026] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790543.211992776] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790543.212064838] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790544.412695497] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790544.415267813] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790545.712706306] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790545.712899296] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790547.012063766] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790547.012144255] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790548.212255026] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790548.212593660] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790549.513197848] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790549.513441940] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790550.812149678] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790550.812221923] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790552.012544298] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790552.012787251] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790553.312018743] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790553.312086656] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790554.512627113] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790554.512854195] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790555.812407004] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790555.812494190] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790557.012489288] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790557.012844215] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790558.211965766] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790558.212024617] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790559.412293962] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790559.412623912] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790560.514560474] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790560.515341311] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790561.812067081] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790561.812148811] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790563.112750941] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790563.113072905] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790564.412086113] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790564.412187831] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790565.712815513] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790565.713053846] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790567.012887487] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790567.013185100] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790568.213081377] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790568.213360327] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790569.513570811] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790569.513726920] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790570.812288138] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790570.812576730] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790572.112749154] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790572.112979042] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[ERROR] [1791790573.411771326] [behavior_tree_node]: IsScanStale: /scan_collision silent for 1.0s (>1.0s) — LiDAR/scan-filter chain is DEAD, halting mowing (blade off)
+[INFO] [1791790573.412027987] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790573.412073526] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790574.312367729] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790574.312542689] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790575.514712062] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790575.514913033] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790576.613075498] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790576.613504672] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790577.912845915] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790577.913012344] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790579.212383470] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790579.212911083] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790580.513913918] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790580.514131255] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790581.712272861] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790581.712392868] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790582.912144027] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790582.912447326] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790584.212088215] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790584.212171097] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790585.312046483] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790585.312138595] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790586.612429555] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790586.612635770] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790587.713487729] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790587.713651513] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790589.012186762] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790589.012273340] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790590.312096705] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790590.312227640] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790591.613131872] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790591.613467017] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790592.913289188] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790592.913661657] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790594.212013541] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790594.212171287] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790595.412160272] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790595.412288788] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790596.611964725] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790596.612028921] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790597.912285452] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790597.912390975] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790599.113056583] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790599.113289486] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790600.413411249] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790600.413785461] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790601.612054766] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790601.612124683] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790602.912402069] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790602.912600709] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790604.112216789] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790604.112412954] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790605.312535930] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790605.312763621] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790606.614728968] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790606.615141200] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790607.812636484] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790607.812770196] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790609.111997495] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790609.112114122] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790610.412297506] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790610.412556608] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790611.712864228] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790611.713199628] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790612.912507587] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790612.912641347] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790614.112860384] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790614.113028146] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790615.311912337] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790615.311970234] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790616.512705497] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790616.512811227] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790617.812049716] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790617.812135992] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790619.012326346] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790619.012423270] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790620.212155489] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790620.212403211] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790621.514447667] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790621.514601256] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790622.612192190] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790622.612489090] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790623.911971109] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790623.912071343] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791790625.115840134] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791790625.116072650] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791616.415130746] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791616.415272886] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791627.117171428] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791627.117269998] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[WARN] [1791791628.411713328] [behavior_tree_node]: Behavior tree root returned FAILURE
+[INFO] [1791791633.827903600] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791633.827994880] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791638.454235373] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791638.455154762] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[WARN] [1791791639.611683101] [behavior_tree_node]: Behavior tree root returned FAILURE
+[INFO] [1791791688.658034425] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791688.658154304] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791691.202425252] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791691.202537163] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[WARN] [1791791692.311684086] [behavior_tree_node]: Behavior tree root returned FAILURE
+[INFO] [1791791699.843924473] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791699.844153629] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791699.847910340] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791699.849503832] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[WARN] [1791791701.011703591] [behavior_tree_node]: Behavior tree root returned FAILURE
+[INFO] [1791791701.111978155] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791701.112090773] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791702.313079391] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791702.313655186] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791703.612159384] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791703.612420955] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791704.811967339] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791704.812086869] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791706.112600234] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791706.112720837] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791707.411940285] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791707.412000289] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791708.613263571] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791708.613632338] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791709.911895537] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791709.911949972] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791711.112441139] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791711.112629212] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791712.412102737] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791712.412215471] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791713.712031529] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791713.712121998] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791715.012634916] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791715.012770678] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791716.312308453] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791716.312385862] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791717.513780243] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791717.514342265] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791718.813955455] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791718.814883237] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791720.112030076] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791720.112112650] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791721.413228073] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791721.413368194] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791722.714921996] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791722.715677484] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791724.013052052] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791724.013385088] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791725.412126632] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791725.412248336] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791727.012702247] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791727.012780041] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791728.312011678] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791728.312091373] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791729.712014522] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791729.712132665] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791731.012366056] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791731.012575218] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791732.412862593] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791732.413129685] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791733.712665768] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791733.713007036] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791735.112552154] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791735.112784726] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791736.412648754] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791736.412814254] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791737.820440762] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791737.820685872] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791739.213467351] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791739.213545736] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791740.712087882] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791740.712262511] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791742.112869858] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791742.113224304] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791743.513606586] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791743.513722485] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791835.374768192] [behavior_tree_node]: HighLevelControl: received command=7
+[INFO] [1791791900.012579848] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791900.012992106] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[WARN] [1791791908.513456897] [behavior_tree_node]: Behavior tree root returned FAILURE
+[INFO] [1791791908.614113953] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791908.713913373] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791908.813158537] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791908.913700255] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791909.012830448] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791909.116077556] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791909.213772898] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791909.312554951] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791909.412679705] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791909.515638470] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791909.613349536] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791909.712638463] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791909.812518370] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791909.915620570] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791910.012962557] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791910.113007693] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791910.212998236] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791910.312498492] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791910.413289329] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791910.514097677] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791910.612413685] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791910.719728801] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791910.813048481] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791910.913700895] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791911.013807715] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791911.112406280] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791911.214636480] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791911.312552760] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791911.412793014] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791911.513451892] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791911.612596449] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791911.712275270] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791911.812813995] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791911.912179254] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791912.018620269] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791912.120052096] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791912.213169289] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791912.313730170] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791912.412775248] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791912.513146503] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791912.616564089] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791912.712698342] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791912.815200624] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791912.917567020] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791913.019424735] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791913.116556867] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791913.212815324] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791913.315586632] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791913.412497881] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791913.513207458] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791913.613708113] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791913.717650947] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791913.813485757] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791913.912203004] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791914.013521338] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791914.112355239] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791914.213365324] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791914.314109363] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791914.413617990] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791914.514818698] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791914.612283046] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791914.712881181] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791914.813737159] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791914.912719116] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791915.013727036] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791915.113305650] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791915.213257812] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791915.312778850] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791915.412439620] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791915.514463026] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791915.613485826] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791915.712876751] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791915.812893757] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791915.912922276] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791916.012725183] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791916.113547979] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791916.213278213] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791916.312485423] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791916.412436936] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791916.513910007] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791916.613279668] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791916.712799828] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791916.814632411] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791916.912239671] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791917.013680377] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791917.113049596] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791917.214219361] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791917.313772885] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791917.413192211] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791917.514739238] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791917.616356573] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791917.712967556] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791917.813119632] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791917.915267336] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791918.013463378] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791918.113962728] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791918.215477653] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791918.312770886] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791918.413662118] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791918.512723884] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791918.614074766] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791918.712788614] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791918.812193980] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791918.912641707] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791919.013171385] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791919.113482038] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791919.213556942] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791919.316360077] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791919.413038340] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791919.514881129] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791919.612186232] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791919.713445210] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791919.812429430] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791919.915052531] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791920.012246057] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791920.113060238] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791920.217384149] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791920.312362087] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791920.414051892] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791920.512341229] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791920.615163261] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791920.712945221] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791920.813813385] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791920.912834709] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791921.013211866] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791921.112890753] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791921.213529615] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791921.312275537] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791921.412395894] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791921.512601442] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791921.614174805] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791921.712568283] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791921.814027194] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791921.919474361] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791922.013675331] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791922.112806452] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791922.213834822] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791922.317298941] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791922.412108281] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791922.512670363] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791922.613646077] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791922.713174670] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791922.813563469] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791922.912262588] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791923.015885687] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791923.112946830] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791923.213755888] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791923.318601544] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791923.413236830] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791923.515012710] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791923.612126559] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791923.712217916] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791923.813680127] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791923.916743854] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791924.014157434] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791924.116668253] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791924.216660329] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791924.313948189] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791924.415226881] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791924.514525687] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791924.619311304] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791924.716058971] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791924.812938664] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791924.913152268] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791925.013858446] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791925.114135867] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791925.212606490] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791925.313616760] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791925.413857145] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791925.515759350] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791925.614772911] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791925.718217581] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791925.812924269] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791925.912861261] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791926.014708990] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791926.112335917] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791926.215086786] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791926.313537798] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791926.413694863] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791926.513956528] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791926.613427033] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791926.714495397] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791926.814227500] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791926.921555879] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791927.021394868] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791927.114484867] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791927.214193558] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791927.334186114] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791927.412964613] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791927.514590879] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791927.613520421] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791927.717868838] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791927.812858445] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791927.912652270] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791928.012595164] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791928.113564807] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791928.213457760] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791928.313373808] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791928.413233828] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791928.515722624] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791928.613976442] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791928.713252998] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791928.812550730] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791928.914347708] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791929.013747467] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791929.112904580] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791929.212787055] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791929.313194620] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791929.413057009] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791929.512813803] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791929.612943934] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791929.715503880] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791929.813103389] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791929.916292022] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791930.014028741] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791930.112337676] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791930.212992316] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791930.312266270] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791930.412481126] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791930.515116324] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791930.613441770] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791930.712763098] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791930.813381251] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791930.915778257] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791931.013156362] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791931.113828937] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791931.213895228] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791931.312442004] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791931.413531157] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791931.514043020] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791931.613295773] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791931.713517905] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791931.812126293] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791931.913083304] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791932.015192620] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791932.112907958] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791932.213268999] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791932.312477807] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791932.412703279] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791932.512700003] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791932.612663643] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791932.716472061] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791932.812151356] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791932.913624307] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791933.013394915] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791933.112897066] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791933.213166771] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791933.312743276] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791933.413170009] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791933.514140639] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791933.613764693] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791933.712846310] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791933.814004778] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791933.912188229] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791934.013388307] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791934.112510823] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791934.212768917] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791934.313600902] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791934.413723076] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791934.512491358] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791934.613088700] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791934.713952526] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791934.816453613] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791934.912305198] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791935.013810766] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791935.113520451] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791935.213047801] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791935.313442996] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791935.413363298] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791935.516668430] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791935.613037297] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791935.715285425] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791935.813107873] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791935.913593255] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791936.014437583] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791936.113133164] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791936.213804086] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791936.313506602] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791936.413401434] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791936.514406950] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791936.612903454] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791936.713791663] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791936.813123185] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791936.913806946] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791937.013713330] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791937.112367528] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791937.213452077] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791937.312777250] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791937.413403435] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791937.517967051] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791937.612968433] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791937.712789222] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791937.821069848] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791937.913343682] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791938.013158905] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791938.112822883] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791938.215783499] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791938.312501630] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791938.412283238] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791938.515074532] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791938.613508084] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791938.712271751] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791938.813133225] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791938.913755161] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791939.012472898] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791939.113309290] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791939.213866939] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791939.314067323] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791939.413628885] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791939.512689390] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791939.613656157] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791939.713489564] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791939.813921648] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791939.912949681] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791940.012264019] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791940.116036678] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791940.213492547] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791940.313924520] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791940.418128405] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791940.512925454] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791940.612909499] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791940.713160273] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791940.812963270] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791940.912469553] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791941.016158539] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791941.114438906] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791941.212429898] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791941.312188651] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791941.413909280] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791941.513904492] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791941.612832576] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791941.718917381] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791941.813014922] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791941.913674113] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791942.012644891] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791942.113844987] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791942.213285586] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791942.313591535] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791942.413236351] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791942.515071860] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791942.614411550] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791942.714550707] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791942.814501549] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791942.912082487] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791943.014993274] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791943.114210643] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791943.215910394] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791943.314256977] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791943.413155751] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791943.513666981] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791943.612464244] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791943.712419728] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791943.812841123] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791943.913424801] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791944.016480071] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791944.113214994] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791944.212246940] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791944.313514081] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791944.412117104] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791944.514583491] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791944.612534385] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791944.713021687] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791944.813216870] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791944.912675207] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791945.018782400] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791945.115243978] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791945.214044808] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791945.313129069] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791945.412996479] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791945.514751661] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791945.613831248] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791945.713207950] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791945.817886947] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791945.912598482] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791946.014070122] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791946.113786681] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791946.212677037] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791946.312334556] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791946.412967677] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791946.512516921] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791946.613195420] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791946.712530245] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791946.813433101] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791946.912796886] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791947.013621232] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791947.113403594] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791947.212773605] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791947.314898656] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791947.413698736] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791947.513112175] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791947.612443610] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791947.713059187] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791947.812673831] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791947.912546217] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791948.013048604] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791948.114636840] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791948.212618568] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791948.314129632] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791948.412939820] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791948.513362533] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791948.612885894] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791948.712996283] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791948.820605531] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791948.913635070] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791949.012249586] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791949.116820366] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791949.212225236] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791949.312389914] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791949.414538802] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791949.513509244] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791949.613762766] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791949.714282833] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791949.817492096] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791949.914157025] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791950.013441725] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791950.112375615] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791950.212994731] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791950.312248871] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791950.413655695] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791950.514447232] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791950.612301091] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791950.712932188] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791950.813763575] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791950.912817815] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791951.014104378] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791951.113373702] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791951.212792888] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791951.312346605] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791951.412472326] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791951.516822791] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791951.613552901] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791951.713394081] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791951.813044827] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791951.912277775] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791952.015264189] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791952.112273488] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791952.212712171] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791952.313695125] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791952.412738510] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791952.514261643] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791952.612972118] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791952.718514566] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791952.812702594] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791952.913714710] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791953.013715340] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791953.112635653] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791953.213985046] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791953.313111945] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791953.412598092] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791953.512675633] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791953.612342348] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791953.715274261] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791953.812988415] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791953.912149675] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791954.012642581] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791954.112900322] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791954.213541874] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791954.313080023] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791954.415693636] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791954.512521013] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791954.613340492] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791954.712583186] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791954.813854516] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791954.914690092] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791955.013192371] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791955.112963901] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791955.212396142] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791955.312180778] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791955.414724679] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791955.513304627] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791955.612833398] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791955.717655333] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791955.812231439] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791955.913212405] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791956.019204553] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791956.113680892] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791956.213095920] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791956.312829182] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791956.413048901] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791956.514567564] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791956.614039000] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791956.715960995] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791956.813164071] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791956.913682744] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791957.012167353] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791957.112175691] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791957.213333144] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791957.312976566] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791957.413120307] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791957.514513942] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791957.612654057] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791957.713365102] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791957.814293527] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791957.914692767] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791958.013208068] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791958.112863520] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791958.213049499] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791958.314086555] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791958.413792487] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791958.515979130] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791958.612424525] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791958.713092657] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791958.813396991] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791958.913548505] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791959.013207180] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791959.112940825] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791959.213041875] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791959.313998715] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791959.412460689] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791959.515993270] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791959.613103353] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791959.713388107] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791959.814148223] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791959.913384592] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791960.013498857] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791960.114343783] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791960.212405103] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791960.312505961] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791960.412217836] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791960.518552266] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791960.612976455] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791960.712988686] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791960.814030260] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791960.913837932] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791961.013821510] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791961.115720579] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791961.213381008] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791961.312648119] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791961.413999364] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791961.512883422] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791961.612902970] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791961.712634391] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791961.812635606] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791961.912387969] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791962.014711522] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791962.113204930] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791962.213240452] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791962.313700124] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791962.413623574] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791962.513067788] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791962.613362648] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791962.713569003] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791962.812852028] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791962.912432666] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791963.013127170] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791963.112991041] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791963.213603901] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791963.312823504] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791963.412274272] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791963.512875830] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791963.613719386] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791963.712689006] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791963.812998737] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791963.912922910] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791964.014756169] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791964.112525923] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791964.212987688] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791964.314183434] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791964.412731145] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791964.512860684] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791964.612966069] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791964.712867935] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791964.812872737] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791964.913234241] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791965.013042210] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791965.112918143] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791965.213262770] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791965.314942082] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791965.416135438] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791965.512892755] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791965.615566242] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791965.712981047] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791965.813339558] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791965.914088088] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791966.013650889] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791966.114389857] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791966.213598042] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791966.312365372] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791966.413190491] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791966.516518666] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791966.613132651] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791966.713103428] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791966.815340063] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791966.913400658] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791967.013551146] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791967.115156971] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791967.213376168] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791967.313283456] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791967.413243577] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791967.512603875] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791967.613338569] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791967.712247368] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791967.813079942] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791967.916379681] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791968.012116603] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791968.113419359] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791968.213376525] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791968.313466111] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791968.413749782] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791968.513383242] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791968.613489078] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791968.712641097] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791968.813488408] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791968.915056198] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791969.013144621] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791969.112202180] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791969.212412943] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791969.312964109] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791969.413720206] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791969.514242670] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791969.613259944] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791969.712244735] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791969.813507609] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791969.912732612] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=true
+[INFO] [1791791969.967646122] [behavior_tree_node]: HighLevelControl: received command=8
+[INFO] [1791791970.013954160] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791970.015305389] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791970.114348316] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791970.212915909] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791970.313049663] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791970.412095543] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791970.513896304] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791970.612573660] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791970.712560355] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791970.813215582] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791970.813695560] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791970.912384320] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791971.012565267] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791971.112867455] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791971.212042696] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791971.312185819] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791971.413093688] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791971.513422679] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791971.612010464] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791971.712072609] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791971.712235304] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791971.812465504] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791971.913976253] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791972.012305085] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791972.113117685] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791972.213568574] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791972.312509263] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791972.412794936] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791972.513983135] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791972.515589740] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791972.612741315] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791972.713996187] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791972.814351481] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791972.912177327] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791973.013368407] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791973.111888809] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791973.212171718] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791973.312563813] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791973.415026818] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791973.416111528] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791973.512299458] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791973.612480732] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791973.712119638] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791973.814571792] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791973.912219662] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791974.012434721] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791974.112408543] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791974.212226175] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791974.212334702] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791974.312041274] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791974.414157152] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791974.512253545] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791974.612560129] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791974.712785922] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791974.813879816] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791974.912363602] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791975.013074888] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791975.013536189] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791975.112782139] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791975.212431115] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791975.312089044] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791975.412238993] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791975.513956451] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791975.612164102] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791975.713004387] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791975.813492329] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791975.815033268] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791975.912392618] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791976.012750952] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791976.112067354] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791976.212646160] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791976.312151613] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791976.412641907] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791976.513808502] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791976.613362759] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791976.613655344] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791976.715725920] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791976.812527317] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791976.912054211] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791977.015479091] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791977.112005849] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791977.212871611] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791977.312085820] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791977.413025370] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791977.413311542] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791977.512848321] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791977.612897056] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791977.712303238] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791977.812487841] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791977.912982573] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791978.012645115] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791978.113222374] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791978.211896545] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791978.212009508] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791978.312271461] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791978.412512613] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791978.513029138] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791978.612454468] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791978.712784553] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791978.813007172] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791978.912369895] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791979.012244689] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791979.012362238] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791979.112159394] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791979.212940120] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791979.312608016] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791979.412013525] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791979.513787147] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791979.612558306] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791979.713126448] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791979.812147465] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791979.812846347] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791791979.913502189] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791980.012286180] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791980.112871838] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791980.212731493] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791980.312795932] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791980.413048414] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791980.505899566] [behavior_tree_node]: HighLevelControl: received command=1
+[INFO] [1791791980.513208798] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791791980.513899985] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[WARN] [1791792004.915463888] [behavior_tree_node]: Service '/hardware_bridge/mower_control' not available
+[WARN] [1791792004.915584181] [behavior_tree_node]: SetMowerEnabled: hardware service unavailable, continuing (simulation mode)
+[INFO] [1791792004.915700636] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[WARN] [1791792006.111620537] [behavior_tree_node]: Behavior tree root returned FAILURE
+[INFO] [1791792072.020467981] [behavior_tree_node]: SeedYawFromMotion: start pos=(3.402, 0.222), drive 1.00m fwd at 0.20m/s
+[INFO] [1791792077.411814174] [behavior_tree_node]: SeedYawFromMotion: dist=1.035m yaw_seed=-167.1° pos=(2.393, -0.008) — set_pose published.
+[INFO] [1791792077.413445707] [behavior_tree_node]: ClearCostmap: sent clear requests
+[INFO] [1791792077.413586634] [behavior_tree_node]: WasRainingAtStart: rain_at_start=false
+[INFO] [1791792080.712247713] [behavior_tree_node]: GetNextUnmowedArea: area 0 selected (0 swath(s) done so far) — dispatch attempt 1/5
+[ERROR] [1791792095.225044532] [behavior_tree_node]: PlanCoverageArea: plan_coverage action not available
+[INFO] [1791792095.232877970] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791792095.235385495] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791792095.237387405] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791792095.237950089] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[WARN] [1791792096.811844111] [behavior_tree_node]: Behavior tree root returned FAILURE
+[INFO] [1791792162.514172365] [behavior_tree_node]: ClearCostmap: sent clear requests
+[INFO] [1791792162.514814343] [behavior_tree_node]: WasRainingAtStart: rain_at_start=false
+[INFO] [1791792165.712508042] [behavior_tree_node]: GetNextUnmowedArea: area 0 selected (0 swath(s) done so far) — dispatch attempt 2/5
+[ERROR] [1791792167.713729796] [behavior_tree_node]: PlanCoverageArea: plan_coverage action not available
+[INFO] [1791792167.714503733] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791792167.714716365] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791792167.715789914] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791792167.716018937] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[WARN] [1791792169.411685084] [behavior_tree_node]: Behavior tree root returned FAILURE
+[ERROR] [1791792213.711723772] [behavior_tree_node]: IsScanStale: /scan_collision silent for 1.1s (>1.0s) — LiDAR/scan-filter chain is DEAD, halting mowing (blade off)
+[INFO] [1791792213.712013154] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791792213.712068559] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791792281.115915386] [behavior_tree_node]: ClearCostmap: sent clear requests
+[INFO] [1791792281.116020035] [behavior_tree_node]: WasRainingAtStart: rain_at_start=false
+[INFO] [1791792284.313032768] [behavior_tree_node]: GetNextUnmowedArea: area 0 selected (0 swath(s) done so far) — dispatch attempt 3/5
+[ERROR] [1791792286.314774100] [behavior_tree_node]: PlanCoverageArea: plan_coverage action not available
+[INFO] [1791792286.315296362] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791792286.315364763] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791792286.316088573] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791792286.316143437] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[WARN] [1791792287.913105079] [behavior_tree_node]: Behavior tree root returned FAILURE
+[ERROR] [1791792338.111683716] [behavior_tree_node]: IsScanStale: /scan_collision silent for 1.1s (>1.0s) — LiDAR/scan-filter chain is DEAD, halting mowing (blade off)
+[INFO] [1791792338.111923589] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791792338.111971921] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791792403.814242681] [behavior_tree_node]: ClearCostmap: sent clear requests
+[INFO] [1791792403.814379711] [behavior_tree_node]: WasRainingAtStart: rain_at_start=false
+[INFO] [1791792407.011760625] [behavior_tree_node]: GetNextUnmowedArea: area 0 selected (0 swath(s) done so far) — dispatch attempt 4/5
+[ERROR] [1791792409.012529556] [behavior_tree_node]: PlanCoverageArea: plan_coverage action not available
+[INFO] [1791792409.012927123] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791792409.012988586] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791792409.013372256] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791792409.013422092] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[WARN] [1791792410.513632025] [behavior_tree_node]: Behavior tree root returned FAILURE

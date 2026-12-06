@@ -1,0 +1,11 @@
+[INFO] [1791533969.341233365] [behavior_tree_node]: Initializing mowgli_behavior_node
+[WARN] [1791533971.022164835] [rcl.logging_rosout]: Publisher already registered for node name: 'behavior_tree_node'. If this is due to multiple nodes with the same name then all logs for the logger named 'behavior_tree_node' will go out over the existing publisher. As soon as any node with that name is destructed it will unregister the publisher, preventing any further logs for that name from being published on the rosout topic.
+[INFO] [1791533972.688554645] [behavior_tree_node]: Start-pose escape (#487): ENABLED, 0.10 m/s, bounded to 0.40 m / 6.0 s; direction signal deadband 0.030 m/s, max age 90 s
+[INFO] [1791533977.694618314] [behavior_tree_node]: Loading behavior tree from: /home/oldtour/mowglinext/ros2/install/mowgli_behavior/share/mowgli_behavior/trees/main_tree.xml
+[INFO] [1791533977.697036541] [behavior_tree_node]: Behavior tree loaded successfully
+[INFO] [1791533977.697052061] [behavior_tree_node]: Behavior tree tick rate: 10.0 Hz (100 ms)
+[INFO] [1791533979.355831058] [behavior_tree_node]: Waiting for Nav2 action servers (/navigate_to_pose, /undock_robot)...
+[INFO] [1791533979.355870611] [behavior_tree_node]: mowgli_behavior_node ready
+[INFO] [1791533979.358996160] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791533979.360205218] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[WARN] [1791534099.356077371] [behavior_tree_node]: Timed out waiting for Nav2 action servers — BT continues without them

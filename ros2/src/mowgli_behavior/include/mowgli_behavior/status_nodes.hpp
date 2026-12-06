@@ -116,6 +116,65 @@ public:
 };
 
 // ---------------------------------------------------------------------------
+// SetStopReason
+// ---------------------------------------------------------------------------
+/// Remember why the mower stopped (HighLevelStatus.stop_reason / stop_detail) so the operator can
+/// read it after the tree has moved on to IDLE. Always SUCCESS: reporting must never change the
+/// outcome of the branch it sits in. Ports: reason (a mowgli_behavior::stop_reason code), detail
+/// (optional sentence), overwrite (default true).
+class SetStopReason : public BT::SyncActionNode
+{
+public:
+  SetStopReason(const std::string& name, const BT::NodeConfig& config)
+      : BT::SyncActionNode(name, config)
+  {
+  }
+
+  static BT::PortsList providedPorts()
+  {
+    return {BT::InputPort<std::string>("reason", "stop_reason code"),
+            BT::InputPort<std::string>("detail", "", "short English sentence"),
+            BT::InputPort<bool>("overwrite", true, "replace an earlier reason")};
+  }
+
+  BT::NodeStatus tick() override;
+};
+
+// ---------------------------------------------------------------------------
+// MarkGuardHalt
+// ---------------------------------------------------------------------------
+
+/// Records in BTContext that a Root guard is halting the tree (sets
+/// ctx->guard_halted_reason), so the next GetNextUnmowedArea dispatch of the
+/// interrupted area is NOT charged to the no-progress retirement budget. Place
+/// it as the FIRST child of the handler Sequence of every guard whose pause
+/// interrupts a mowing pass (SensorFaultHandler, LocalizationDegradedHandler):
+/// the enclosing ReactiveFallback halts the handler the moment the fault
+/// clears, so a marker behind StopMoving / WaitForDuration misses every short
+/// pause. A guard that halts the Root without it lets a flapping sensor exhaust
+/// the five dispatch attempts and fail the mow at 0 swaths (field 2026-09-07 /
+/// 2026-09-08). Idempotent: the handler re-runs every tick while the fault
+/// holds. Always returns SUCCESS.
+///
+/// Input ports:
+///   reason (string) – short tag naming the guard, for the dispatch log line.
+class MarkGuardHalt : public BT::SyncActionNode
+{
+public:
+  MarkGuardHalt(const std::string& name, const BT::NodeConfig& config)
+      : BT::SyncActionNode(name, config)
+  {
+  }
+
+  static BT::PortsList providedPorts()
+  {
+    return {BT::InputPort<std::string>("reason", "Guard tag, e.g. scan_stale")};
+  }
+
+  BT::NodeStatus tick() override;
+};
+
+// ---------------------------------------------------------------------------
 // EndSession
 // ---------------------------------------------------------------------------
 
@@ -134,9 +193,15 @@ public:
   {
   }
 
+  /// keep_incomplete: the session ended WITHOUT finishing (failed coverage, HOME). When any
+  /// coverage progress was recorded, keep it — completed swaths, resume cursors, finished areas,
+  /// plan fingerprints, cross-hatch state, the single-area target and the resume file — so the
+  /// next Play resumes the area that was in progress instead of starting the lawn over. Default
+  /// false: a finished session still wipes everything.
   static BT::PortsList providedPorts()
   {
-    return {};
+    return {
+        BT::InputPort<bool>("keep_incomplete", false, "Keep coverage progress for the next Start")};
   }
 
   BT::NodeStatus tick() override;

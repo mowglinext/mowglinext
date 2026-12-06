@@ -22,7 +22,12 @@ Main bringup launch file for the Mowgli robot mower (physical hardware).
 Brings up:
   1. robot_state_publisher  – processes URDF/xacro and publishes /robot_description
                               plus static TF from URDF fixed joints.
-  2. hardware_bridge        – serial bridge to the Mowgli firmware board.
+  2. hardware_bridge        – serial bridge to the Mowgli firmware board, only
+                              when HARDWARE_BACKEND=mowgli. The mavros and
+                              openmower backends run their own bridge in a
+                              sidecar container that publishes the same
+                              /hardware_bridge contract, so launching this one
+                              too would put two command consumers on the wire.
   3. twist_mux              – priority-based cmd_vel multiplexer.
 """
 
@@ -31,9 +36,12 @@ import sys
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
+from launch.actions import DeclareLaunchArgument, OpaqueFunction
+from launch.conditions import IfCondition
 from launch.substitutions import (
     Command,
+    EnvironmentVariable,
+    EqualsSubstitution,
     FindExecutable,
     LaunchConfiguration,
     PathJoinSubstitution,
@@ -46,7 +54,23 @@ from launch_ros.substitutions import FindPackageShare
 # file). Deep-merges the SPARSE installed mowgli_robot.yaml over the in-package
 # template defaults, so a missing key falls through to its versioned default.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from robot_config_util import load_robot_params  # noqa: E402
+from robot_config_util import dig_detector_params, load_robot_params  # noqa: E402
+
+# Every hardware backend the installer can select (HARDWARE_BACKEND in
+# docker/.env, forwarded into the container environment). Only "mowgli" runs
+# the in-tree STM32 bridge; the others own their bridge in a sidecar.
+SUPPORTED_HARDWARE_BACKENDS = ("mowgli", "mavros", "openmower")
+NATIVE_BRIDGE_BACKEND = "mowgli"
+
+
+def _validate_hardware_backend(context):
+    hardware_backend = LaunchConfiguration("hardware_backend").perform(context)
+    if hardware_backend not in SUPPORTED_HARDWARE_BACKENDS:
+        supported = ", ".join(SUPPORTED_HARDWARE_BACKENDS)
+        raise RuntimeError(
+            f"Invalid hardware_backend '{hardware_backend}'; expected one of: {supported}"
+        )
+    return []
 
 
 def generate_launch_description() -> LaunchDescription:
@@ -70,11 +94,19 @@ def generate_launch_description() -> LaunchDescription:
         description="Serial port connected to the Mowgli firmware board.",
     )
 
+    hardware_backend_arg = DeclareLaunchArgument(
+        "hardware_backend",
+        default_value=EnvironmentVariable("HARDWARE_BACKEND", default_value="mowgli"),
+        description="Hardware backend: mowgli (in-tree STM32 bridge), mavros or "
+        "openmower (bridge runs in its own sidecar container).",
+    )
+
     # ------------------------------------------------------------------
     # Resolved substitutions
     # ------------------------------------------------------------------
     use_sim_time = LaunchConfiguration("use_sim_time")
     serial_port = LaunchConfiguration("serial_port")
+    hardware_backend = LaunchConfiguration("hardware_backend")
 
     # ------------------------------------------------------------------
     # Robot config (mowgli_robot.yaml)
@@ -94,15 +126,22 @@ def generate_launch_description() -> LaunchDescription:
     chassis_length   = float(robot_params.get("chassis_length", 0.54))
     chassis_width    = float(robot_params.get("chassis_width", 0.40))
     chassis_height   = float(robot_params.get("chassis_height", 0.19))
+    chassis_z_offset = float(robot_params.get("chassis_z_offset", 0.0))
     chassis_mass_kg  = float(robot_params.get("chassis_mass_kg", 8.76))
     chassis_center_x = float(robot_params.get("chassis_center_x", 0.18))
-    wheel_radius     = float(robot_params.get("wheel_radius", 0.093))
+    # 0.1 m: keep this fallback equal to the mowgli_robot.yaml template default
+    # AND to mowgli.urdf.xacro's own <xacro:arg> default. It used to be 0.093
+    # while the template said 0.04475 — three numbers for one wheel.
+    wheel_radius     = float(robot_params.get("wheel_radius", 0.1))
     wheel_width      = float(robot_params.get("wheel_width", 0.04))
     wheel_track      = float(robot_params.get("wheel_track", 0.325))
     wheel_x_offset   = float(robot_params.get("wheel_x_offset", 0.0))
     caster_radius    = float(robot_params.get("caster_radius", 0.03))
     caster_track     = float(robot_params.get("caster_track", 0.36))
+    caster_x_offset  = float(robot_params.get("caster_x_offset", -1.0))
     blade_radius     = float(robot_params.get("blade_radius", 0.09))
+    blade_x_offset   = float(robot_params.get("blade_x_offset", 0.0))
+    blade_y_offset   = float(robot_params.get("blade_y_offset", 0.0))
 
     # Sensor positions from config
     lidar_x   = str(robot_params.get("lidar_x", 0.38))
@@ -110,7 +149,9 @@ def generate_launch_description() -> LaunchDescription:
     lidar_z   = str(robot_params.get("lidar_z", 0.30))
     lidar_yaw = str(robot_params.get("lidar_yaw", 0.0))
     imu_x     = str(robot_params.get("imu_x", 0.18))
-    imu_y     = str(robot_params.get("imu_y", 0.0))
+    # -0.195: keep equal to the mowgli_robot.yaml template default AND the
+    # xacro <xacro:arg> default (IMU is right of the wheelbase centre).
+    imu_y     = str(robot_params.get("imu_y", -0.195))
     imu_z     = str(robot_params.get("imu_z", 0.095))
     imu_roll  = str(robot_params.get("imu_roll", 0.0))
     imu_pitch = str(robot_params.get("imu_pitch", 0.0))
@@ -138,6 +179,7 @@ def generate_launch_description() -> LaunchDescription:
             " chassis_length:=", str(chassis_length),
             " chassis_width:=", str(chassis_width),
             " chassis_height:=", str(chassis_height),
+            " chassis_z_offset:=", str(chassis_z_offset),
             " chassis_mass_kg:=", str(chassis_mass_kg),
             " chassis_center_x:=", str(chassis_center_x),
             " wheel_radius:=", str(wheel_radius),
@@ -146,7 +188,10 @@ def generate_launch_description() -> LaunchDescription:
             " wheel_x_offset:=", str(wheel_x_offset),
             " caster_radius:=", str(caster_radius),
             " caster_track:=", str(caster_track),
+            " caster_x_offset:=", str(caster_x_offset),
             " blade_radius:=", str(blade_radius),
+            " blade_x_offset:=", str(blade_x_offset),
+            " blade_y_offset:=", str(blade_y_offset),
             " lidar_x:=", lidar_x,
             " lidar_y:=", lidar_y,
             " lidar_z:=", lidar_z,
@@ -191,16 +236,41 @@ def generate_launch_description() -> LaunchDescription:
         executable="hardware_bridge_node",
         name="hardware_bridge",
         output="screen",
+        condition=IfCondition(EqualsSubstitution(hardware_backend, NATIVE_BRIDGE_BACKEND)),
         parameters=[
             hardware_bridge_params,
             # Allow command-line override of the serial port.
             {"serial_port": serial_port},
             {"use_sim_time": use_sim_time},
+            # Forward configured charge ceilings; firmware enforces its board limits.
+            {"max_charge_voltage": float(robot_params.get("max_charge_voltage", 29.4))},
+            {"max_charge_current": float(robot_params.get("max_charge_current", 1.2))},
+            # Runtime motion cap, e-stop timings and tilt threshold, pushed to
+            # the STM32 in the same reconnect burst (protocol v7 SET_PARAM) and
+            # persisted in its flash. Until these were injected the bridge
+            # always sent its own compiled-in defaults and the template / GUI
+            # values never reached the board.
+            {"max_mps": float(robot_params.get("max_mps", 0.5))},
+            {"one_wheel_lift_emergency_ms": int(robot_params.get(
+                "one_wheel_lift_emergency_ms", 2000))},
+            {"both_wheels_lift_emergency_ms": int(robot_params.get(
+                "both_wheels_lift_emergency_ms", 1000))},
+            {"tilt_emergency_ms": int(robot_params.get("tilt_emergency_ms", 500))},
+            {"stop_button_emergency_ms": int(robot_params.get(
+                "stop_button_emergency_ms", 100))},
+            {"play_button_clear_emergency_ms": int(robot_params.get(
+                "play_button_clear_emergency_ms", 2000))},
+            {"imu_inclination_threshold": int(robot_params.get(
+                "imu_inclination_threshold", 56))},
             # Pass dock pose from robot config for dock position anchoring
             {"dock_pose_x": float(robot_params.get("dock_pose_x", 0.0))},
             {"dock_pose_y": float(robot_params.get("dock_pose_y", 0.0))},
             {"dock_pose_yaw": float(robot_params.get("dock_pose_yaw", 0.0))},
             {"imu_yaw": float(robot_params.get("imu_yaw", 0.0))},
+            # Wheel-slip dig detector: ONE operator knob (dig_sensitivity:
+            # off|low|medium|high) expanded into the detector + escalation
+            # parameters by robot_config_util; "medium" == the compiled defaults.
+            dig_detector_params(robot_params),
             # Wheel odometry kinematics — single source of truth in
             # mowgli_robot.yaml. hardware_bridge uses ticks_per_meter for
             # host-side odometry and also re-sends it to the STM32 so the
@@ -210,14 +280,20 @@ def generate_launch_description() -> LaunchDescription:
             {"ticks_per_meter": float(robot_params.get("ticks_per_meter", 300.0))},
             # Drive-motor wheel-velocity PID + feedforward, pushed to the STM32
             # firmware so the GUI can retune the per-wheel loop without
-            # reflashing. Fallback defaults match the mowgli_bringup template.
-            {"wheel_pid_kp": float(robot_params.get("wheel_pid_kp", 0.2))},
-            {"wheel_pid_ki": float(robot_params.get("wheel_pid_ki", 0.092))},
-            {"wheel_pid_kd": float(robot_params.get("wheel_pid_kd", 0.01))},
+            # reflashing. Fallback defaults match the mowgli_bringup template
+            # (firmware PWM units, field-validated 2026-09-15; guarded by
+            # test_drive_pid_defaults.py together with the bridge's declared
+            # defaults).
+            {"wheel_pid_kp": float(robot_params.get("wheel_pid_kp", 10.0))},
+            {"wheel_pid_ki": float(robot_params.get("wheel_pid_ki", 2000.0))},
+            {"wheel_pid_kd": float(robot_params.get("wheel_pid_kd", 0.0))},
             {"wheel_pid_integral_limit": float(robot_params.get(
-                "wheel_pid_integral_limit", 15.0))},
+                "wheel_pid_integral_limit", 45.0))},
             {"wheel_pid_pwm_per_mps": float(robot_params.get(
                 "wheel_pid_pwm_per_mps", 282.135))},
+            # Motor stiction estimate the wheel_pid_* set must be able to
+            # bridge; hardware_bridge refuses to push a set that cannot.
+            {"deadband_pwm": float(robot_params.get("deadband_pwm", 40.0))},
             # IMU calibration tuning (operator-tunable via the GUI).
             {"imu_cal_samples": int(robot_params.get("imu_cal_samples", 200))},
             {"imu_cal_persist_path": str(robot_params.get(
@@ -241,8 +317,8 @@ def generate_launch_description() -> LaunchDescription:
             # is REMOVED — the yaw-rate loop now runs in firmware (task #33),
             # closing on the same gyro without the host's USB round-trip
             # latency. hardware_bridge now sends wz straight through; these
-            # tune the firmware loop instead, pushed via PACKET_ID_LL_SET_YAW_PID
-            # (a separate packet from SET_DRIVE_PID — Firmware-2's #33 report).
+            # tune the firmware loop instead, pushed via protocol v7 SET_PARAM
+            # (yaw_* parameter ids, fw_param_catalog.h).
             # Defaults match the firmware's own power-on fallback.
             {"yaw_kp": float(robot_params.get("yaw_kp", 0.12))},
             {"yaw_ki": float(robot_params.get("yaw_ki", 0.40))},
@@ -260,6 +336,7 @@ def generate_launch_description() -> LaunchDescription:
             ("~/wheel_odom", "/wheel_odom"),
             ("~/wheel_ticks", "/wheel_ticks"),
             ("~/emergency", "/hardware_bridge/emergency"),
+            ("~/firmware_params", "/hardware_bridge/firmware_params"),
             ("~/power", "/hardware_bridge/power"),
             ("~/status", "/hardware_bridge/status"),
             ("~/cmd_vel", "/cmd_vel"),
@@ -291,6 +368,8 @@ def generate_launch_description() -> LaunchDescription:
         [
             use_sim_time_arg,
             serial_port_arg,
+            hardware_backend_arg,
+            OpaqueFunction(function=_validate_hardware_backend),
             robot_state_publisher_node,
             hardware_bridge_node,
             twist_mux_node,

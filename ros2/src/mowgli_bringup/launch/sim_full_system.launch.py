@@ -47,15 +47,18 @@ import os
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import (
-    DeclareLaunchArgument,
-    IncludeLaunchDescription,
-)
-from launch.conditions import IfCondition
+     DeclareLaunchArgument,
+     GroupAction,
+     IncludeLaunchDescription,
+     TimerAction,
+ )
+#from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
+from launch.conditions import IfCondition, UnlessCondition
 
 def generate_launch_description() -> LaunchDescription:
     # ------------------------------------------------------------------
@@ -92,9 +95,26 @@ def generate_launch_description() -> LaunchDescription:
         description="(Deprecated, Gazebo-era) ignored — Webots runs in 'fast' mode with no GUI by default.",
     )
 
+    enable_foxglove_arg = DeclareLaunchArgument(
+        "enable_foxglove",
+        default_value="true",
+        description="Launch foxglove_bridge for the GUI when true.",
+    )
+
+    foxglove_port_arg = DeclareLaunchArgument(
+        "foxglove_port",
+        default_value="8765",
+        description="Port number for the Foxglove Bridge WebSocket server.",
+    )
+
+    use_sim_time_arg = DeclareLaunchArgument(
+        "use_sim_time",
+        default_value="true",
+        description="Use simulation time.",
+    )
     use_lidar_arg = DeclareLaunchArgument(
         "use_lidar",
-        default_value="true",
+        default_value="false",#Renaud"true",
         description="Enable LiDAR-dependent nodes (obstacle tracker, fusion_graph scan-matching). Set to false for GPS-only.",
     )
 
@@ -112,6 +132,11 @@ def generate_launch_description() -> LaunchDescription:
         description="Webots execution mode: realtime | fast | pause.",
     )
 
+    debug_mode_arg = DeclareLaunchArgument(
+        "debug_mode",
+        default_value="false",
+        description="Launch only map_server_node for attaching a debugger.",
+    )
     # use_magnetometer comes from mowgli_robot.yaml via navigation.launch.py
     # — no need to declare it here. CLI override still propagates.
     # (There is no use_fusion_graph arg; fusion_graph_node is the sole,
@@ -125,8 +150,9 @@ def generate_launch_description() -> LaunchDescription:
     use_rviz = LaunchConfiguration("use_rviz")
     use_lidar = LaunchConfiguration("use_lidar")
     mode = LaunchConfiguration("mode")
-
-    # ------------------------------------------------------------------
+    debug_mode = LaunchConfiguration("debug_mode")
+    use_sim_time = LaunchConfiguration("use_sim_time")
+      # ------------------------------------------------------------------
     # Config paths
     # ------------------------------------------------------------------
     behavior_params = os.path.join(behavior_dir, "config", "behavior_tree.yaml")
@@ -145,6 +171,7 @@ def generate_launch_description() -> LaunchDescription:
         launch_arguments={
             "world": world,
             "use_sim_time": "true",
+            "debug_mode": debug_mode,
             # See the comment on ``mode_arg`` above. Defaults to ``fast``
             # which is what the E2E test commands and the human-in-the-
             # loop iteration loop both use.
@@ -161,8 +188,10 @@ def generate_launch_description() -> LaunchDescription:
             os.path.join(bringup_dir, "launch", "navigation.launch.py")
         ),
         launch_arguments={
-            "use_sim_time": "true",
+           # "use_sim_time": "true",
+            "use_sim_time": use_sim_time,
             "use_lidar": use_lidar,
+            "debug_mode": debug_mode,
             # cog_to_imu defaults are fine in sim now that the node
             # self-gates the stationary anchor on |wheel_omega| (won't
             # republish a stale forward-motion yaw while the robot is
@@ -228,7 +257,10 @@ def generate_launch_description() -> LaunchDescription:
             {
                 "datum_lat": 44.461007677,
                 "datum_lon": -0.367992471,
-            },
+                "dock_pose_x": -3.364 ,
+                "dock_pose_y": -3.141,
+                "dock_pose_yaw": 1.952,   # à ajuster selon ce que trouve le grep, et l'orientation réelle de ta station
+           },
         ],
     )
 
@@ -249,11 +281,12 @@ def generate_launch_description() -> LaunchDescription:
         ],
     )
 
-    # ------------------------------------------------------------------
+     # ------------------------------------------------------------------
     # 6. Foxglove Bridge — binary WebSocket bridge for Foxglove Studio
     #    Connect via: ws://localhost:8765 (Foxglove WebSocket protocol)
     # ------------------------------------------------------------------
     foxglove_bridge_node = Node(
+    #    condition=IfCondition(LaunchConfiguration("enable_foxglove")),
         package="foxglove_bridge",
         executable="foxglove_bridge",
         name="foxglove_bridge",
@@ -263,8 +296,8 @@ def generate_launch_description() -> LaunchDescription:
                 "port": 8765,
                 "address": "0.0.0.0",
                 "use_sim_time": True,
-                "send_buffer_limit": 10000000,
-                "num_threads": 0,
+                #    "send_buffer_limit": 10000000,
+                #    "num_threads": 0,
             },
         ],
     )
@@ -299,7 +332,14 @@ def generate_launch_description() -> LaunchDescription:
         executable="fake_hardware_bridge_node",
         name="fake_hardware_bridge",
         output="screen",
-        parameters=[{"use_sim_time": True}],
+        parameters=[
+            {
+                "use_sim_time": True,
+                "dock_pose_x": -3.364 ,
+                "dock_pose_y": -3.141,
+                "dock_pose_yaw": 1.952,   # à ajuster selon ce que trouve le grep, et l'orientation réelle de ta station
+            }
+        ],
     )
 
     # ------------------------------------------------------------------
@@ -355,6 +395,9 @@ def generate_launch_description() -> LaunchDescription:
                 "use_sim_time": True,
                 "datum_lat": 44.461007677,
                 "datum_lon": -0.367992471,
+                "dock_pose_y": -3.364 ,
+                "dock_pose_x": -3.141 ,
+                "dock_pose_yaw": -3.141,   # à ajuster selon ce que trouve le grep, et l'orientation réelle de ta station
             },
         ],
     )
@@ -409,7 +452,7 @@ def generate_launch_description() -> LaunchDescription:
                 # periodic wheel-slip events over-report /wheel_odom vx, so the
                 # encoder-vs-GPS mismatch the anti-wheelspin FTC guard reacts to
                 # actually occurs in sim. Set 0.0 for a slip-free A/B baseline.
-                "slip_vx_bias": 0.05,
+                "slip_vx_bias": 0.00,
             }
         ],
     )
@@ -513,23 +556,39 @@ def generate_launch_description() -> LaunchDescription:
             world_arg,
             use_rviz_arg,
             headless_arg,
+            enable_foxglove_arg,
+            foxglove_port_arg,
             use_lidar_arg,
             mode_arg,
-            # Subsystem includes
-            simulation_launch,
+            debug_mode_arg,
+            use_sim_time_arg,
+            #simulation_launch,
             navigation_launch,
-            # Individual nodes
-            fake_hardware_bridge_node,
-            sim_navsat_rtk_fix_node,
-            navsat_converter_node,
-            twist_mux_node,
-            sim_wheel_slip_node,
-            sim_imu_noise_node,
-            sim_actuation_node,
-            behavior_tree_node,
-            map_server_node,
-            obstacle_tracker_node,
-            diagnostics_node,
-            foxglove_bridge_node,
+              GroupAction(
+                  condition=UnlessCondition(debug_mode),
+                  actions=[
+                      sim_navsat_rtk_fix_node,
+                      navsat_converter_node,
+                      sim_wheel_slip_node,
+                      sim_imu_noise_node,
+                      obstacle_tracker_node,
+                      diagnostics_node,
+                      foxglove_bridge_node,
+                      simulation_launch,
+                   ],
+            ),
+              GroupAction(
+                  condition=IfCondition(debug_mode),
+                  actions=[
+                    behavior_tree_node,
+                    map_server_node,
+                    twist_mux_node,
+                    sim_actuation_node,
+                    fake_hardware_bridge_node,
+                         ],
+              )
         ]
     )
+
+
+ 

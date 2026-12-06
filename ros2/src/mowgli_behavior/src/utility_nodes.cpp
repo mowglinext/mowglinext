@@ -43,7 +43,7 @@ bool waitForService(rclcpp::ClientBase::SharedPtr client,
 // ---------------------------------------------------------------------------
 // SetMowerEnabled
 // ---------------------------------------------------------------------------
-
+int AutreEcriture;
 BT::NodeStatus SetMowerEnabled::tick()
 {
   auto ctx = config().blackboard->get<std::shared_ptr<BTContext>>("context");
@@ -51,40 +51,54 @@ BT::NodeStatus SetMowerEnabled::tick()
   auto res = getInput<bool>("enabled");
   if (!res)
   {
+    AutreEcriture |=1;
     RCLCPP_ERROR(ctx->node->get_logger(),
                  "SetMowerEnabled: missing required port 'enabled': %s",
                  res.error().c_str());
     return BT::NodeStatus::FAILURE;
   }
   const bool enabled = res.value();
+  // Selection records tree intent even if discovery/send is unavailable; a
+  // retry must keep the same direction, and an undelivered OFF still wins.
+  const auto command = ctx->blade_direction.forMowerCommand(enabled, ctx->blade_auto_reverse);
 
   if (!client_)
   {
-    client_ = ctx->node->create_client<mowgli_interfaces::srv::MowerControl>(
-        "/hardware_bridge/mower_control");
+    client_ = ctx->bladeClient();
   }
 
   if (!waitForService(client_, ctx->node))
   {
     // In simulation, no hardware bridge is running — proceed gracefully.
+  AutreEcriture |=2;
     RCLCPP_WARN(ctx->node->get_logger(),
                 "SetMowerEnabled: hardware service unavailable, continuing (simulation mode)");
     return BT::NodeStatus::SUCCESS;
   }
 
   auto request = std::make_shared<mowgli_interfaces::srv::MowerControl::Request>();
-  request->mow_enabled = enabled ? 1u : 0u;
-  request->mow_direction = 0u;
+  request->mow_enabled = command.enabled;
+  request->mow_direction = command.direction;
 
   // Fire-and-forget: the firmware is the safety authority for the blade.
   // It has its own lift/tilt/emergency checks and will refuse or stop the
   // blade regardless of what ROS2 requests.
   auto future = client_->async_send_request(request);
   (void)future;
-
+  int StatEnCours =0;
+  if (command.enabled )
+  StatEnCours |=4;
+  if (request->mow_direction)
+  StatEnCours |=8;
+  
+if (( AutreEcriture ^ StatEnCours) )
+{
+  AutreEcriture = StatEnCours;
   RCLCPP_INFO(ctx->node->get_logger(),
-              "SetMowerEnabled: requested mow_enabled=%s",
-              enabled ? "true" : "false");
+              "SetMowerEnabled: requested mow_enabled=%s, direction=%u",
+              command.enabled ? "true" : "false",
+              request->mow_direction);
+}
 
   return BT::NodeStatus::SUCCESS;
 }

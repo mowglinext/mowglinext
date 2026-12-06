@@ -122,7 +122,7 @@ The installer handles:
 Run diagnostics on an existing installation:
 
 ```bash
-cd ~/mowglinext/install && ./mowglinext.sh --check
+cd ~/mowglinext/ros2/install && ./mowglinext.sh --check
 ```
 
 ## Manual Install

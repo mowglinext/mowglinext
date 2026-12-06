@@ -24,8 +24,8 @@
 #include "rclcpp/rclcpp.hpp"
 #include "sensor_msgs/msg/imu.hpp"
 #include "sensor_msgs/msg/magnetic_field.hpp"
-#include "tf2_ros/buffer.h"
-#include "tf2_ros/transform_listener.h"
+#include "tf2_ros/buffer.hpp"
+#include "tf2_ros/transform_listener.hpp"
 #include <yaml-cpp/yaml.h>
 
 namespace mowgli_localization
@@ -320,7 +320,9 @@ private:
 
 int main(int argc, char** argv)
 {
-  rclcpp::init(argc, argv);
+    std::this_thread::sleep_for(std::chrono::seconds(60));//Renaud
+
+ rclcpp::init(argc, argv);
   rclcpp::spin(std::make_shared<mowgli_localization::MagYawPublisherNode>());
   rclcpp::shutdown();
   return 0;

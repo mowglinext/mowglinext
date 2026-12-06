@@ -13,54 +13,74 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
-//#include "ament_index_cpp/get_package_share_directory.hpp"
 #include "ament_index_cpp/get_package_share_path.hpp"
 #include "behaviortree_cpp/behavior_tree.h"
 #include "behaviortree_cpp/loggers/bt_cout_logger.h"
 #include "geometry_msgs/msg/twist_stamped.hpp"
 #include "mowgli_behavior/action_nodes.hpp"
 #include "mowgli_behavior/battery_filter.hpp"
+#include "mowgli_behavior/battery_recovery_command.hpp"
+#include "mowgli_behavior/blade_control_service.hpp"
 #include "mowgli_behavior/bt_context.hpp"
 #include "mowgli_behavior/condition_nodes.hpp"
 #include "mowgli_behavior/coverage_nodes.hpp"
+#include "mowgli_behavior/coverage_orientation_service.hpp"
 #include "mowgli_behavior/coverage_persistence.hpp"
 #include "mowgli_behavior/escape_nodes.hpp"
+#include "mowgli_behavior/external_rain_state.hpp"
+#include "mowgli_behavior/fleet_yield_service.hpp"
 #include "mowgli_behavior/localization_health.hpp"
 #include "mowgli_behavior/recording_nodes.hpp"
 #include "mowgli_behavior/status_snapshot.hpp"
+#include "mowgli_behavior/stop_reason.hpp"
 #include "mowgli_interfaces/gnss_observation_freshness.hpp"
 #include "mowgli_interfaces/gnss_status_utils.hpp"
 #include "mowgli_interfaces/msg/absolute_pose.hpp"
+#include "mowgli_interfaces/msg/coverage_session.hpp"
+#include "mowgli_interfaces/msg/dig_event.hpp"
 #include "mowgli_interfaces/msg/emergency.hpp"
 #include "mowgli_interfaces/msg/gnss_status.hpp"
 #include "mowgli_interfaces/msg/power.hpp"
 #include "mowgli_interfaces/msg/status.hpp"
 #include "mowgli_interfaces/srv/high_level_control.hpp"
+#include "mowgli_interfaces/srv/set_fleet_assignment.hpp"
 #include "mowgli_interfaces/srv/start_in_area.hpp"
+#include "mowgli_interfaces/update_maintenance.hpp"
 #include "nav2_msgs/action/navigate_to_pose.hpp"
 #include "nav2_msgs/action/undock_robot.hpp"
 #include "nav2_msgs/msg/collision_monitor_state.hpp"
+#include "nav_msgs/msg/occupancy_grid.hpp"
 #include "nav_msgs/msg/odometry.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp_action/rclcpp_action.hpp"
 #include "sensor_msgs/msg/laser_scan.hpp"
 #include "std_msgs/msg/bool.hpp"
+#include "std_msgs/msg/int32.hpp"
+#include "std_msgs/msg/string.hpp"
+#include "std_msgs/msg/u_int64.hpp"
 #include "std_srvs/srv/trigger.hpp"
 
 using namespace std::chrono_literals;
 
 namespace mowgli_behavior
 {
+
+/// Margin (battery %) that battery_manual_resume_percent is clamped ABOVE
+/// battery_low_percent when an installed config inverts the two: resuming at
+/// or below the dock threshold re-docks on the next NeedsDocking tick.
+constexpr double kManualResumeMinMarginPct = 5.0;
 
 // ---------------------------------------------------------------------------
 // BehaviorTreeNode
@@ -83,8 +103,11 @@ public:
     context_->node = shared_from_this();
     context_->tf_buffer = std::make_shared<tf2_ros::Buffer>(get_clock());
     context_->tf_listener = std::make_shared<tf2_ros::TransformListener>(*context_->tf_buffer);
-    context_->helper_node = rclcpp::Node::make_shared("_bt_helper_node");
-
+   // context_->helper_node = rclcpp::Node::make_shared("_bt_helper_node");
+rclcpp::NodeOptions helper_options;
+helper_options.use_global_arguments(false);
+context_->helper_node =
+    std::make_shared<rclcpp::Node>("_bt_helper_node", helper_options);
     // Disk-backed coverage resume: where FollowStrip persists per-area progress
     // so an interrupted mow survives a full process/container restart (reboot,
     // crash, docker restart, power-cycle after an emergency stop) — the in-RAM
@@ -97,26 +120,69 @@ public:
       // Auto-continue after a mid-run container restart: the loader also restored
       // current_command from disk, but only leave it active (so MowingSequence
       // auto-re-enters) when it was a mow command (COMMAND_START == 1) AND a
-      // resumable snapshot genuinely exists. Any other restored command, or an
-      // empty snapshot, falls back to IDLE so the robot never starts moving on
-      // boot without real resume state. A terminal EndSession deletes the file,
-      // so this branch is only reached for a truly interrupted session.
-      constexpr uint8_t kCommandStart = 1;  // HighLevelControl::Request::COMMAND_START
-      const bool has_resumable_state =
-          !context_->area_resume_pose_index.empty() || !context_->completed_areas.empty();
-      const bool auto_continue = context_->current_command == kCommandStart && has_resumable_state;
-      if (!auto_continue)
+      // resumable snapshot genuinely exists. Preserve an explicitly latched
+      // critical charge STOP as a stop hold across restart; other restored
+      // commands, or an empty snapshot, fall back to IDLE. EndSession clears
+      // commands/cursors; a phase-only cross-hatch snapshot therefore stays
+      // IDLE too.
+      // A saved battery charge wait survives only with an auto-continued mow
+      // (applyRestoredCommandPolicy): alone it must never drive an IDLE mower.
+      const RestoredCommandPolicy policy = applyRestoredCommandPolicy(*context_);
+      const bool auto_continue = policy.auto_continue;
+      const bool preserve_stop_hold = policy.preserve_stop_hold;
+      if (policy.cleared_charge_pending)
       {
-        context_->current_command = 0;  // IDLE — require an explicit operator start
+        RCLCPP_WARN(get_logger(),
+                    "Dropped a saved battery charge wait: no mow is being continued, so it "
+                    "must not move the mower on its own");
+      }
+      // How old the snapshot is, for the field log: a resumed mow must say WHEN its progress
+      // dates from (2026-10-25: a 6-day-old snapshot was resumed silently).
+      std::string age = "unknown age";
+      if (context_->coverage_resume_saved_at)
+      {
+        const auto hours =
+            std::chrono::duration_cast<std::chrono::hours>(std::chrono::system_clock::now() -
+                                                           *context_->coverage_resume_saved_at)
+                .count();
+        age = "saved " + std::to_string(hours) + " h ago";
+      }
+      if (policy.expired_progress)
+      {
+        RCLCPP_WARN(get_logger(),
+                    "Discarded the coverage progress restored from %s (%s, older than %d h): it no "
+                    "longer describes the lawn, so the next Start mows it from the first line",
+                    context_->coverage_resume_path.c_str(),
+                    age.c_str(),
+                    static_cast<int>(kIncompleteResumeMaxAge.count()));
+        // Rewrite the snapshot without the stale progress so the GUI stops offering "Resume"
+        // and a further restart cannot bring it back.
+        if (!saveCoverageResumeState(*context_))
+        {
+          RCLCPP_ERROR(get_logger(),
+                       "Could not rewrite '%s' without the expired progress; a restart will "
+                       "re-evaluate it",
+                       context_->coverage_resume_path.c_str());
+        }
+      }
+      std::size_t completed_subpaths = 0;
+      for (const auto& [area, done] : context_->area_completed_swaths)
+      {
+        completed_subpaths += done.size();
       }
       RCLCPP_INFO(get_logger(),
-                  "Restored coverage resume state from %s (current_area=%d, %zu area(s) with a "
-                  "resume cursor, %zu completed, auto_continue=%s)",
+                  "Restored coverage resume state from %s (%s; current_area=%d, %zu area(s) with "
+                  "a resume cursor, %zu completed areas, %zu completed subpaths, "
+                  "auto_continue=%s, stop_hold=%s, kept_for_play=%s)",
                   context_->coverage_resume_path.c_str(),
+                  age.c_str(),
                   context_->current_area,
                   context_->area_resume_pose_index.size(),
                   context_->completed_areas.size(),
-                  auto_continue ? "true" : "false");
+                  completed_subpaths,
+                  auto_continue ? "true" : "false",
+                  preserve_stop_hold ? "true" : "false",
+                  context_->resume_after_incomplete_end ? "true" : "false");
     }
 
     setupSubscribers();
@@ -134,7 +200,30 @@ public:
     return context_;
   }
 
+  /// Call only after the executor has stopped and joined its callbacks.
+  void releaseResources()
+  {
+    // Halt while BTContext still owns a valid node (halt handlers use it for
+    // cancellation and resume persistence). ROS may already be shut down.
+    try
+    {
+      tree_.haltTree();
+    }
+    catch (const std::exception& ex)
+    {
+      RCLCPP_WARN(get_logger(), "Tree halt during shutdown: %s", ex.what());
+    }
+    logger_.reset();
+    tree_ = BT::Tree{};
+    blackboard_.reset();
+    // Break node -> context -> node before main returns. Otherwise the TF
+    // listener and DDS participant survive into shared-library finalization.
+    context_->node.reset();
+  }
+
 private:
+  friend struct BladeServiceTestPeer;
+  friend struct FleetYieldServiceTestPeer;
   // ------------------------------------------------------------------
   // ROS2 infrastructure
   // ------------------------------------------------------------------
@@ -150,11 +239,38 @@ private:
                                     {
                                       std::lock_guard<std::mutex> lock(context_->context_mutex);
                                       context_->latest_status = *msg;
+                                      refreshFleetYieldLocked(*context_);
+                                      context_->blade_telemetry_seen =
+                                          context_->blade_telemetry_seen ||
+                                          rclcpp::Time(msg->blade_status_stamp).nanoseconds() > 0;
                                       // Arrival time, so a consumer can tell a
                                       // live blade state from a dead stream
                                       // (issue #487 escape motion).
                                       context_->last_status_time = std::chrono::steady_clock::now();
                                     });
+
+    // External rain verdict (a roof weather station behind Home Assistant,
+    // relayed by mqtt_bridge_node from <prefix>/external_rain). transient_local
+    // on BOTH ends so the last value is delivered even when this node starts
+    // after the bridge. It is only ever OR-ed with the mower's own rain sensor
+    // (BTContext::RainingNow), so it can add a reason to stop but never remove
+    // one.
+    external_rain_sub_ = create_subscription<std_msgs::msg::Bool>(
+        "/external_rain",
+        rclcpp::QoS(1).transient_local(),
+        [this](std_msgs::msg::Bool::ConstSharedPtr msg)
+        {
+          std::lock_guard<std::mutex> lock(context_->context_mutex);
+          if (context_->external_rain != msg->data)
+          {
+            RCLCPP_INFO(get_logger(),
+                        "External rain verdict: %s (use_external_rain=%s)",
+                        msg->data ? "wet" : "dry",
+                        context_->use_external_rain ? "true" : "false");
+          }
+          context_->external_rain = msg->data;
+          context_->external_rain_stamp = std::chrono::steady_clock::now();
+        });
 
     // Last commanded MOTION direction, from twist_mux's MERGED output — the
     // direction source for the #487 start-pose escape.
@@ -201,6 +317,15 @@ private:
                                          context_->latest_emergency = *msg;
                                          context_->last_emergency_time =
                                              std::chrono::steady_clock::now();
+                                         refreshFleetYieldLocked(*context_);
+                                         RCLCPP_INFO_THROTTLE(
+                                         get_logger(),
+                                         *get_clock(),
+                                         30000,
+                                         "Emergency %s %d by behavior_tree_node: "
+                                         "active=%d latched=%d",context_->last_high_level_status.state_name.c_str(),context_->latest_power.charger_enabled,msg->active_emergency,
+                                         msg->latched_emergency);
+
                                        });
 
     power_sub_ = create_subscription<Power>(
@@ -210,6 +335,13 @@ private:
         {
           std::lock_guard<std::mutex> lock(context_->context_mutex);
           context_->latest_power = *msg;
+          refreshFleetYieldLocked(*context_);  // Charger authority is independent of valid voltage.
+          // A first invalid reading must not open startup with the default
+          // 100% battery or consume the restored mission's charger check.
+          if (!context_->power_sample_received && !std::isfinite(msg->v_battery))
+          {
+            return;
+          }
 
           // Smooth the rail voltage before deriving the percent — motor transients
           // sag it 0.5-1 V and used to trip the docking thresholds at a genuine
@@ -228,6 +360,8 @@ private:
           context_->battery_voltage_filtered = *v_filtered;
           context_->battery_percent =
               batteryPercentFromVoltage(*v_filtered, battery_empty_voltage_, battery_full_voltage_);
+          observeRestoredMowPower(*context_, msg->charger_enabled);
+          context_->power_sample_received = true;
         });
 
     // Replan / boundary signals from map_server_node
@@ -254,6 +388,7 @@ private:
                                                    std::lock_guard<std::mutex> lock(
                                                        context_->context_mutex);
                                                    context_->boundary_violation = msg->data;
+                                                   refreshFleetYieldLocked(*context_);
                                                  });
 
     // Lethal boundary: outside the allowed area by more than the
@@ -268,7 +403,97 @@ private:
                                                    std::lock_guard<std::mutex> lock(
                                                        context_->context_mutex);
                                                    context_->lethal_boundary_violation = msg->data;
+                                                   refreshFleetYieldLocked(*context_);
                                                  });
+
+    // mowglinext#637 phase 2: map_server's area-list generation counter, so
+    // GetNextUnmowedArea's synchronous fast-skip path can tell whether the
+    // area list has been rebuilt since it last verified a given index — see
+    // BTContext::current_area_list_generation's doc comment. transient_local
+    // to match the publisher (map_server_node.cpp ~/area_list_generation) so
+    // this subscription gets the current value immediately even if it
+    // starts after the last edit, instead of waiting for the next one.
+    // current_area_list_generation is one of the coverage-tracking fields
+    // context_mutex deliberately does NOT cover (bt_context.hpp) — every
+    // callback of this node, subscriptions included, shares the default
+    // MutuallyExclusive callback group and is therefore already serialized
+    // against the tick thread.
+    area_list_generation_sub_ =
+        create_subscription<std_msgs::msg::UInt64>("/map_server_node/area_list_generation",
+                                                   rclcpp::QoS(1).transient_local(),
+                                                   [this](std_msgs::msg::UInt64::ConstSharedPtr msg)
+                                                   {
+                                                     context_->current_area_list_generation =
+                                                         msg->data;
+                                                   });
+
+    // FollowStrip's end-of-pass coverage-plausibility cross-check (issue
+    // #680) — see BTContext::latest_mow_progress's doc comment. transient_local
+    // depth 1 to match the publisher (map_server_node ~/mow_progress), so a
+    // sample is available even if the first area finishes its pass before a
+    // fresh publish tick.
+    mow_progress_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
+        "/map_server_node/mow_progress",
+        rclcpp::QoS(1).transient_local(),
+        [this](nav_msgs::msg::OccupancyGrid::ConstSharedPtr msg)
+        {
+          std::lock_guard<std::mutex> lock(context_->context_mutex);
+          context_->latest_mow_progress = *msg;
+        });
+
+    // Repeat-dig escalation feed for DigObstructionGuard. The bridge latches
+    // this after dig_escalate_count dig latches inside dig_escalate_radius_m
+    // within dig_escalate_window_s — the robot is wedged against a physical
+    // object that reversing and keeping-out cannot resolve (issue #500).
+    //
+    // TRANSIENT_LOCAL depth 1 to match the publisher: the flag is a LATCH, so
+    // a BT that starts (or restarts) after the escalation must still see it.
+    // A volatile subscription would silently miss exactly the case the guard
+    // exists for.
+    dig_escalated_sub_ =
+        create_subscription<std_msgs::msg::Bool>("/hardware_bridge/dig_escalated",
+                                                 rclcpp::QoS(1).transient_local(),
+                                                 [this](std_msgs::msg::Bool::ConstSharedPtr msg)
+                                                 {
+                                                   std::lock_guard<std::mutex> lock(
+                                                       context_->context_mutex);
+                                                   context_->dig_escalated = msg->data;
+                                                 });
+
+    // Session dig points for FollowStrip's skip zones (dig_skip.hpp). This is
+    // what stops the robot re-digging the same hole (issue #500) now that a
+    // dig is only a PROPOSAL in map_server and no longer a keepout — a keepout
+    // under the robot refused every plan from its own pose (START_OCCUPIED,
+    // 2026-09-10 and 2026-09-17).
+    //
+    // VOLATILE on purpose, against a TRANSIENT_LOCAL publisher: the bridge
+    // replays its last 10 dig events to a late joiner, and a dig from a
+    // previous session (the bridge outlives BT restarts) must not become a
+    // skip zone of this one, nor look like "a dig just happened" to a
+    // FollowStrip that is mid-goal when this node restarts.
+    context_->dig_skip_radius_m =
+        declare_parameter<double>("dig_skip_radius_m", kDefaultDigSkipRadiusM);
+    dig_event_sub_ = create_subscription<mowgli_interfaces::msg::DigEvent>(
+        "/hardware_bridge/dig_event",
+        rclcpp::QoS(10),
+        [this](mowgli_interfaces::msg::DigEvent::ConstSharedPtr msg)
+        {
+          const DigPoint dig{msg->position.x, msg->position.y};
+          std::size_t known = 0;
+          {
+            std::lock_guard<std::mutex> lock(context_->context_mutex);
+            context_->session_dig_points = recordDigPoint(context_->session_dig_points, dig);
+            ++context_->dig_event_count;
+            known = context_->session_dig_points.size();
+          }
+          RCLCPP_WARN(get_logger(),
+                      "Dig reported at (%.2f, %.2f) — coverage will skip poses within %.2f m of "
+                      "it for the rest of the session (%zu dig point(s) recorded)",
+                      dig.x,
+                      dig.y,
+                      context_->dig_skip_radius_m,
+                      known);
+        });
 
     // Localization-quality gate feed for LocalizationGuard, latched into
     // context_->localization_degraded.
@@ -308,7 +533,7 @@ private:
     // full_system.launch.py; the values below are only the compile-time
     // fallbacks for a node launched without them.
     StartBlockedEscapeCfg escape_cfg;
-    escape_cfg.enabled = declare_parameter<bool>("start_blocked_escape_enabled", true);
+    escape_cfg.enabled = declare_parameter<bool>("start_blocked_escape_enabled", false);
     escape_cfg.speed = declare_parameter<double>("start_blocked_escape_speed", 0.10);
     escape_cfg.distance = declare_parameter<double>("start_blocked_escape_distance", 0.40);
     escape_cfg.timeout_s = declare_parameter<double>("start_blocked_escape_timeout_s", 6.0);
@@ -496,6 +721,31 @@ private:
           updateLocalizationHealthLocked();
         });
 
+    // LocalizationGuard's position-payload freshness backstop (mowglinext#694):
+    // /gps/status staying live only proves the RECEIVER's own health/status
+    // feed is alive, not that the POSITION it reports is still updating —
+    // field-confirmed 2026-09-20, an RTK-Fixed receiver with a perfectly live
+    // /gps/status kept /gps/fix's lat/lon frozen for minutes. LocalizationMonitorNode
+    // (mowgli_localization) already computes the right answer for this from
+    // /gps/absolute_pose; reuse it here instead of re-deriving position
+    // freshness a second time. transient_local depth 1 to match the
+    // publisher (a "latched" mode topic), so a late-starting BT sees the
+    // current mode immediately rather than only the next transition.
+    localization_mode_sub_ =
+        create_subscription<std_msgs::msg::Int32>("/mowgli/localization/mode_id",
+                                                  rclcpp::QoS(1).transient_local(),
+                                                  [this](std_msgs::msg::Int32::ConstSharedPtr msg)
+                                                  {
+                                                    std::lock_guard<std::mutex> lock(
+                                                        context_->context_mutex);
+                                                    loc_obs_.position_mode_seen = true;
+                                                    // LocalizationMode::DEAD_RECKONING == 0
+                                                    // (mowgli_localization/localization_monitor_policy.hpp).
+                                                    loc_obs_.position_dead_reckoning =
+                                                        (msg->data == 0);
+                                                    updateLocalizationHealthLocked();
+                                                  });
+
     // collision_monitor state — used by IsObstacleStuck to detect when
     // the robot is wedged on an obstacle (PolygonStop active for ≥5 s).
     // Latched into BTContext so the condition tick is a pure read.
@@ -565,6 +815,9 @@ private:
 
   void setupServiceServer()
   {
+    fleet_yield_service_ = std::make_unique<FleetYieldService>(*this, context_);
+    blade_control_service_ = std::make_unique<BladeControlService>(*this, context_);
+    coverage_orientation_service_ = std::make_unique<CoverageOrientationService>(*this, context_);
     using HighLevelControl = mowgli_interfaces::srv::HighLevelControl;
 
     high_level_control_srv_ = create_service<HighLevelControl>(
@@ -573,6 +826,12 @@ private:
                HighLevelControl::Response::SharedPtr resp)
         {
           RCLCPP_INFO(get_logger(), "HighLevelControl: received command=%u", req->command);
+          if (mowgli_interfaces::updateMaintenanceActive() &&
+              req->command != HighLevelControl::Request::COMMAND_STOP)
+          {
+            resp->success = false;
+            return;
+          }
           // COMMAND_S2 (4, "mow next area" — the GUI's onMowNextArea button) has
           // no dedicated MainLogic branch: in this architecture mowing always
           // resumes from the next UN-mowed area (GetNextUnmowedArea), so "mow
@@ -589,7 +848,42 @@ private:
           }
           {
             std::lock_guard<std::mutex> lock(context_->context_mutex);
+            context_->fleet_yield.revoke();  // Every accepted external command, even repeat STOP.
+            // Play pressed while parked in a charge hold (CHARGING /
+            // CRITICAL_BATTERY_CHARGING): current_command is already 1 there,
+            // so the assignment below is a no-op and the tree would keep
+            // waiting for battery_full_pct. Flag an operator-forced resume
+            // instead; IsManualResumeRequested in the wait loops consumes it,
+            // honouring it only above {battery_manual_resume_pct}. Decided on
+            // the last PUBLISHED state_name, not on the charger bit, so a START
+            // from IDLE_DOCKED (a fresh session) is untouched.
+            if (cmd == HighLevelControl::Request::COMMAND_START &&
+                isChargeHoldState(context_->last_high_level_status.state_name))
+            {
+              context_->manual_resume_requested = true;
+              context_->manual_resume_requested_time = std::chrono::steady_clock::now();
+              RCLCPP_INFO(get_logger(),
+                          "HighLevelControl: manual resume requested while charging "
+                          "(battery %.1f %%)",
+                          static_cast<double>(context_->battery_percent));
+            }
+            // OFF must not survive an explicit new/resumed mow. Preserve the
+            // direction across pauses/recharge; do not call endSession here.
+            if (cmd == HighLevelControl::Request::COMMAND_START ||
+                cmd == HighLevelControl::Request::COMMAND_MANUAL_MOW)
+              context_->blade_direction.clearOperatorInhibit();
             context_->current_command = cmd;
+            if (cmd != HighLevelControl::Request::COMMAND_STOP)
+            {
+              // Any command that is not a plain stop starts something new: the reason the
+              // previous attempt ended no longer describes the mower.
+              clearStopReason(*context_);
+            }
+            // HOME / RECORD / MANUAL / STOP hand control back to the operator: a
+            // pending battery charge or a failed critical dock must not keep
+            // re-arming DockRobot ahead of the operator's branch. (Its "changed" result is
+            // not needed: the snapshot is re-saved after every command below.)
+            applyCommandToBatteryRecovery(*context_, cmd);
             // A plain COMMAND_START means "mow the lawn", so it must cancel any
             // single-area clip still latched from an earlier ~/start_in_area run.
             // EndSession normally clears it, but a session can legitimately stay
@@ -599,13 +893,62 @@ private:
             // Safe to do here: the GUI's "mow this area" button calls
             // ~/start_in_area, which sets current_command itself and never
             // reaches this handler, so this cannot cancel a targeted request.
-            if (cmd == HighLevelControl::Request::COMMAND_START)
+            //
+            // EXCEPTIONS (startClearsSingleAreaMode): not while parked in
+            // StopHoldSequence's IDLE — the operator's own "Pause" on a run
+            // still in progress — and not in a battery charge hold, where this
+            // START was just flagged above as a manual "Resume now" of the
+            // SAME run. Either way the operator continues that targeted area;
+            // widening to the whole lawn sent a nearly finished area-2 run
+            // back to area 0 (field report 2026-10-05). IDLE_DOCKED (session
+            // ended) and every other state keep the clear.
+            if (cmd == HighLevelControl::Request::COMMAND_START &&
+                startClearsSingleAreaMode(context_->last_high_level_status.state_name,
+                                          context_->resume_after_incomplete_end))
             {
               clearSingleAreaMode(*context_);
             }
+            // The previous session ended unfinished and EndSession kept its progress: this Start
+            // resumes it. Unless it has aged out — then it begins fresh, like any other Start.
+            if (cmd == HighLevelControl::Request::COMMAND_START &&
+                context_->resume_after_incomplete_end)
+            {
+              context_->resume_after_incomplete_end = false;
+              if (incompleteResumeExpired(context_->resume_after_incomplete_end_time,
+                                          std::chrono::steady_clock::now()))
+              {
+                RCLCPP_INFO(get_logger(),
+                            "HighLevelControl: the kept coverage progress is over %d h old — "
+                            "starting fresh instead of resuming it",
+                            static_cast<int>(kIncompleteResumeMaxAge.count()));
+                clearSingleAreaMode(*context_);
+                clear_resume_requested_.store(true);
+              }
+              else
+              {
+                RCLCPP_INFO(get_logger(),
+                            "HighLevelControl: resuming the area that was in progress "
+                            "(coverage progress kept from the last session)");
+              }
+            }
+          }
+          // Let the BT issue stop/retry actions before doing disk I/O. The tick
+          // thread serializes this snapshot with all coverage-map access. The
+          // service response acknowledges the in-memory command immediately;
+          // a durability failure is reported to the node log.
+          // EVERY accepted command, not only STOP: the snapshot must name the command the
+          // operator actually left the mower in. Field 2026-10-25: RECORD arrived during the
+          // MowingComplete dock, preempted that branch before its EndSession, and the file kept
+          // START + "every area complete" — the next restart would have auto-continued, i.e.
+          // undocked a finished mower to find nothing left to mow.
+          if (!context_->coverage_resume_path.empty())
+          {
+            command_resume_persistence_requested_.store(true);
           }
           resp->success = true;
-        });
+        },
+        rclcpp::ServicesQoS(),
+        get_node_base_interface()->get_default_callback_group());
 
     RCLCPP_DEBUG(get_logger(), "~/high_level_control service server created");
 
@@ -622,13 +965,30 @@ private:
         [this](const StartInArea::Request::SharedPtr req, StartInArea::Response::SharedPtr resp)
         {
           RCLCPP_INFO(get_logger(), "StartInArea: received area=%u", req->area);
+          if (mowgli_interfaces::updateMaintenanceActive())
+          {
+            resp->success = false;
+            return;
+          }
+          bool battery_recovery_changed = false;
           {
             std::lock_guard<std::mutex> lock(context_->context_mutex);
+            context_->fleet_yield.revoke();
             context_->target_area_index = static_cast<int>(req->area);
+            context_->resume_after_incomplete_end = false;
+            context_->blade_direction.clearOperatorInhibit();
             context_->current_command = 1;  // COMMAND_START
+            // A START retries a failed critical dock and keeps a pending charge.
+            battery_recovery_changed = applyCommandToBatteryRecovery(*context_, 1);
+          }
+          if (battery_recovery_changed && !context_->coverage_resume_path.empty())
+          {
+            command_resume_persistence_requested_.store(true);
           }
           resp->success = true;
-        });
+        },
+        rclcpp::ServicesQoS(),
+        get_node_base_interface()->get_default_callback_group());
 
     RCLCPP_DEBUG(get_logger(), "~/start_in_area service server created");
 
@@ -653,12 +1013,46 @@ private:
         [this](const std_srvs::srv::Trigger::Request::SharedPtr /*req*/,
                std_srvs::srv::Trigger::Response::SharedPtr resp)
         {
+          {
+            std::lock_guard<std::mutex> lock(context_->context_mutex);
+            context_->fleet_yield.revoke();  // Fence immediately, not at the deferred reset tick.
+          }
           clear_resume_requested_.store(true);
           RCLCPP_INFO(get_logger(),
                       "Coverage resume clear requested — applied before the next BT tick");
           resp->success = true;
-          resp->message = "coverage resume state cleared";
+          resp->message = "coverage resume clear queued for the next behavior-tree tick";
         });
+
+    // ~/set_fleet_assignment: the GUI fleet coordinator tells this tree which
+    // areas belong to OTHER fleet members right now (docs/MULTI_ROBOT.md).
+    // Deferred to the tick thread for the same reason as
+    // ~/clear_coverage_resume: fleet_excluded_areas is read unlocked by
+    // GetNextUnmowedArea and FollowStrip on the tick thread.
+    using SetFleetAssignment = mowgli_interfaces::srv::SetFleetAssignment;
+    set_fleet_assignment_srv_ = create_service<SetFleetAssignment>(
+        "~/set_fleet_assignment",
+        [this](const SetFleetAssignment::Request::SharedPtr req,
+               SetFleetAssignment::Response::SharedPtr resp)
+        {
+          {
+            std::lock_guard<std::mutex> lock(fleet_assignment_mutex_);
+            pending_fleet_assignment_.excluded.assign(req->excluded_areas.begin(),
+                                                      req->excluded_areas.end());
+            pending_fleet_assignment_.preferred_start = req->preferred_start_index;
+            pending_fleet_assignment_.reason = req->reason;
+          }
+          fleet_assignment_requested_.store(true);
+          resp->success = true;
+          resp->message = "fleet assignment queued for the next behavior-tree tick";
+        });
+
+    // What this robot has finished / been told to leave alone this session —
+    // read by the fleet coordinator on every member's GUI, 1 Hz (see
+    // setupHighLevelStatusRepublish).
+    coverage_session_pub_ =
+        create_publisher<mowgli_interfaces::msg::CoverageSession>("~/coverage_session",
+                                                                  rclcpp::QoS(1).transient_local());
 
     // Latched signal the GUI reads to decide whether to offer "Resume vs Start
     // fresh". True when a prior session left recoverable progress.
@@ -672,6 +1066,46 @@ private:
                                                 });
 
     RCLCPP_DEBUG(get_logger(), "~/clear_coverage_resume service + resume-available signal created");
+
+    // What the mower makes of the external rain verdict, for operator feedback only (GUI,
+    // MQTT <prefix>/external_rain_state, Home Assistant). Latched JSON; read-only, it never
+    // changes what the rain guard does.
+    external_rain_state_pub_ =
+        create_publisher<std_msgs::msg::String>("~/external_rain_state",
+                                                rclcpp::QoS(1).transient_local());
+    external_rain_state_timer_ = create_wall_timer(1s,
+                                                   [this]()
+                                                   {
+                                                     publishExternalRainState();
+                                                   });
+  }
+
+  // Publish the external-rain picture when it changes, and every 30 s otherwise so the ages
+  // stay roughly current without a message per second on the broker.
+  void publishExternalRainState()
+  {
+    if (!external_rain_state_pub_)
+    {
+      return;
+    }
+    ExternalRainStatus status;
+    {
+      std::lock_guard<std::mutex> lock(context_->context_mutex);
+      status = ComputeExternalRainStatus(*context_, std::chrono::steady_clock::now());
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (external_rain_state_published_ &&
+        SameExternalRainPicture(status, last_external_rain_state_) &&
+        now - last_external_rain_state_time_ < std::chrono::seconds(30))
+    {
+      return;
+    }
+    std_msgs::msg::String msg;
+    msg.data = ExternalRainStatusJson(status);
+    external_rain_state_pub_->publish(msg);
+    last_external_rain_state_ = status;
+    last_external_rain_state_time_ = now;
+    external_rain_state_published_ = true;
   }
 
   // Fold the latest observation into the LocalizationGuard latch and log
@@ -742,7 +1176,31 @@ private:
                                                  [this]()
                                                  {
                                                    republishHighLevelStatus();
+                                                   publishCoverageSession();
                                                  });
+  }
+
+  // 1 Hz snapshot of the per-session coverage sets for the fleet coordinator
+  // (docs/MULTI_ROBOT.md). The coverage sets are tick-thread state; this timer
+  // shares the node's MutuallyExclusive callback group with the tick, so the
+  // read is serialized against every writer (see bt_context.hpp).
+  void publishCoverageSession()
+  {
+    if (!coverage_session_pub_)
+    {
+      return;
+    }
+    mowgli_interfaces::msg::CoverageSession msg;
+    {
+      std::lock_guard<std::mutex> lock(context_->context_mutex);
+      msg.session_active = context_->current_command == 1;  // COMMAND_START
+    }
+    msg.current_area = static_cast<int16_t>(context_->current_area);
+    msg.completed_areas.assign(context_->completed_areas.begin(), context_->completed_areas.end());
+    msg.attempted_areas.assign(context_->attempted_areas.begin(), context_->attempted_areas.end());
+    msg.excluded_areas.assign(context_->fleet_excluded_areas.begin(),
+                              context_->fleet_excluded_areas.end());
+    coverage_session_pub_->publish(msg);
   }
 
   // Re-publish the last state identity with the LIVE context fields folded in.
@@ -765,8 +1223,8 @@ private:
         withLiveStatusFields(context_->last_high_level_status, *context_));
   }
 
-  // Publish whether a coverage session can be resumed (a persisted resume cursor
-  // or completed-area set survives from an interrupted session). Republished on
+  // Publish whether a coverage session can be resumed (a cursor or completed
+  // subpaths/areas survive from an interrupted session). Republished on
   // change; latched so a late GUI subscriber always gets the current value.
   void publishResumeAvailable()
   {
@@ -777,7 +1235,12 @@ private:
     bool available;
     {
       std::lock_guard<std::mutex> lock(context_->context_mutex);
-      available = !context_->area_resume_pose_index.empty() || !context_->completed_areas.empty();
+      // Kept progress that has aged out will NOT be resumed by the next Start (the handler
+      // starts fresh), so stop labelling the button "Resume" the moment it expires.
+      available = hasCoverageResumeState(*context_) &&
+                  !(context_->resume_after_incomplete_end &&
+                    incompleteResumeExpired(context_->resume_after_incomplete_end_time,
+                                            std::chrono::steady_clock::now()));
     }
     if (available == last_resume_available_ && resume_available_published_)
     {
@@ -821,10 +1284,13 @@ private:
     {
       nav_ready_ = nav_client_->action_server_is_ready();
     }
+    else
+    nav_ready_=true;
     if (!undock_ready_)
     {
       undock_ready_ = undock_client_->action_server_is_ready();
-    }
+    }else
+    undock_ready_=true;
 
     if (nav_ready_ && undock_ready_)
     {
@@ -855,17 +1321,14 @@ private:
     mowgli_behavior::registerAllNodes(factory_);
 
     // Resolve tree file path
-    std::string tree_file = declare_parameter<std::string>("tree_file", "");
+    std::string tree_file = declare_parameter<std::string>("tree_file","");
 
     if (tree_file.empty())
     {
       try
       {
- //       const std::string pkg_share =
-//            ament_index_cpp::get_package_share_directory("mowgli_behavior");
-       // tree_file = pkg_share + "/trees/main_tree.xml";
-        tree_file = (ament_index_cpp::get_package_share_path("mowgli_behavior") /
-             "trees" / "main_tree.xml").string();
+        const auto pkg_share = ament_index_cpp::get_package_share_path("mowgli_behavior");
+        tree_file = (pkg_share / "trees" / "main_tree.xml").string();
       }
       catch (const std::exception& ex)
       {
@@ -879,6 +1342,29 @@ private:
     }
 
     RCLCPP_INFO(get_logger(), "Loading behavior tree from: %s", tree_file.c_str());
+
+    // Coverage transits use a sibling tree with the transit goal checker
+    // (field 2026-09-12: a 0.40 m transit spun 164 s on a ±0.10 rad yaw goal).
+    {
+      const auto transit_xml =
+          std::filesystem::path(tree_file).parent_path() / "navigate_to_pose_transit.xml";
+      const auto recovery_xml =
+          std::filesystem::path(tree_file).parent_path() / "navigate_inside_boundary.xml";
+      if (std::filesystem::exists(recovery_xml))
+        context_->boundary_recovery_tree_xml = recovery_xml.string();
+      if (std::filesystem::exists(transit_xml))
+      {
+        context_->transit_tree_xml = transit_xml.string();
+      }
+      else
+      {
+        RCLCPP_WARN(get_logger(),
+                    "navigate_to_pose_transit.xml not found next to %s — coverage transits "
+                    "fall back to the default tree (stopped_goal_checker, final heading "
+                    "required)",
+                    tree_file.c_str());
+      }
+    }
 
     // Build blackboard and store shared context
     blackboard_ = BT::Blackboard::create();
@@ -912,13 +1398,21 @@ private:
     blackboard_->set("idle_nav2_suspend", idle_nav2_suspend);
 
     // Transit / mowing speeds, sourced from mowgli_robot.yaml and applied to
-    // the live controllers by SetNavMode (FollowPath.desired_linear_vel for the
+    // the live controllers by SetNavMode (FollowPath.primary_controller.max_linear_vel for the
     // RPP transit controller, FollowCoveragePath.speed_fast for FTC coverage).
     // Stored on the shared BTContext so SetNavMode's tick is a pure read.
     // Previously SetNavMode hardcoded 0.5 (precise) / 0.25 (degraded), which
     // stomped the launch-injected values — the configured speeds never applied.
     context_->transit_speed = declare_parameter<double>("transit_speed", 0.2);
     context_->mowing_speed = declare_parameter<double>("mowing_speed", 0.2);
+    context_->blade_auto_reverse = declare_parameter<bool>("blade_auto_reverse", false);
+    context_->mowing_enabled = declare_parameter<bool>("mowing_enabled", true);
+    context_->blade_ready_config.min_rpm = declare_parameter<double>("blade_ready_min_rpm", 1000.0);
+    context_->blade_ready_config.fallback_sec =
+        declare_parameter<double>("blade_spinup_delay_sec", 1.5);
+    context_->blade_ready_config.timeout_sec =
+        declare_parameter<double>("blade_ready_timeout_sec", 6.0);
+    context_->blade_ready_config.validate();
 
     // Rain delay: parameter in minutes, blackboard in seconds.
     const double rain_delay_minutes = declare_parameter<double>("rain_delay_minutes", 30.0);
@@ -937,6 +1431,14 @@ private:
     // mowing. 0 disables debounce (legacy behaviour).
     const double rain_debounce_sec = declare_parameter<double>("rain_debounce_sec", 0.0);
     blackboard_->set("rain_debounce_sec", rain_debounce_sec);
+
+    // External rain source (/external_rain, fed from MQTT by mqtt_bridge_node).
+    // `use_external_rain` is the master switch; a "wet" verdict older than
+    // `external_rain_max_age_minutes` is ignored (0 = never expires) so a dead
+    // automation cannot hold the mower in RAIN_WAITING forever.
+    context_->use_external_rain = declare_parameter<bool>("use_external_rain", true);
+    context_->external_rain_max_age_sec =
+        std::max(0.0, declare_parameter<double>("external_rain_max_age_minutes", 120.0)) * 60.0;
 
     declare_parameter<double>("tick_rate", 10.0);
 
@@ -979,12 +1481,39 @@ private:
                   battery_critical_pct,
                   battery_critical_recovery_pct);
     }
+    // Floor for an operator-forced resume out of a charge hold (Play pressed
+    // while CHARGING / CRITICAL_BATTERY_CHARGING — IsManualResumeRequested).
+    // It must sit above battery_low_percent: resuming at or below the dock
+    // threshold makes NeedsDocking fire on the very next tick, so the robot
+    // would undock, drive off, and turn straight back within minutes. Clamp
+    // rather than reject so a mis-set installed value degrades to a sane band.
+    double battery_manual_resume_pct =
+        declare_parameter<double>("battery_manual_resume_percent", 30.0);
+    if (battery_manual_resume_pct <= battery_low_pct)
+    {
+      battery_manual_resume_pct = battery_low_pct + kManualResumeMinMarginPct;
+      RCLCPP_WARN(get_logger(),
+                  "battery_manual_resume_percent must exceed battery_low_percent "
+                  "(%.1f); clamped to %.1f",
+                  battery_low_pct,
+                  battery_manual_resume_pct);
+    }
     blackboard_->set("battery_low_pct", static_cast<float>(battery_low_pct));
     blackboard_->set("battery_critical_pct", static_cast<float>(battery_critical_pct));
     blackboard_->set("battery_full_pct", static_cast<float>(battery_full_pct));
     blackboard_->set("battery_critical_voltage", static_cast<float>(battery_critical_voltage));
     blackboard_->set("battery_critical_recovery_pct",
                      static_cast<float>(battery_critical_recovery_pct));
+    blackboard_->set("battery_manual_resume_pct", static_cast<float>(battery_manual_resume_pct));
+
+    // Tail-current gate for the charge-hold auto-resume (IsChargeCurrentBelow,
+    // BatteryGuard / CriticalBatteryDock) — see condition_nodes.hpp for why
+    // battery_full_pct alone is not sufficient. Default mirrors the
+    // firmware's CHARGE_END_LIMIT_CURRENT (board_defaults.h).
+    const double battery_charge_tail_current_a =
+        declare_parameter<double>("battery_charge_tail_current_a", 0.08);
+    blackboard_->set("battery_charge_tail_current_a",
+                     static_cast<float>(battery_charge_tail_current_a));
 
     // Swath (mow) angle — operator-tunable in mowgli_robot.yaml and surfaced
     // on the GUI Mowing settings. < 0 = AUTO (coverage server picks the
@@ -993,6 +1522,13 @@ private:
     // the plan_coverage action goal (mow_angle_deg).
     const double mow_angle_deg = declare_parameter<double>("mow_angle_deg", kMowAngleAutoDeg);
     blackboard_->set("mow_angle_deg", mow_angle_deg);
+    context_->mow_cross_hatch = declare_parameter<bool>("mow_cross_hatch", false);
+    // Which goal-checker instance the coverage FollowPath goals carry. The
+    // default is the only one proven against closed headland rings; the stock
+    // Lyrical AxisGoalChecker is offered as `coverage_axis_goal_checker` for a
+    // side-by-side field comparison (nav2_params_base.yaml declares both).
+    context_->coverage_goal_checker_id =
+        declare_parameter<std::string>("coverage_goal_checker_id", "coverage_goal_checker");
 
     // Area-recording boundary resolution — operator-tunable in
     // mowgli_robot.yaml, previously HARDCODED in main_tree.xml (a 0.2 m
@@ -1035,18 +1571,82 @@ private:
                 "Behavior tree tick rate: %.1f Hz (%ld ms)",
                 tick_rate,
                 period.count());
-    tick_timer_ = create_wall_timer(period,
-                                    [this]()
-                                    {
-                                      tickTree();
-                                    });
+    tick_timer_ = create_wall_timer(
+        period,
+        [this]()
+        {
+          tickTree();
+        },
+        get_node_base_interface()->get_default_callback_group());
   }
 
   void tickTree()
   {
+    coverage_orientation_service_->processPending();
+
+ //uint64_t emergency_rx_count = 0;
+  double emergency_age_s = 0.0;
+  {
+    std::lock_guard<std::mutex> lock(context_->context_mutex);
+    refreshFleetYieldLocked(*context_);
+    updateLocalizationHealthLocked();
+
+ //   emergency_rx_count = context_->emergency_rx_count;
+    emergency_age_s = std::chrono::duration<double>(
+                          std::chrono::steady_clock::now() -
+                          context_->last_emergency_time)
+                          .count();
+  }
+
+  if ( emergency_age_s > 10.0)
+  {
+    RCLCPP_ERROR_THROTTLE(
+        get_logger(),
+        *get_clock(),
+        10000,
+        "Emergency topic not received or stale by behavior_tree_node: "
+        "age=%.1f s",
+        emergency_age_s);
+  }
+
+
     {
       std::lock_guard<std::mutex> lock(context_->context_mutex);
+      refreshFleetYieldLocked(*context_);
       updateLocalizationHealthLocked();
+    }
+
+    // Apply a pending fleet assignment on the tick thread (see the
+    // ~/set_fleet_assignment registration comment).
+    if (fleet_assignment_requested_.exchange(false))
+    {
+      FleetAssignment req;
+      {
+        std::lock_guard<std::mutex> lock(fleet_assignment_mutex_);
+        req = pending_fleet_assignment_;
+      }
+      std::set<uint32_t> excluded(req.excluded.begin(), req.excluded.end());
+      std::optional<uint32_t> preferred;
+      if (req.preferred_start >= 0)
+      {
+        preferred = static_cast<uint32_t>(req.preferred_start);
+      }
+      if (excluded != context_->fleet_excluded_areas ||
+          preferred != context_->fleet_preferred_start)
+      {
+        std::string list;
+        for (uint32_t idx : excluded)
+        {
+          list += (list.empty() ? "" : ",") + std::to_string(idx);
+        }
+        RCLCPP_INFO(get_logger(),
+                    "Fleet assignment applied: excluded areas [%s], preferred start %d (%s)",
+                    list.c_str(),
+                    req.preferred_start,
+                    req.reason.c_str());
+      }
+      context_->fleet_excluded_areas = std::move(excluded);
+      context_->fleet_preferred_start = preferred;
     }
 
     // Apply a pending "Start fresh" clear BEFORE ticking, on the tick thread —
@@ -1056,23 +1656,38 @@ private:
     if (clear_resume_requested_.exchange(false))
     {
       std::lock_guard<std::mutex> lock(context_->context_mutex);
+      context_->resume_after_incomplete_end = false;
       context_->area_completed_swaths.clear();
       context_->area_swath_count.clear();
       context_->area_resume_pose_index.clear();
+      context_->area_unit_progress.clear();
       context_->area_path_pose_count.clear();
       context_->area_plan_fingerprint.clear();
       context_->completed_areas.clear();
       context_->attempted_areas.clear();
+      context_->incomplete_retired_areas.clear();
       context_->area_attempt_count.clear();
       context_->area_last_coverage.clear();
       context_->coverage_start_blocked = false;
       context_->start_blocked_area.reset();
       context_->area_start_blocked_count.clear();
+      context_->guard_halted_reason.reset();
+      context_->area_guard_halt_count.clear();
+      context_->fleet_yielded_areas.clear();
       // Disarm the #487 escape motion too — see EndSession for why.
       context_->start_blocked_escape_armed = false;
-      clearCoverageResumeState(*context_);
-      RCLCPP_INFO(get_logger(),
-                  "Cleared coverage resume state on request — next start begins fresh");
+      if (clearCoverageResumeState(*context_))
+      {
+        RCLCPP_INFO(get_logger(),
+                    "Cleared coverage resume state on request — next start begins fresh");
+      }
+      else
+      {
+        RCLCPP_ERROR(get_logger(),
+                     "Could not clear resume file or save cross-hatch history at '%s'. "
+                     "Check storage before restarting; persisted state may be stale or missing.",
+                     context_->coverage_resume_path.c_str());
+      }
     }
     try
     {
@@ -1084,11 +1699,44 @@ private:
                              *get_clock(),
                              5000,
                              "Behavior tree root returned FAILURE");
+                  try
+                  {
+                    const BT::NodeStatus status = tree_.tickOnce();
+
+                    if (status == BT::NodeStatus::FAILURE)
+                    {
+                      RCLCPP_WARN_THROTTLE(get_logger(),
+                                          *get_clock(),
+                                          5000,
+                                          "Behavior tree root returned FAILURE");
+                    }
+                  }
+                  catch (const std::exception& ex)
+                  {
+                    RCLCPP_ERROR(get_logger(), "Exception during tree tick: %s", ex.what());
+                  }
+
       }
     }
     catch (const std::exception& ex)
     {
       RCLCPP_ERROR(get_logger(), "Exception during tree tick: %s", ex.what());
+    }
+    bool persist_resume_state = command_resume_persistence_requested_.exchange(false);
+    {
+      std::lock_guard<std::mutex> lock(context_->context_mutex);
+      if (context_->critical_dock_failure_persistence_requested)
+      {
+        context_->critical_dock_failure_persistence_requested = false;
+        persist_resume_state = true;
+      }
+    }
+    if (persist_resume_state && !saveCoverageResumeState(*context_))
+    {
+      RCLCPP_ERROR(get_logger(),
+                   "The active command or critical docking failure could not be persisted to "
+                   "'%s'; inspect storage before restarting",
+                   context_->coverage_resume_path.c_str());
     }
   }
 
@@ -1097,6 +1745,9 @@ private:
   // ------------------------------------------------------------------
 
   std::shared_ptr<BTContext> context_;
+  std::unique_ptr<FleetYieldService> fleet_yield_service_;
+  std::unique_ptr<BladeControlService> blade_control_service_;
+  std::unique_ptr<CoverageOrientationService> coverage_orientation_service_;
 
   // GPS-fixed debounce state (see the /gps callback): rides through the F9P
   // per-epoch Fixed↔Float flicker so gps_is_fixed — and thus SetNavMode — does
@@ -1115,6 +1766,7 @@ private:
 
   // Subscribers
   rclcpp::Subscription<mowgli_interfaces::msg::Status>::SharedPtr status_sub_;
+  rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr external_rain_sub_;
   rclcpp::Subscription<mowgli_interfaces::msg::Emergency>::SharedPtr emergency_sub_;
   /// Merged twist_mux output — direction source for the #487 escape.
   rclcpp::Subscription<geometry_msgs::msg::TwistStamped>::SharedPtr cmd_vel_sub_;
@@ -1122,6 +1774,10 @@ private:
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr replan_needed_sub_;
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr boundary_violation_sub_;
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr lethal_boundary_violation_sub_;
+  rclcpp::Subscription<std_msgs::msg::UInt64>::SharedPtr area_list_generation_sub_;
+  rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr dig_escalated_sub_;
+  rclcpp::Subscription<mowgli_interfaces::msg::DigEvent>::SharedPtr dig_event_sub_;
+  rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr mow_progress_sub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr fused_odom_sub_;
   // LocalizationGuard state. Both feeds write loc_obs_ under
   // context_->context_mutex and then call updateLocalizationHealthLocked().
@@ -1131,6 +1787,7 @@ private:
       gnss_observation_freshness_;
   rclcpp::Subscription<mowgli_interfaces::msg::AbsolutePose>::SharedPtr gps_sub_;
   rclcpp::Subscription<mowgli_interfaces::msg::GnssStatus>::SharedPtr gnss_status_sub_;
+  rclcpp::Subscription<std_msgs::msg::Int32>::SharedPtr localization_mode_sub_;
   rclcpp::Subscription<nav2_msgs::msg::CollisionMonitorState>::SharedPtr collision_monitor_sub_;
   rclcpp::Subscription<sensor_msgs::msg::LaserScan>::SharedPtr scan_liveness_sub_;
 
@@ -1139,6 +1796,11 @@ private:
   rclcpp::Service<mowgli_interfaces::srv::StartInArea>::SharedPtr start_in_area_srv_;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr clear_coverage_resume_srv_;
   rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr resume_available_pub_;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr external_rain_state_pub_;
+  rclcpp::TimerBase::SharedPtr external_rain_state_timer_;
+  ExternalRainStatus last_external_rain_state_;
+  std::chrono::steady_clock::time_point last_external_rain_state_time_{};
+  bool external_rain_state_published_{false};
   rclcpp::TimerBase::SharedPtr resume_available_timer_;
   // Periodic re-publish of the last HighLevelStatus so the topic stays fresh
   // during long-running actions (see setupHighLevelStatusRepublish).
@@ -1146,6 +1808,21 @@ private:
   // Set by the ~/clear_coverage_resume service, consumed by tickTree() so the
   // actual map clearing happens on the BT tick thread (see the service comment).
   std::atomic<bool> clear_resume_requested_{false};
+  /// Command storage is deferred until the BT tick has issued its actions.
+  std::atomic<bool> command_resume_persistence_requested_{false};
+  // ~/set_fleet_assignment payload, handed to the tick thread through
+  // fleet_assignment_requested_ (same deferral as clear_resume_requested_).
+  struct FleetAssignment
+  {
+    std::vector<uint32_t> excluded;
+    int32_t preferred_start{-1};
+    std::string reason;
+  };
+  std::mutex fleet_assignment_mutex_;
+  FleetAssignment pending_fleet_assignment_;
+  std::atomic<bool> fleet_assignment_requested_{false};
+  rclcpp::Service<mowgli_interfaces::srv::SetFleetAssignment>::SharedPtr set_fleet_assignment_srv_;
+  rclcpp::Publisher<mowgli_interfaces::msg::CoverageSession>::SharedPtr coverage_session_pub_;
   // Only touched from this node's mutually-exclusive callback group (timer +
   // service + init), so plain bools would work today — atomic future-proofs
   // them against a Reentrant-group conversion, same rationale as the deferral.
@@ -1184,11 +1861,130 @@ private:
 // ---------------------------------------------------------------------------
 // main
 // ---------------------------------------------------------------------------
+#include <filesystem>
+#include <chrono>
+#include <iostream>
+#include <system_error>
 
+using namespace std::chrono;
+namespace fs = std::filesystem;
+ 
+// Supprime les fichiers *.log de plus de maxAge dans dir (récursif).
+// Retourne le nombre de fichiers supprimés. dryRun=true pour simuler.
+
+const auto formatTime = [](const auto& fileTime) {
+  const auto systemTime = std::chrono::file_clock::to_sys(fileTime);
+  const auto time = std::chrono::system_clock::to_time_t(systemTime);
+  return std::put_time(std::localtime(&time), "%d/%m %H:%M:%S");
+};
+
+void cleanDir(const fs::path& Dir, int maxAge,
+              bool dryRun, int& removed)
+{
+    std::error_code ec;
+
+  //  fs::path logDir(Dir);
+      const auto now = fs::file_time_type::clock::now();
+
+  
+    for (const auto& entry : fs::directory_iterator(
+             Dir, fs::directory_options::skip_permission_denied, ec))
+    {
+        std::error_code fileEc;
+        if (entry.is_directory(fileEc) && !fileEc) {
+            cleanDir(entry.path(), maxAge, dryRun,removed);   // 1) on traite d'abord le contenu
+
+            // 2) puis on teste le dossier : s'il est (devenu) vide → suppression
+            if (fs::is_empty(entry.path(), fileEc) && !fileEc) {
+                std::cout << (dryRun ? "[SIMULATION] Dossier : " : "Dossier supprimé : ")
+                          << entry.path() << '\n';
+                if (!dryRun) fs::remove(entry.path(), fileEc);
+            }
+            continue;
+        }
+
+        // --- traitement des fichiers .log ---
+        if (!entry.is_regular_file(fileEc)) continue;
+        if (entry.path().extension() != ".log") continue;
+
+        const auto size = fs::file_size(entry.path(), fileEc);
+        if (fileEc) continue;
+
+        int mustDelete = 0;
+        if (size == 0) {
+       fs::remove(entry.path(), fileEc);
+    mustDelete = 1;                                     // vide → suppression immédiate
+        } 
+        if (!mustDelete) {
+            const auto lastWrite = fs::last_write_time(entry.path(), fileEc);
+            if (fileEc) continue;
+     //       int Dur  = duration_cast<hours>(now - lastWrite) ;
+            int Hours = static_cast<int>(std::chrono::duration_cast<std::chrono::hours>(now - lastWrite).count());
+            if (Hours > maxAge) {
+                mustDelete = 2;
+            }
+            if (!mustDelete) {
+                 std::cout << "Conserve : " << entry.path() << formatTime(now)
+          << " lastWrite=" << formatTime(lastWrite)  << '\n';
+            }
+
+        if (mustDelete) {
+ //           const auto lastWrite = fs::last_write_time(entry.path(), fileEc);
+            std::cout << (dryRun ? "[SIMULATION] " : "Suppression : ")
+                      << entry.path() << formatTime(lastWrite)<< Hours << '\n';
+            if (!dryRun) {
+                fs::remove(entry.path(), fileEc);
+                if (!fileEc) ++removed;
+            } else {
+                ++removed;
+            }
+        }
+        }
+    }
+}
+
+void cleanOldLogs(const char* Dir, int maxAge , bool dryRun = false)
+{
+    namespace fs = std::filesystem;
+    fs::path logDir(Dir);
+    std::error_code ec;
+
+    if (!fs::exists(logDir, ec)) {
+        std::cerr << "Répertoire introuvable : " << logDir << '\n';
+        return;
+    }
+
+    int removed = 0;
+   // const auto now = fs::file_time_type::clock::now();
+
+    cleanDir(Dir, maxAge, dryRun, removed);
+
+   // std::cout << removed << " fichier(s) supprimé(s)\n";
+}
+
+
+int DeleteLogs(void)
+{
+        const char* home = std::getenv("HOME");
+        char Dir[300]="";
+        strcpy(Dir, home);
+        strcat(Dir , "/.ros/log");
+ 
+    // Optionnel : passer le répertoire en argument, et --dry-run pour simuler
+    bool dryRun = false;
+ //    dryRun = true;
+ 
+   cleanOldLogs(Dir, 24, dryRun);
+//    std::cout << (dryRun ? "Fichiers qui seraient supprimés : "
+  //                       : "Fichiers supprimés : ") << n << '\n';
+    return 0;
+}
 int main(int argc, char** argv)
 {
-  rclcpp::init(argc, argv);
+    std::this_thread::sleep_for(std::chrono::seconds(60));//Renaud
 
+   rclcpp::init(argc, argv);
+ DeleteLogs();
   auto node = std::make_shared<mowgli_behavior::BehaviorTreeNode>();
 
   // init() must be called after the node is managed by a shared_ptr so that
@@ -1201,11 +1997,48 @@ int main(int argc, char** argv)
   // the future, so GetCoverageStatus / GetNextStrip / etc. all time out
   // — symptom: `GetNextUnmowedArea: all areas complete` immediately on
   // start because the service future is never ready.
-  rclcpp::executors::MultiThreadedExecutor executor;
-  executor.add_node(node);
-  executor.add_node(node->context()->helper_node);
-  executor.spin();
+  {
+    rclcpp::executors::MultiThreadedExecutor executor;
+    executor.add_node(node);
+  
+    volatile int wait = 0;
+     int Nb=0;
+     // Création d'un logger dédié nommé
+ while (wait) {
+  Nb++;
+  if (Nb>30)
+  {
+   wait = 0;
+  }
+  if (Nb<30)
+  {
+   RCLCPP_WARN(node->get_logger(), "Attente Demarre=%d", Nb);
+   rclcpp::sleep_for(std::chrono::milliseconds(2000));
+ }
+      else
+      {
+   RCLCPP_WARN(node->get_logger(), "Demarre=%d", Nb);
+   wait = 0;
+         Nb=100;
+    }
+  }
 
+    auto helper = node->context()->helper_node;
+    
+    //srv_client_ = helper->create_client<mowgli_interfaces::srv::GetMowingArea>(
+     //   "/map_server_node/get_mowing_area");
+//home/oldtour/mowglinext/ros2/src/mowgli_behavior/src/.cpp
+     executor.add_node(node->context()->helper_node);
+/*for (int nb = 1; nb <= 30; ++nb)
+{
+    RCLCPP_WARN(node->get_logger(), "Att2 i %d", Nb);
+  rclcpp::sleep_for(std::chrono::milliseconds(2000));
+}*/
+    executor.spin();
+  }
+
+  node->releaseResources();
+  node.reset();
   rclcpp::shutdown();
   return 0;
 }

@@ -178,11 +178,13 @@ class SimImuNoise(Node):
 
         # Random-walk the biases. Step std is walk_std * sqrt(dt).
         if dt > 0.0:
-            gyro_step = self._gyro_walk * math.sqrt(dt)
-            accel_step = self._accel_walk * math.sqrt(dt)
+            #gyro_step = self._gyro_walk * math.sqrt(dt)
+            #accel_step = self._accel_walk * math.sqrt(dt)
+            gyro_step = 0  #Renaud
+            accel_step = 0 #Renaud
             for i in range(3):
-                self._gyro_bias[i] += self._rng.gauss(0.0, gyro_step)
-                self._accel_bias[i] += self._rng.gauss(0.0, accel_step)
+                self._gyro_bias[i] += 0 #self._rng.gauss(0.0, gyro_step)
+                self._accel_bias[i] += 0 #self._rng.gauss(0.0, accel_step)
 
         if self._synth_from_cmd:
             # Perfect IMU from cmd_vel — see comment in __init__.
@@ -194,14 +196,14 @@ class SimImuNoise(Node):
             az = 9.80665  # gravity in IMU body Z (robot is upright)
         else:
             gw = self._gyro_white
-            gx = msg.angular_velocity.x + self._gyro_bias[0] + self._rng.gauss(0.0, gw)
-            gy = msg.angular_velocity.y + self._gyro_bias[1] + self._rng.gauss(0.0, gw)
-            gz = msg.angular_velocity.z + self._gyro_bias[2] + self._rng.gauss(0.0, gw)
-
+            gx = msg.angular_velocity.x #Renaud+ self._gyro_bias[0] + self._rng.gauss(0.0, gw)
+            gy = msg.angular_velocity.y #Renaud+ self._gyro_bias[1] + self._rng.gauss(0.0, gw)
+            gz = msg.angular_velocity.z #Renaud+ self._gyro_bias[2] + self._rng.gauss(0.0, gw)
+            #Renaud gz = 0.2
             aw = self._accel_white
-            ax = msg.linear_acceleration.x + self._accel_bias[0] + self._rng.gauss(0.0, aw)
-            ay = msg.linear_acceleration.y + self._accel_bias[1] + self._rng.gauss(0.0, aw)
-            az = msg.linear_acceleration.z + self._accel_bias[2] + self._rng.gauss(0.0, aw)
+            ax = msg.linear_acceleration.x #Renaud+ self._accel_bias[0] + self._rng.gauss(0.0, aw)
+            ay = msg.linear_acceleration.y #Renaud+ self._accel_bias[1] + self._rng.gauss(0.0, aw)
+            az = msg.linear_acceleration.z #Renaud+ self._accel_bias[2] + self._rng.gauss(0.0, aw)
 
         out = Imu()
         out.header = msg.header
@@ -241,7 +243,8 @@ class SimImuNoise(Node):
             0.0, var_a, 0.0,
             0.0, 0.0, var_a,
         ]
-        self._pub.publish(out)
+        if  math.isfinite(gz):
+            self._pub.publish(out)
         self._published += 1
 
     def _log_stats(self) -> None:

@@ -1,0 +1,12 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "1. [Background] Simulation ROS 2",
+      "type": "ros2",
+      "request": "launch",
+      "target": "${workspaceFolder}/ros2/src/mowgli_bringup/launch/sim_full_system.launch.py",
+      "noDebug": true
+    }
+  ]
+}

@@ -20,6 +20,7 @@ const ActionsCard = styled(Card)`
 `;
 
 export const useMowerAction = () => {
+    const {message} = App.useApp();
     const guiApi = useApi()
     return (command: string, args: Record<string, any> = {}) => async () => {
         try {
@@ -27,8 +28,13 @@ export const useMowerAction = () => {
             if (res.error) {
                 throw new Error(res.error.error)
             }
-        } catch (e: any) {
-            throw new Error(e.message)
+            const outcome = res.data as {warning?: string} | undefined;
+            if (outcome?.warning) void message.warning(outcome.warning, 10);
+        } catch (e: unknown) {
+            // The generated client throws an HttpResponse for non-2xx replies;
+            // the server's reason is in error.error, not Error.message.
+            const failure = e as {error?: {error?: string}; message?: string; statusText?: string} | null;
+            throw new Error(failure?.error?.error || failure?.message || failure?.statusText || String(e))
         }
     };
 };
@@ -113,16 +119,6 @@ export const MowerActions: React.FC<React.PropsWithChildren<{bare?: boolean}>> =
             }]
         },
         {
-            key: "mower_s2",
-            label: t('mowerActions.mowNextZone'),
-            actions: [{
-                command: "high_level_control",
-                args: {
-                    Command: 4,
-                }
-            }]
-        },
-        {
             // Match MapToolbar: resting state is IDLE_DOCKED (BT never emits
             // plain IDLE except as the manual-mow fallthrough).
             key: (highLevelStatus.state_name == "IDLE_DOCKED" || highLevelStatus.state_name == "IDLE") ? "continue" : "pause",
@@ -157,7 +153,7 @@ export const MowerActions: React.FC<React.PropsWithChildren<{bare?: boolean}>> =
             key: "mow_forward",
             "label": t('mowerActions.bladeForward'),
             actions: [{
-                command: "mow_enabled",
+                command: "blade_control",
                 args: {mow_enabled: 1, mow_direction: 0}
             }]
         },
@@ -165,7 +161,7 @@ export const MowerActions: React.FC<React.PropsWithChildren<{bare?: boolean}>> =
             key: "mow_backward",
             "label": t('mowerActions.bladeBackward'),
             actions: [{
-                command: "mow_enabled",
+                command: "blade_control",
                 args: {mow_enabled: 1, mow_direction: 1}
             }]
         },
@@ -174,7 +170,7 @@ export const MowerActions: React.FC<React.PropsWithChildren<{bare?: boolean}>> =
             "label": t('mowerActions.bladeOff'),
             "danger": true,
             actions: [{
-                command: "mow_enabled",
+                command: "blade_control",
                 args: {mow_enabled: 0, mow_direction: 0}
             }]
         },
@@ -201,6 +197,18 @@ export const MowerActions: React.FC<React.PropsWithChildren<{bare?: boolean}>> =
                     <AsyncButton icon={<PlayCircleOutlined/>} type="primary" key="btnHLC1"
                                  onAsyncClick={mowerAction("high_level_control", {Command: 1})}
                     >{resumeAvailable ? t('mowerActions.resume') : t('mowerActions.start')}</AsyncButton>
+                ) : null}
+                {/* Mid-session charge hold (low/critical battery docked the
+                    robot, state=1 but current_command is still START): a
+                    COMMAND_START here asks the BT to resume BEFORE the pack is
+                    full. The BT honours it only above
+                    battery_manual_resume_percent and refuses it otherwise, so
+                    the button is always safe to offer. */}
+                {highLevelStatus.state !== HighLevelStatusConstants.HIGH_LEVEL_STATE_AUTONOMOUS &&
+                 (highLevelStatus.state_name === "CHARGING" || highLevelStatus.state_name === "CRITICAL_BATTERY_CHARGING") ? (
+                    <AsyncButton icon={<PlayCircleOutlined/>} type="primary" key="btnHLCManualResume"
+                                 onAsyncClick={mowerAction("high_level_control", {Command: 1})}
+                    >{t('mowerActions.resumeNow')}</AsyncButton>
                 ) : null}
                 {/* When a prior mow was interrupted, "Start" resumes mid-path; this
                     second button discards that progress and mows from the first

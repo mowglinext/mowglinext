@@ -813,13 +813,14 @@ def test_transit_lookahead_damps_pursuit_weave() -> None:
     weave loudly. (A fast 2-4 Hz buzz is the firmware loop, tuned in firmware,
     NOT here.)
     """
-    fp = _controller_section(_load_params())["FollowPath"]
+ #Renaud   fp = _controller_section(_load_params())["FollowPath"]
+    fp = _controller_section(_load_params())["FollowPath"]["primary_controller"]
     assert float(fp["lookahead_time"]) >= 2.0, (
-        f"FollowPath.lookahead_time={fp['lookahead_time']} < 2.0 — too short, "
+        f"FollowPath.primary_controller.lookahead_time={fp['lookahead_time']} < 2.0 — too short, "
         "re-opens the pursuit S-weave with the lagged firmware yaw loop."
     )
     assert float(fp["min_lookahead_dist"]) >= 0.45, (
-        f"FollowPath.min_lookahead_dist={fp['min_lookahead_dist']} < 0.45 — too "
+        f"FollowPath.primary_controller.min_lookahead_dist={fp['min_lookahead_dist']} < 0.45 — too "
         "short at low speed, re-opens the pursuit S-weave."
     )
     assert float(fp["min_lookahead_dist"]) <= float(fp["max_lookahead_dist"]), (

@@ -21,7 +21,7 @@
       <!-- Raised from default (9) to keep us comfortably above the
            total participant count once every container + short-lived
            CLI clients have joined. -->
-      <MaxAutoParticipantIndex>500</MaxAutoParticipantIndex>
+      <MaxAutoParticipantIndex>700</MaxAutoParticipantIndex>
       <!-- Multicast is disabled above, so seed unicast discovery on lo. -->
       <Peers>
         <Peer Address="localhost"/>

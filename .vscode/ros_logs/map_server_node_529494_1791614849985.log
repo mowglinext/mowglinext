@@ -1,0 +1,11 @@
+[INFO] [1791614851.913254742] [map_server_node]: MapServerNode: resolution=0.050 m, size=20.0×20.0 m, frame='map'
+[INFO] [1791614854.184862330] [map_server_node]: Dock pose from mowgli_robot.yaml: (-3.364, -3.141) yaw=1.952
+[INFO] [1791614854.185002897] [map_server_node]: Loaded area 'main_mow': 4 vertices, mowing, 0 obstacles
+[INFO] [1791614854.185162948] [map_server_node]: Loaded area 'Mowing area 1': 13 vertices, mowing, 0 obstacles
+[INFO] [1791614854.185355588] [map_server_node]: Loaded area 'Mowing area 2': 149 vertices, mowing, 1 obstacles
+[INFO] [1791614854.185878914] [map_server_node]: Loaded area 'Mowing area 3': 262 vertices, mowing, 0 obstacles
+[INFO] [1791614854.186689075] [map_server_node]: Loaded area '': 35 vertices, navigation, 0 obstacles
+[INFO] [1791614854.191270810] [map_server_node]: Map resized to 31.5×29.3 m (center: -4.4, -8.8) to fit 4 areas
+[INFO] [1791614854.191532334] [map_server_node]: Loaded persisted areas from /ros2_ws/maps/areas.dat
+[INFO] [1791614854.191602488] [map_server_node]: Dock polygons: pose=(-3.36, -3.14) yaw=1.95 rad — body 0.80m × 0.55m (OBSTACLE_PERMANENT), corridor 0.70m × 0.80m (DOCKING_AREA, keepout carve-out)
+[INFO] [1791614854.191666328] [map_server_node]: MapServerNode ready (4 areas loaded).

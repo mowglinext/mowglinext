@@ -57,6 +57,7 @@
 #include <regex>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <rclcpp/rclcpp.hpp>
@@ -69,6 +70,7 @@
 using mowgli_behavior::BTContext;
 using mowgli_behavior::IsCharging;
 using mowgli_behavior::IsCommand;
+using mowgli_behavior::IsDigEscalated;
 using mowgli_behavior::IsLocalizationDegraded;
 
 // ---------------------------------------------------------------------------
@@ -297,6 +299,132 @@ std::string ExtractGuardBlock(const std::string& xml, const std::string& guard_n
   return {};
 }
 
+// Execute the production guard, keeping its conditions and control flow real.
+// Only the handler's effects and MainLogic are probes: no hardware or timers.
+struct LocalizationProbe
+{
+  int main_ticks{0};
+  int wait_statuses{0};
+  int stop_ticks{0};
+  int blade_off_ticks{0};
+};
+
+BT::Tree MakeProductionLocalizationTree(BT::BehaviorTreeFactory& factory,
+                                        const std::shared_ptr<BTContext>& ctx,
+                                        LocalizationProbe& probe)
+{
+  auto blackboard = BT::Blackboard::create();
+  blackboard->set("context", ctx);
+  factory.registerNodeType<IsCharging>("IsCharging");
+  factory.registerNodeType<IsCommand>("IsCommand");
+  factory.registerNodeType<mowgli_behavior::IsDocking>("IsDocking");
+  factory.registerNodeType<IsLocalizationDegraded>("IsLocalizationDegraded");
+  factory.registerSimpleAction("MarkGuardHalt",
+                               [](BT::TreeNode&)
+                               {
+                                 return BT::NodeStatus::SUCCESS;
+                               },
+                               {BT::InputPort<std::string>("reason")});
+  factory.registerSimpleAction("SetMowerEnabled",
+                               [&probe](BT::TreeNode& node)
+                               {
+                                 EXPECT_FALSE(node.getInput<bool>("enabled").value());
+                                 ++probe.blade_off_ticks;
+                                 return BT::NodeStatus::SUCCESS;
+                               },
+                               {BT::InputPort<bool>("enabled")});
+  factory.registerSimpleAction("StopMoving",
+                               [&probe](BT::TreeNode&)
+                               {
+                                 ++probe.stop_ticks;
+                                 return BT::NodeStatus::SUCCESS;
+                               });
+  factory.registerSimpleAction("PublishHighLevelStatus",
+                               [&probe](BT::TreeNode& node)
+                               {
+                                 EXPECT_EQ(node.getInput<int>("state").value(), 2);
+                                 EXPECT_EQ(node.getInput<std::string>("state_name").value(),
+                                           "WAITING_FOR_RTK");
+                                 ++probe.wait_statuses;
+                                 return BT::NodeStatus::SUCCESS;
+                               },
+                               {BT::InputPort<int>("state"),
+                                BT::InputPort<std::string>("state_name")});
+  factory.registerSimpleAction("WaitForDuration",
+                               [](BT::TreeNode&)
+                               {
+                                 return BT::NodeStatus::SUCCESS;
+                               },
+                               {BT::InputPort<double>("duration_sec")});
+  factory.registerSimpleAction("MainLogicProbe",
+                               [&probe](BT::TreeNode&)
+                               {
+                                 ++probe.main_ticks;
+                                 return BT::NodeStatus::SUCCESS;
+                               });
+  const auto guard = ExtractGuardBlock(ReadMainTree(), "LocalizationGuard");
+  EXPECT_FALSE(guard.empty());
+  return factory.createTreeFromText(
+      "<root BTCPP_format=\"4\"><BehaviorTree ID=\"Main\"><ReactiveSequence>" + guard +
+          "<MainLogicProbe/></ReactiveSequence></BehaviorTree></root>",
+      blackboard);
+}
+
+TEST(GuardFallthroughTest, ProductionLocalizationGuardKeepsIdleAndStopOutOfAutonomous)
+{
+  for (const int command : {0, 8})
+  {
+    auto ctx = MakeContext("test_idle_rtk_" + std::to_string(command));
+    ctx->current_command = command;
+    LocalizationProbe probe;
+    BT::BehaviorTreeFactory factory;
+    auto tree = MakeProductionLocalizationTree(factory, ctx, probe);
+
+    // Idle off-dock, or a full pack whose charger bit is no longer asserted.
+    for (const bool degraded : {false, true, true, false})
+    {
+      ctx->localization_degraded = degraded;
+      EXPECT_EQ(tree.tickOnce(), BT::NodeStatus::SUCCESS);
+      EXPECT_EQ(ctx->current_command, command);
+    }
+    EXPECT_EQ(probe.main_ticks, 4);
+    EXPECT_EQ(probe.wait_statuses, 0);  // no false mow/session/zone notifications
+    EXPECT_EQ(probe.stop_ticks, 0);
+    EXPECT_EQ(probe.blade_off_ticks, 0);
+  }
+}
+
+TEST(GuardFallthroughTest, ProductionLocalizationGuardHonoursStopButStillGatesNextStart)
+{
+  auto ctx = MakeContext("test_stop_during_rtk_wait");
+  LocalizationProbe probe;
+  BT::BehaviorTreeFactory factory;
+  auto tree = MakeProductionLocalizationTree(factory, ctx, probe);
+
+  EXPECT_EQ(tree.tickOnce(), BT::NodeStatus::FAILURE);
+  EXPECT_EQ(probe.wait_statuses, 1);
+  EXPECT_EQ(probe.stop_ticks, 1);
+  EXPECT_EQ(probe.blade_off_ticks, 1);
+  EXPECT_EQ(probe.main_ticks, 0);
+
+  ctx->current_command = 8;  // STOP must reach StopHoldSequence despite bad GPS.
+  EXPECT_EQ(tree.tickOnce(), BT::NodeStatus::SUCCESS);
+  EXPECT_EQ(probe.main_ticks, 1);
+  EXPECT_EQ(probe.wait_statuses, 1);
+
+  ctx->current_command = 1;  // Explicit restart must not bypass localization.
+  EXPECT_EQ(tree.tickOnce(), BT::NodeStatus::FAILURE);
+  EXPECT_EQ(probe.main_ticks, 1);
+  EXPECT_EQ(probe.wait_statuses, 2);
+  EXPECT_EQ(probe.stop_ticks, 2);
+  EXPECT_EQ(probe.blade_off_ticks, 2);
+
+  ctx->localization_degraded = false;
+  EXPECT_EQ(tree.tickOnce(), BT::NodeStatus::SUCCESS);
+  EXPECT_EQ(probe.main_ticks, 2);
+  EXPECT_EQ(ctx->current_command, 1);
+}
+
 // Every guard that must BLOCK MainLogic while its fault holds. Nav2ResumeGuard
 // is deliberately always-SUCCESS (it is a pass-through that resumes the Nav2
 // lifecycle) and RecordingCommandGuard is a pure condition, so neither is
@@ -310,6 +438,7 @@ TEST(GuardFallthroughTest, AllBlockingGuardsTerminateWithFailure)
                                   "SensorSafetyGuard",
                                   "BoundaryGuard",
                                   "LocalizationGuard",
+                                  "DigObstructionGuard",
                                   "RainGuard",
                                   "BatteryGuard"})
   {
@@ -322,6 +451,140 @@ TEST(GuardFallthroughTest, AllBlockingGuardsTerminateWithFailure)
            "into MainLogic for one tick per cycle, restarting MowingSequence "
            "from PREFLIGHT_CHECK/UNDOCKING (issues #459, #445).";
   }
+}
+
+// The guards whose halt interrupts a mowing PASS (as opposed to ending the
+// session — emergency, boundary, rain, battery, dig obstruction) must tick
+// <MarkGuardHalt/> as the FIRST child of their handler Sequence, or every
+// pause is charged to GetNextUnmowedArea's per-area no-progress budget and a
+// flapping sensor fails the mow at 0 swaths (field 2026-09-07 / 2026-09-08:
+// three IsScanStale halts in 25 s exhausted the five attempts). First, not
+// merely before <AlwaysFailure/>: the ReactiveFallback halts the handler the
+// moment the fault clears, so a marker behind StopMoving + WaitForDuration
+// would miss every pause shorter than their combined duration.
+TEST(GuardFallthroughTest, PausingGuardsMarkTheHaltFirst)
+{
+  const std::string xml = ReadMainTree();
+  ASSERT_FALSE(xml.empty());
+
+  for (const auto& [guard, reason] :
+       std::vector<std::pair<std::string, std::string>>{{"SensorSafetyGuard", "scan_stale"},
+                                                        {"LocalizationGuard",
+                                                         "localization_degraded"},
+                                                        {"RainGuard", "rain"},
+                                                        {"BatteryGuard", "battery"}})
+  {
+    const std::string block = ExtractGuardBlock(xml, guard);
+    ASSERT_FALSE(block.empty()) << "Guard not found in main_tree.xml: " << guard;
+    const std::size_t mark = block.find("<MarkGuardHalt reason=\"" + reason + "\"/>");
+    ASSERT_NE(mark, std::string::npos)
+        << guard << " does not tick <MarkGuardHalt reason=\"" << reason
+        << "\"/> — its pauses would be charged to the no-progress budget and retire the area.";
+    // Nothing that can return RUNNING or FAILURE may precede the marker: the
+    // handler's other children (SetMowerEnabled, StopMoving, WaitForDuration,
+    // PublishHighLevelStatus) must all come after it.
+    const std::size_t handler = block.find("Handler\">");
+    ASSERT_NE(handler, std::string::npos) << guard << ": no *Handler Sequence found";
+    ASSERT_LT(handler, mark) << guard << ": <MarkGuardHalt/> is outside the handler Sequence";
+    const std::string between = block.substr(handler, mark - handler);
+    for (const std::string preceding :
+         {"<SetMowerEnabled", "<StopMoving", "<WaitForDuration", "<PublishHighLevelStatus"})
+    {
+      EXPECT_EQ(between.find(preceding), std::string::npos)
+          << guard << ": " << preceding << " runs before <MarkGuardHalt/> — a fault that clears "
+          << "while it is RUNNING (or a service call that FAILS) skips the marker and the "
+          << "interrupted pass is charged after all.";
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// DigObstructionGuard (issue #500) — the newest blocking guard
+// ---------------------------------------------------------------------------
+
+// Tick contract of the condition node itself: it is a pure mirror of the
+// latched /hardware_bridge/dig_escalated flag the bridge publishes.
+TEST(DigObstructionGuardTest, ConditionMirrorsTheLatchedFlag)
+{
+  auto ctx = MakeContext("test_dig_escalated_condition");
+  auto blackboard = BT::Blackboard::create();
+  blackboard->set("context", ctx);
+
+  BT::BehaviorTreeFactory factory;
+  factory.registerNodeType<IsDigEscalated>("IsDigEscalated");
+  auto tree = factory.createTreeFromText(
+      R"(<root BTCPP_format="4"><BehaviorTree ID="Main"><IsDigEscalated/></BehaviorTree>)"
+      R"(</root>)",
+      blackboard);
+
+  ctx->dig_escalated = false;
+  EXPECT_EQ(tree.tickOnce(), BT::NodeStatus::FAILURE);
+
+  ctx->dig_escalated = true;
+  EXPECT_EQ(tree.tickOnce(), BT::NodeStatus::SUCCESS);
+}
+
+// The guard must stop the MISSION without ever blocking the lanes the
+// operator needs to recover a wedged robot — a guard that also blocked HOME
+// or teleop would strand the robot exactly where it is already stuck.
+TEST(DigObstructionGuardTest, ExemptsEveryOperatorRecoveryLane)
+{
+  const std::string xml = ReadMainTree();
+  ASSERT_FALSE(xml.empty());
+
+  const std::string block = ExtractGuardBlock(xml, "DigObstructionGuard");
+  ASSERT_FALSE(block.empty()) << "DigObstructionGuard missing from main_tree.xml";
+
+  EXPECT_NE(block.find("<IsDigEscalated/>"), std::string::npos)
+      << "DigObstructionGuard no longer keys on IsDigEscalated.";
+
+  // charging (latch already cleared), idle (no mission), HOME, and the
+  // manual/recording modes.
+  for (const std::string& exempt : {std::string("<IsCharging/>"),
+                                    std::string("command=\"0\""),
+                                    std::string("command=\"2\""),
+                                    std::string("command=\"3\""),
+                                    std::string("command=\"5\""),
+                                    std::string("command=\"6\""),
+                                    std::string("command=\"7\"")})
+  {
+    EXPECT_NE(block.find(exempt), std::string::npos)
+        << "DigObstructionGuard stopped exempting " << exempt
+        << " — the operator must always be able to recall or drive a wedged "
+           "robot out (issue #500).";
+  }
+}
+
+TEST(GuardFallthroughTest, InitialPowerGuardPrecedesEveryRootMotionHandler)
+{
+  const auto xml = std::regex_replace(ReadMainTree(), std::regex("<!--[\\s\\S]*?-->"), "");
+  const auto emergency = xml.find("<Fallback name=\"EmergencyGuard\">");
+  const auto emergency_block = ExtractGuardBlock(xml, "EmergencyGuard");
+  ASSERT_FALSE(emergency_block.empty());
+  const auto emergency_end = xml.find(emergency_block) + emergency_block.size();
+  const auto power = xml.find("<ReactiveFallback name=\"InitialPowerGuard\">");
+  ASSERT_NE(emergency, std::string::npos);
+  ASSERT_NE(power, std::string::npos);
+  EXPECT_LT(emergency, power);
+  // Only whitespace separates EmergencyGuard from InitialPowerGuard.
+  EXPECT_EQ(xml.substr(emergency_end, power - emergency_end).find_first_not_of(" \t\r\n"),
+            std::string::npos);
+  for (const auto* name : {"SensorSafetyGuard",
+                           "BoundaryGuard",
+                           "LocalizationGuard",
+                           "DigObstructionGuard",
+                           "MainLogic"})
+  {
+    const auto handler = xml.find("name=\"" + std::string(name) + "\"");
+    ASSERT_NE(handler, std::string::npos) << name;
+    EXPECT_LT(power, handler) << name << " can execute before the initial power sample";
+  }
+  const auto block = ExtractGuardBlock(xml, "InitialPowerGuard");
+  EXPECT_NE(block.find("<HasPowerSample/>"), std::string::npos);
+  EXPECT_NE(block.find("<SetMowerEnabled enabled=\"false\"/>"), std::string::npos);
+  EXPECT_NE(block.find("<StopMoving/>"), std::string::npos);
+  EXPECT_NE(block.find("state=\"1\" state_name=\"WAITING_FOR_POWER\""), std::string::npos);
+  EXPECT_NE(block.find("<AlwaysFailure/>"), std::string::npos);
 }
 
 }  // namespace

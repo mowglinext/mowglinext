@@ -79,7 +79,7 @@ and first startup. Run it again at any time to upgrade.
 To run diagnostics only against an existing installation:
 
 ```bash
-cd ~/mowglinext/install && ./mowglinext.sh --check
+cd ~/mowglinext/ros2/install && ./mowglinext.sh --check
 ```
 
 ### Option B — manual install
@@ -489,7 +489,7 @@ Connect Foxglove Studio to `ws://<board-ip>:8765`.
 Re-run the installer (handles pull, restart, and any new config keys):
 
 ```bash
-cd ~/mowglinext/install && ./mowglinext.sh
+cd ~/mowglinext/ros2/install && ./mowglinext.sh
 ```
 
 Or, from a dev checkout, pull and re-create in one step:
@@ -516,7 +516,7 @@ docker exec mowgli-watchtower /watchtower --run-once
 ### Diagnostics script
 
 ```bash
-cd ~/mowglinext/install && ./mowglinext.sh --check
+cd ~/mowglinext/ros2/install && ./mowglinext.sh --check
 ```
 
 Checks: Docker, device nodes, the generated GPS YAML, container health,

@@ -24,6 +24,8 @@
 namespace fusion_graph
 {
 
+int graph_IsInitialized = 0;
+
 bool FusionGraphNode::RtkFixedReceiptIsFresh(const double maximum_age_s) const
 {
   if (!last_rtk_fixed_stamp_ || !std::isfinite(maximum_age_s) || maximum_age_s < 0.0)
@@ -34,6 +36,18 @@ bool FusionGraphNode::RtkFixedReceiptIsFresh(const double maximum_age_s) const
   const rclcpp::Time ros_now = this->now();
   return mowgli_interfaces::gnss_observation_freshness::IsReceiptFresh(
       last_rtk_fixed_stamp_->nanoseconds(), ros_now.nanoseconds(), maximum_age_ns);
+}
+
+bool FusionGraphNode::UsableGnssReceiptIsFresh(const double maximum_age_s) const
+{
+  if (!last_usable_gnss_stamp_ || !std::isfinite(maximum_age_s) || maximum_age_s < 0.0)
+  {
+    return false;
+  }
+  const auto maximum_age_ns = static_cast<std::int64_t>(maximum_age_s * 1.0e9);
+  const rclcpp::Time ros_now = this->now();
+  return mowgli_interfaces::gnss_observation_freshness::IsReceiptFresh(
+      last_usable_gnss_stamp_->nanoseconds(), ros_now.nanoseconds(), maximum_age_ns);
 }
 
 void FusionGraphNode::OnDockingCmd(geometry_msgs::msg::TwistStamped::ConstSharedPtr msg)
@@ -99,7 +113,7 @@ void FusionGraphNode::OnCogHeading(sensor_msgs::msg::Imu::ConstSharedPtr msg)
     // (RTK-Fixed fresh). With cog_to_imu's straight-baseline gate the COGs
     // that arrive are already clean; requiring RTK-Fixed avoids snapping the
     // yaw onto a Float-era COG.
-    const bool rtk_fresh = !cog_flip_require_rtk_ || RtkFixedReceiptIsFresh(scan_yield_timeout_s_);
+    const bool rtk_fresh = !cog_flip_require_rtk_ || RtkFixedReceiptIsFresh(cog_rtk_max_age_s_);
     auto snap = graph_->LatestSnapshot();
     if (!rtk_fresh || !snap)
     {
@@ -147,6 +161,7 @@ void FusionGraphNode::OnCogHeading(sensor_msgs::msg::Imu::ConstSharedPtr msg)
           dr_x_ = 0.0;
           dr_y_ = 0.0;
           dr_yaw_ = 0.0;
+          ResetLidarTiming();
           t_map_odom_anchor_valid_ = false;
         }
         ++cog_flip_recoveries_;
@@ -219,66 +234,8 @@ void FusionGraphNode::OnScan(sensor_msgs::msg::LaserScan::ConstSharedPtr msg)
   std::lock_guard<std::mutex> lock(scan_mu_);
   latest_scan_ = std::move(pts);
   latest_scan_valid_ = !latest_scan_.empty();
+  latest_scan_stamp_s_ = rclcpp::Time(msg->header.stamp).seconds();
   ++scans_received_;
-
-  // Cold-boot relocalization: if we autoloaded a graph but never had
-  // a fresh GPS+COG to validate the live pose, ICP-match this first
-  // scan against scans of nodes near the dock and force-anchor the
-  // last loaded node at the matched pose. This unsticks the case
-  // "GPS dead since boot, robot was placed back on dock manually
-  // between sessions".
-  if (autoload_succeeded_ && !relocalize_done_ && scan_matcher_ && latest_scan_valid_ &&
-      graph_->IsInitialized())
-  {
-    const auto candidates =
-        graph_->FindNodesNearXY(0.0, 0.0, 5.0, 5);  // dock is map origin (datum)
-    double best_rmse = std::numeric_limits<double>::infinity();
-    gtsam::Pose2 best_pose;
-    uint64_t best_idx = 0;
-    for (uint64_t idx : candidates)
-    {
-      auto cand_scan = graph_->GetScan(idx);
-      auto cand_pose = graph_->GetPose(idx);
-      if (cand_scan.empty() || !cand_pose)
-        continue;
-      // Match returns a RELATIVE body-to-body transform, not an absolute pose,
-      // so seed with a relative init (identity — the robot is expected near the
-      // candidate). Match(cand, latest) returns delta = latest.between(cand);
-      // the live robot's absolute map pose is therefore
-      // cand_pose.compose(delta.inverse()). Seeding ICP with the candidate's
-      // ABSOLUTE pose (metres from origin) used to push the brute-force NN
-      // outside its correspondence gate.
-      auto res = scan_matcher_->Match(cand_scan, latest_scan_, gtsam::Pose2());
-      if (res.ok && res.rmse < best_rmse)
-      {
-        best_rmse = res.rmse;
-        best_pose = cand_pose->compose(res.delta.inverse());
-        best_idx = idx;
-      }
-    }
-    if (std::isfinite(best_rmse) && best_rmse < 0.10)
-    {
-      // Anchor the latest loaded node at the matched ABSOLUTE pose so future
-      // wheel/scan factors compose from a consistent reference.
-      auto snap = graph_->LatestSnapshot();
-      if (snap)
-      {
-        graph_->ForceAnchor(snap->node_index, best_pose, 0.05, 0.05);
-        // ForceAnchor shifts latest_.pose without bumping node_index;
-        // invalidate the cached map→odom anchor so OnTimer recomputes.
-        t_map_odom_anchor_valid_ = false;
-        relocalize_done_ = true;
-        RCLCPP_INFO(get_logger(),
-                    "fusion_graph: relocalized via scan match "
-                    "node=%lu rmse=%.3f → (%.2f, %.2f, %.2f rad)",
-                    static_cast<unsigned long>(best_idx),
-                    best_rmse,
-                    best_pose.x(),
-                    best_pose.y(),
-                    best_pose.theta());
-      }
-    }
-  }
 }
 
 void FusionGraphNode::OnHighLevelStatus(mowgli_interfaces::msg::HighLevelStatus::ConstSharedPtr msg)
@@ -288,12 +245,14 @@ void FusionGraphNode::OnHighLevelStatus(mowgli_interfaces::msg::HighLevelStatus:
   {
     constexpr uint8_t kRecording =
         mowgli_interfaces::msg::HighLevelStatus::HIGH_LEVEL_STATE_RECORDING;
-    if (last_hl_state_ == kRecording && msg->state != kRecording && graph_->IsInitialized())
+    if (auto_save_enabled_ && last_hl_state_ == kRecording && msg->state != kRecording &&
+        graph_->IsInitialized())
     {
       DispatchAsyncSave("recording-exit");
     }
   }
   last_hl_state_ = msg->state;
+  last_hl_state_name_ = msg->state_name;
   last_hl_state_valid_ = true;
 }
 
@@ -334,26 +293,16 @@ void FusionGraphNode::OnSetPose(geometry_msgs::msg::PoseWithCovarianceStamped::C
   if (!snap)
     return;
   graph_->ForceAnchor(snap->node_index, pose, sigma_xy, sigma_theta);
+  ResetLidarTiming();
   t_map_odom_anchor_valid_ = false;  // see comment above
 
-  // Suppress the cold-boot scan-match relocalize heuristic. The
-  // explicit seed (typically dock_yaw_to_set_pose firing on a
-  // charging rising edge with the calibrated dock_pose from
-  // mowgli_robot.yaml) is more authoritative than ICP against the
-  // persisted graph's old scans — especially when the operator
-  // has re-calibrated dock_pose since the persisted session, in
-  // which case the scan-match relocalize would pull the trajectory
-  // back to the OLD dock anchor. Mark relocalize_done_ so OnScan
-  // skips the heuristic on the very first incoming scan.
-  relocalize_done_ = true;
-  // Same reasoning for the RTK-autoload override path: the seed
-  // we just applied is the operator's intent, GPS shouldn't fight
-  // it within the threshold window.
+  // The explicit seed is the operator's intent. Suppress the one-shot
+  // RTK-autoload override so it cannot immediately undo this command.
   rtk_autoload_override_done_ = true;
 
   RCLCPP_INFO(get_logger(),
               "fusion_graph: re-anchored node %lu via /set_pose to "
-              "(%.2f, %.2f, %.2f rad) — relocalize suppressed",
+              "(%.2f, %.2f, %.2f rad)",
               static_cast<unsigned long>(snap->node_index),
               pose.x(),
               pose.y(),
@@ -367,8 +316,8 @@ void FusionGraphNode::OnSetPose(geometry_msgs::msg::PoseWithCovarianceStamped::C
 // will come along). GraphManager::Save now does its file I/O outside
 // the graph mutex, but the file writes themselves are still serial,
 // so the in-flight guard prevents two writers fighting on the same
-// .graph / .scans / .meta files.
-void FusionGraphNode::DispatchAsyncSave(const char* reason)
+// checkpoint generation files.
+bool FusionGraphNode::DispatchAsyncSave(const char* reason, std::function<void(bool)> completion)
 {
   bool expected = false;
   if (!save_in_flight_->compare_exchange_strong(expected, true))
@@ -376,23 +325,50 @@ void FusionGraphNode::DispatchAsyncSave(const char* reason)
     RCLCPP_INFO(get_logger(),
                 "fusion_graph: %s save skipped — previous save still in flight",
                 reason);
-    return;
+    return false;
   }
-  std::thread(
-      [graph = graph_,
-       logger = get_logger(),
-       prefix = graph_save_prefix_,
-       reason = std::string(reason),
-       flag = save_in_flight_]()
-      {
-        const bool ok = graph->Save(prefix);
-        RCLCPP_INFO(logger,
-                    "fusion_graph: %s auto-save → %s",
-                    reason.c_str(),
-                    ok ? "ok" : "failed");
-        flag->store(false);
-      })
-      .detach();
+  try
+  {
+    if (lidar_submaps_)
+    {
+      lidar_submaps_->RequestSave();
+      lidar_mapper_ = lidar_submaps_->mapper();
+    }
+    std::thread(
+        [graph = graph_,
+         logger = get_logger(),
+         prefix = graph_save_prefix_,
+         reason = std::string(reason),
+         flag = save_in_flight_,
+         completion = std::move(completion)]()
+        {
+          bool ok = graph->Save(prefix);
+          if (ok)
+            RCLCPP_INFO(logger, "fusion_graph: %s checkpoint saved", reason.c_str());
+          else
+            RCLCPP_ERROR(logger, "fusion_graph: %s checkpoint save failed", reason.c_str());
+          flag->store(false);
+          if (completion)
+          {
+            try
+            {
+              completion(ok);
+            }
+            catch (const std::exception& e)
+            {
+              RCLCPP_ERROR(logger, "fusion_graph: save response failed: %s", e.what());
+            }
+          }
+        })
+        .detach();
+  }
+  catch (const std::exception& e)
+  {
+    save_in_flight_->store(false);
+    RCLCPP_ERROR(get_logger(), "fusion_graph: save dispatch failed: %s", e.what());
+    return false;
+  }
+  return true;
 }
 
 void FusionGraphNode::OnHardwareStatus(mowgli_interfaces::msg::Status::ConstSharedPtr msg)
@@ -407,6 +383,24 @@ void FusionGraphNode::OnHardwareStatus(mowgli_interfaces::msg::Status::ConstShar
   const bool rising_edge = last_is_charging_valid_ && !last_is_charging_ && docked;
   const bool boot_while_docked = !last_is_charging_valid_ && docked;
   const bool dock_event = rising_edge || boot_while_docked;
+  {
+    if (graph_->IsInitialized() && !graph_IsInitialized)
+    {
+      RCLCPP_WARN(get_logger(),
+                  "fusion_graph: Init dock event %d %d",
+                  dock_event,
+                  auto_save_enabled_);
+      graph_IsInitialized = 1;
+    }
+    else if (!graph_->IsInitialized() && graph_IsInitialized)
+    {
+      RCLCPP_WARN(get_logger(),
+                  "fusion_graph: Not initialized dock event %d %d",
+                  dock_event,
+                  auto_save_enabled_);
+      graph_IsInitialized = 0;
+    }
+  }
   if (dock_event && auto_save_enabled_ && graph_->IsInitialized())
   {
     DispatchAsyncSave("dock-arrival");
@@ -443,6 +437,14 @@ void FusionGraphNode::OnHardwareStatus(mowgli_interfaces::msg::Status::ConstShar
   }
   last_is_charging_ = docked;
   last_is_charging_valid_ = true;
+}
+
+void FusionGraphNode::OnLocalizationMode(std_msgs::msg::Int32::ConstSharedPtr msg)
+{
+  // LocalizationMode::DEAD_RECKONING == 0
+  // (mowgli_localization/localization_monitor_policy.hpp).
+  last_position_dead_reckoning_ = (msg->data == 0);
+  last_position_dead_reckoning_valid_ = true;
 }
 
 }  // namespace fusion_graph

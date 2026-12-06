@@ -1,0 +1,12 @@
+[WARN] [1791787805.831349910] [fake_hardware_bridge]: i  1 "--ros-args"
+
+[WARN] [1791787807.832462684] [fake_hardware_bridge]: i  2 "-r"
+
+[WARN] [1791787809.832561228] [fake_hardware_bridge]: i  3 "__node:=fake_hardware_bridge"
+
+[WARN] [1791787811.832657338] [fake_hardware_bridge]: i  4 "--params-file"
+
+[WARN] [1791787813.832753492] [fake_hardware_bridge]: i  5 "/tmp/launch_params_vplix6ev"
+
+[WARN] [1791787815.832877277] [fake_hardware_bridge]: Attente Demarre=6
+[INFO] [1791787815.984127916] [fake_hardware_bridge]: Fake hardware bridge started (simulation mode)

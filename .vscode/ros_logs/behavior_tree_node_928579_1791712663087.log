@@ -1,0 +1,16 @@
+[INFO] [1791712663.409191669] [behavior_tree_node]: Initializing mowgli_behavior_node
+[INFO] [1791712663.806874480] [behavior_tree_node]: Start-pose escape (#487): ENABLED, 0.10 m/s, bounded to 0.40 m / 6.0 s; direction signal deadband 0.030 m/s, max age 90 s
+[INFO] [1791712663.946889429] [behavior_tree_node]: Loading behavior tree from: /home/oldtour/mowglinext/ros2/install/mowgli_behavior/share/mowgli_behavior/trees/main_tree.xml
+[INFO] [1791712663.956123466] [behavior_tree_node]: Behavior tree loaded successfully
+[INFO] [1791712663.956181128] [behavior_tree_node]: Behavior tree tick rate: 10.0 Hz (100 ms)
+[INFO] [1791712664.026648556] [behavior_tree_node]: Waiting for Nav2 action servers (/navigate_to_pose, /undock_robot)...
+[INFO] [1791712664.026837582] [behavior_tree_node]: mowgli_behavior_node ready
+[WARN] [1791712664.286484893] [behavior_tree_node]: SetNavMode: controller_server param service not ready yet — deferring 'degraded' (BT will retry on next tick)
+[INFO] [1791712664.331513770] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791712664.337753730] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[INFO] [1791712666.231514118] [behavior_tree_node]: SetMowerEnabled: requested mow_enabled=false
+[INFO] [1791712666.240735825] [behavior_tree_node]: StopMoving: streaming zero velocity for 0.50s
+[WARN] [1791712803.754839241] [behavior_tree_node]: Timed out waiting for Nav2 action servers — BT continues without them
+[INFO] [1791713527.922685802] [behavior_tree_node]: HighLevelControl: received command=1
+[INFO] [1791714368.695587386] [behavior_tree_node]: HighLevelControl: received command=1
+[INFO] [1791714397.060315304] [behavior_tree_node]: HighLevelControl: received command=7

@@ -1,0 +1,14 @@
+[WARN] [1791788151.319600529] [fake_hardware_bridge]: i  1 "--ros-args"
+
+[WARN] [1791788153.319735676] [fake_hardware_bridge]: i  2 "-r"
+
+[WARN] [1791788155.319858622] [fake_hardware_bridge]: i  3 "__node:=fake_hardware_bridge"
+
+[WARN] [1791788157.319978389] [fake_hardware_bridge]: i  4 "--params-file"
+
+[WARN] [1791788159.320064670] [fake_hardware_bridge]: i  5 "/tmp/launch_params_ry3we96h"
+
+[WARN] [1791788161.320193676] [fake_hardware_bridge]: Attente Demarre=6
+[INFO] [1791788161.434703176] [fake_hardware_bridge]: Fake hardware bridge started (simulation mode)
+[INFO] [1791788184.792896537] [fake_hardware_bridge]: Fake mower_control: mow_enabled=0
+[INFO] [1791788186.637168927] [fake_hardware_bridge]: Fake mower_control: mow_enabled=0

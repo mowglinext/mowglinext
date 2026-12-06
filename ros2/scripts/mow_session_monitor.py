@@ -1025,7 +1025,7 @@ def _image_tags() -> dict[str, Optional[str]]:
     revision label (readable via the docker runtime OCI spec file)."""
     tags: dict[str, Optional[str]] = {}
     # Host-side .env
-    env_path = "/home/ubuntu/mowglinext/install/.env"
+    env_path = "/home/ubuntu/mowglinext/ros2/install/.env"
     try:
         with open(env_path) as f:
             for line in f:
@@ -1049,7 +1049,7 @@ def _image_tags() -> dict[str, Optional[str]]:
 # readable file wins.
 _CONFIG_LOCATIONS = {
     "mowgli_robot.yaml": [
-        "/home/ubuntu/mowglinext/install/config/mowgli/mowgli_robot.yaml",
+        "/home/ubuntu/mowglinext/ros2/install/config/mowgli/mowgli_robot.yaml",
         "/ros2_ws/config/mowgli_robot.yaml",
     ],
     "localization.yaml": [

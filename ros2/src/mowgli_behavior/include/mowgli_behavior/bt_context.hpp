@@ -26,12 +26,23 @@
 #include <utility>
 #include <vector>
 
+#include "geometry_msgs/msg/point.hpp"
 #include "geometry_msgs/msg/point32.hpp"
+#include "geometry_msgs/msg/polygon.hpp"
+#include "mowgli_behavior/blade_direction.hpp"
+#include "mowgli_behavior/blade_ready.hpp"
+#include "mowgli_behavior/cross_hatch.hpp"
+#include "mowgli_behavior/dig_skip.hpp"
+#include "mowgli_behavior/fleet_yield.hpp"
 #include "mowgli_behavior/start_blocked_escape.hpp"
+#include "mowgli_behavior/transit_avoidance.hpp"
 #include "mowgli_interfaces/msg/emergency.hpp"
 #include "mowgli_interfaces/msg/high_level_status.hpp"
 #include "mowgli_interfaces/msg/power.hpp"
 #include "mowgli_interfaces/msg/status.hpp"
+#include "mowgli_interfaces/srv/get_mowing_area.hpp"
+#include "mowgli_interfaces/srv/mower_control.hpp"
+#include "nav_msgs/msg/occupancy_grid.hpp"
 #include "nav_msgs/msg/path.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "tf2_ros/buffer.hpp"
@@ -50,13 +61,21 @@ namespace mowgli_behavior
 struct BTContext
 {
   /// ROS2 node used by action/service nodes to create clients.
+  /// BehaviorTreeNode::releaseResources breaks this owning reference after
+  /// callbacks stop and the tree is released; otherwise it forms a self-cycle.
   rclcpp::Node::SharedPtr node;
 
   // -----------------------------------------------------------------------
   // Latest sensor state (updated by topic subscribers in the main node)
   // -----------------------------------------------------------------------
-
   mowgli_interfaces::msg::Status latest_status;
+  /// Latest ~/mow_progress sample (map_server_node), used ONLY by
+  /// FollowStrip's end-of-pass coverage-plausibility cross-check (issue
+  /// #680) — see BTContext::coverage_plausibility_warning. transient_local
+  /// on the subscription (bt matches the publisher) so this is populated
+  /// before the first pass ever completes, not just after the first publish
+  /// tick following node start.
+  nav_msgs::msg::OccupancyGrid latest_mow_progress;
   /// Arrival time of the most recent /hardware_bridge/status message.
   /// Default-constructed = none has ever arrived, so latest_status is all
   /// zeroes and describes nothing. EscapeStartBlocked (issue #487) needs this:
@@ -66,9 +85,23 @@ struct BTContext
   std::chrono::steady_clock::time_point last_status_time{};
   mowgli_interfaces::msg::Emergency latest_emergency;
   mowgli_interfaces::msg::Power latest_power;
+  /// Startup barrier: set only after live power has supplied a usable battery
+  /// reading and restored charging intent has been reconciled. Never persisted.
+  bool power_sample_received{false};
 
   /// Timestamp of the last emergency message received.
   std::chrono::steady_clock::time_point last_emergency_time{std::chrono::steady_clock::now()};
+
+  /// Shared IsEmergency/fleet predicate. Caller holds context_mutex.
+  /// A stale stream (>2 s) fails safe even when cached bits are clear. The
+  /// firmware latch also counts: software e-stop can latch without an active
+  /// physical trigger. Keep the existing startup grace and strict > boundary.
+  bool emergencyActiveOrStale(
+      std::chrono::steady_clock::time_point steady_now = std::chrono::steady_clock::now()) const
+  {
+    return latest_emergency.active_emergency || latest_emergency.latched_emergency ||
+           steady_now - last_emergency_time > std::chrono::seconds(2);
+  }
 
   // -----------------------------------------------------------------------
   // Thread safety
@@ -79,13 +112,17 @@ struct BTContext
   ///
   /// Does NOT cover the coverage-tracking fields below (command state +
   /// swath-completion model: target_area_index, single_area_target,
-  /// attempted_areas, area_attempt_count, area_last_coverage,
+  /// attempted_areas, incomplete_retired_areas, area_attempt_count, area_last_coverage,
   /// area_completed_swaths,
   /// area_swath_count, area_resume_pose_index, area_path_pose_count,
-  /// area_plan_fingerprint, completed_areas, coverage_all_complete). Those
+  /// area_plan_fingerprint, completed_areas, session_failed_transit_targets,
+  /// coverage_all_complete, area_ids, current_area_list_generation,
+  /// area_verified_generation). Those
   /// are mutated ONLY from this node's own BT action-node callbacks
-  /// (FollowStrip, GetNextUnmowedArea, EndSession) and the deferred
-  /// ~/clear_coverage_resume handling in tickTree() — every callback of
+  /// (FollowStrip, GetNextUnmowedArea, EndSession), the deferred
+  /// ~/clear_coverage_resume handling in tickTree(), and (for
+  /// current_area_list_generation only) the ~/area_list_generation topic
+  /// subscription — every callback of
   /// behavior_tree_node shares its default MutuallyExclusive callback group,
   /// so the tick thread and every service/timer callback are already
   /// serialized against each other even under the MultiThreadedExecutor (see
@@ -102,6 +139,9 @@ struct BTContext
   /// pattern to follow instead of a mutex if that ever happens.
   mutable std::mutex context_mutex;
 
+  /// Fleet stop ownership is never persisted; all access takes context_mutex.
+  FleetYieldState fleet_yield;
+
   // -----------------------------------------------------------------------
   // Command state (set by HighLevelControl service handler)
   // -----------------------------------------------------------------------
@@ -111,6 +151,94 @@ struct BTContext
   /// COMMAND_S1=3, COMMAND_S2=4, COMMAND_MANUAL_MOW=7,
   /// COMMAND_RESET_EMERGENCY=254, …).
   uint8_t current_command{0};
+
+  /// Blade policy is owned by the default MutuallyExclusive group: tick,
+  /// operator service and explicit start handlers. Direction resets only at
+  /// EndSession; operator inhibition also clears on an explicit mowing start.
+  bool blade_auto_reverse{false};
+  bool mowing_enabled{true};  // explicit commissioning dry run; hardware also enforces it
+  BladeReadyConfig blade_ready_config;
+  // Sticky provenance: a controller stream that disappears cannot become a
+  // telemetry-less installation and regain permission via the timer fallback.
+  bool blade_telemetry_seen{false};  // guarded by context_mutex
+  BladeDirection blade_direction;
+  // One DDS request writer preserves ordering between coverage, manual and
+  // operator blade requests. Access only from the owning callback group.
+  rclcpp::Client<mowgli_interfaces::srv::MowerControl>::SharedPtr blade_command_client;
+
+  rclcpp::Client<mowgli_interfaces::srv::MowerControl>::SharedPtr bladeClient()
+  {
+    if (!blade_command_client)
+      blade_command_client = node->create_client<mowgli_interfaces::srv::MowerControl>(
+          "/hardware_bridge/mower_control");
+    return blade_command_client;
+  }
+  // ONE get_mowing_area client for the lifetime of the context. A service
+  // client is only "ready" once ITS OWN request writer and response reader have
+  // matched the server's endpoints, which takes a discovery round-trip after
+  // create_client(). GetNextUnmowedArea used to create its client in the node
+  // instance, so every tree (re)build started with a client that reported "not
+  // available" until discovery caught up — a spurious FAILURE on the first tick,
+  // and the reason test_get_next_unmowed_area failed at random on loaded CI
+  // runners (three different tests in three runs, 2026-09-20).
+  rclcpp::Client<mowgli_interfaces::srv::GetMowingArea>::SharedPtr mowing_area_client;
+
+  rclcpp::Client<mowgli_interfaces::srv::GetMowingArea>::SharedPtr mowingAreaClient()
+  {
+    if (!mowing_area_client)
+      mowing_area_client = helper_node->create_client<mowgli_interfaces::srv::GetMowingArea>(
+          "/map_server_node/get_mowing_area");
+    return mowing_area_client;
+  }
+  /// Operator-forced resume from a mid-session charge hold. Set by the
+  /// ~/high_level_control handler when a COMMAND_START arrives while the tree
+  /// is parked in a charge hold (last published state_name CHARGING or
+  /// CRITICAL_BATTERY_CHARGING — see isChargeHoldState()), where
+  /// current_command is ALREADY 1 and a plain START would otherwise be a
+  /// no-op. Consumed (cleared) by IsManualResumeRequested inside both charge
+  /// wait loops of main_tree.xml, which honours it only above
+  /// {battery_manual_resume_pct}. Protected by context_mutex.
+  ///
+  /// Stamped so a request the wait loop never consumed (e.g. Play pressed
+  /// during ManualChargeGuard's CHARGING, whose exit is the operator lifting
+  /// the mower off, not this flag) cannot survive to a LATER low-battery dock
+  /// and cut that charge short: IsManualResumeRequested refuses a request
+  /// older than kManualResumeMaxAgeSec. The loops poll every 5 s, so the
+  /// window is generous for the intended path and tight for the stale one.
+  bool manual_resume_requested{false};
+  std::chrono::steady_clock::time_point manual_resume_requested_time{};
+  static constexpr double kManualResumeMaxAgeSec = 30.0;
+
+  /// Latched after COMMAND_STOP is observed in CriticalBatteryDock's
+  /// post-dock charge hold. The critical-battery branch otherwise re-enters
+  /// on every root tick and would send another DockRobot goal before reaching
+  /// StopHoldSequence. Explicit new commands clear this latch. Protected by
+  /// context_mutex.
+  bool critical_charge_stop_latched{false};
+
+  /// Battery-driven charge waits survive guard halts and process restarts.
+  /// Both low and critical holds re-enter the shared critical recovery branch.
+  bool battery_charge_pending{false};
+
+  /// After restoring an active mow, inspect the first power sample. An old
+  /// snapshot may predate battery_charge_pending, but booting on the charger
+  /// must still complete charging before resuming the saved mission.
+  bool restored_mow_charge_check_pending{false};
+
+  /// Outcome of the most recent DockRobot attempt. Reset when an action starts
+  /// and set after its action result or physical charger contact reports success. Used by the
+  /// critical-battery tree to avoid treating a failed navigation attempt as
+  /// arrival at the charger.
+  bool last_dock_succeeded{false};
+
+  /// Latches a failed critical-battery dock attempt. The mower stays stopped
+  /// until a new operator command or physical charger contact resolves it,
+  /// rather than retrying at BT rate.
+  bool critical_dock_failure_latched{false};
+
+  /// Set by battery recovery state transitions and consumed after the current
+  /// tree tick, so persistence remains serialized with coverage-map access.
+  bool critical_dock_failure_persistence_requested{false};
 
   /// Set by the ~/start_in_area service to REQUEST mowing a single, specific
   /// area instead of iterating all areas. This is the one-shot *request*:
@@ -138,6 +266,27 @@ struct BTContext
   /// iterates normally.
   std::optional<uint32_t> single_area_target;
 
+  /// True while coverage progress was KEPT at the end of a session that did not finish
+  /// (EndSession keep_incomplete: failed coverage, HOME) and has not been resumed yet. The next
+  /// plain COMMAND_START then continues it — the area that was in progress, and the single-area
+  /// target it was run under — instead of starting the whole lawn from scratch. Set only by
+  /// EndSession (which also resets it on every other session end), consumed by the START
+  /// handler; see keepsSingleAreaOnStart() and incompleteResumeExpired().
+  bool resume_after_incomplete_end{false};
+  std::chrono::steady_clock::time_point resume_after_incomplete_end_time{};
+
+  /// Stable id (mowglinext#637) of the area single_area_target's index
+  /// pointed at when it was locked in — captured from the FIRST probe
+  /// response after the request was consumed (NOT from the ~/start_in_area
+  /// request itself, which only ever carries an index). Every later probe
+  /// of single_area_target's index is checked against this in
+  /// GetNextUnmowedArea::processResponse(); a mismatch means the area list
+  /// was edited/reordered since selection and single_area_target's index
+  /// now names a DIFFERENT area than the one requested — the targeted run
+  /// ends rather than silently mowing whatever is there now. Reset
+  /// alongside single_area_target (both cleared together, always).
+  std::optional<uint32_t> single_area_target_id;
+
   /// Areas already dispatched to PlanCoverageArea+FollowStrip in the
   /// current session. GetNextUnmowedArea skips any index in this set
   /// when iterating. An area is added here only after it is genuinely
@@ -145,6 +294,14 @@ struct BTContext
   /// per-area attempt counter (area_attempt_count) hit kMaxAreaAttempts.
   /// Cleared by EndSession.
   std::set<uint32_t> attempted_areas;
+
+  /// Areas skipped for the rest of this session because they exhausted the
+  /// bounded no-progress budget without completing. Kept separate from
+  /// attempted_areas so an exhausted candidate cannot be reported as a clean
+  /// MOWING_COMPLETE merely because no dispatchable areas remain. Cleared by
+  /// EndSession and an explicit "Start fresh"; an explicit target re-mow
+  /// clears that target only.
+  std::set<uint32_t> incomplete_retired_areas;
 
   /// Per-area count of CONSECUTIVE GetNextUnmowedArea dispatches that
   /// made NO coverage progress. Reset to 0 whenever a dispatch shows the
@@ -200,6 +357,66 @@ struct BTContext
   /// area. Worst case an area gets kMaxStartBlockedAttempts + kMaxAreaAttempts
   /// dispatches before retirement.
   static constexpr uint32_t kMaxStartBlockedAttempts = 3;
+
+  // -----------------------------------------------------------------------
+  // Guard-halted passes (field 2026-09-07 / 2026-09-08)
+  // -----------------------------------------------------------------------
+  /// Set by MarkGuardHalt from a Root guard handler (SensorFaultHandler,
+  /// LocalizationDegradedHandler) while that guard is halting the tree.
+  /// Halting the Root interrupts FollowStrip ("area N interrupted at pose K —
+  /// resume cursor saved"), and the next GetNextUnmowedArea dispatch of that
+  /// area used to charge the re-dispatch to the no-progress budget exactly as
+  /// if the pass had aborted at an obstacle. With an intermittent LiDAR serial
+  /// link IsScanStale halted the Root every few seconds: three scan-stale
+  /// halts in 25 s burnt the five kMaxAreaAttempts, the mow "completed" with
+  /// ZERO swaths and the robot sat on the lawn. LocalizationGuard pauses did
+  /// the same. A transient sensor / localization fault must PAUSE a mow,
+  /// never fail it — the pass never had a chance to make progress.
+  ///
+  /// Carries the guard's reason string ("scan_stale", "localization_degraded")
+  /// for the log line. Consumed (reset) by the next GetNextUnmowedArea
+  /// dispatch: it describes ONE finished pass. Cleared by EndSession.
+  std::optional<std::string> guard_halted_reason;
+  /// Per-area count of dispatches that were EXEMPTED from the no-progress
+  /// retirement counter because the previous pass was interrupted by a guard.
+  /// Cleared by EndSession.
+  std::map<uint32_t, uint32_t> area_guard_halt_count;
+  /// Maximum guard-halted dispatches exempted from area_attempt_count per
+  /// area. A one-second scan blip is absorbed inside FollowStrip; the Root
+  /// scan guard only halts after >20 s. Thirty exemptions therefore allow at
+  /// least ten minutes of actual blind intervals before the normal five-pass
+  /// retirement budget resumes. Fleet yields share this bounded counter.
+  static constexpr uint32_t kMaxGuardHaltedPasses = 30;
+
+  /// Live FollowStrip overlay: true only while an active coverage goal is held
+  /// blade-off for a short stale-/scan_collision interval. It is deliberately
+  /// context-owned so the 1 Hz HighLevelStatus republisher can expose it
+  /// without a tree transition. FollowStrip and EndSession clear it on every
+  /// lifecycle and terminal path; it never changes the numeric state or goal.
+  bool coverage_scan_paused{false};
+
+  // -----------------------------------------------------------------------
+  // Fleet coordination (docs/MULTI_ROBOT.md)
+  // -----------------------------------------------------------------------
+  /// Areas that currently belong to ANOTHER fleet member (another robot is
+  /// mowing them, or finished them this fleet session). Written ONLY on the
+  /// tick thread from the deferred ~/set_fleet_assignment handling in
+  /// tickTree(), read by GetNextUnmowedArea (skipped like completed /
+  /// attempted areas) and by FollowStrip (a pass whose area becomes excluded
+  /// mid-mow yields). Deliberately NOT cleared by EndSession: the GUI fleet
+  /// coordinator owns its lifetime and sends an empty list when it stops.
+  std::set<uint32_t> fleet_excluded_areas;
+  /// Where the ascending area scan should START (it wraps to the lower
+  /// indices afterwards), so idle fleet members do not all race for area 0.
+  /// nullopt = plain ascending order. Ignored during a targeted run.
+  std::optional<uint32_t> fleet_preferred_start;
+  /// Areas whose most recent FollowStrip pass ended because the area became
+  /// excluded mid-mow (fleet yield, resume cursor saved). Consumed per area by
+  /// the next GetNextUnmowedArea dispatch of that area, which exempts the pass
+  /// from the no-progress budget exactly like a guard halt (bounded by
+  /// kMaxGuardHaltedPasses through area_guard_halt_count). Cleared by
+  /// EndSession and by ~/clear_coverage_resume.
+  std::set<uint32_t> fleet_yielded_areas;
 
   // -----------------------------------------------------------------------
   // Start-pose escape motion (issue #487, follow-up to the above)
@@ -286,6 +503,14 @@ struct BTContext
   /// a fixed area+params, so the re-planned path is identical and the index is
   /// stable. Cleared (erased) when the area completes; reset by EndSession.
   std::map<uint32_t, std::size_t> area_resume_pose_index;
+  /// How far each INTERRUPTED unit of an area got: area -> (unit -> local pose index inside the
+  /// full unit). area_resume_pose_index is ONE scalar for the unit being driven, so the moment a
+  /// later unit is dispatched it forgets an earlier unit that was abandoned at 99 % (field
+  /// 2026-10-14: a 2294-pose unit was re-driven from pose 0 on four passes in a row). FollowStrip
+  /// records a unit's furthest progress here whenever it persists the cursor and trims the unit at
+  /// it on the next pass; erased when the unit is booked mowed, with the rest of an area's state
+  /// when the plan changes, and by EndSession. Persisted with the resume cursor.
+  std::map<uint32_t, std::map<std::size_t, std::size_t>> area_unit_progress;
   /// Total pose count of the area's continuous full_path (the denominator for
   /// the resume-cursor coverage_percent). Set by FollowStrip at dispatch.
   std::map<uint32_t, std::size_t> area_path_pose_count;
@@ -302,6 +527,81 @@ struct BTContext
   /// Areas whose every swath is completed-or-skipped this session. Skipped by
   /// GetNextUnmowedArea. Cleared by EndSession.
   std::set<uint32_t> completed_areas;
+  /// Blade-off inter-unit transit targets that have already failed this
+  /// session (issue #732 — transit_avoidance.hpp). sendCurrentSwath checks
+  /// every transit dispatch against this, regardless of which unit or
+  /// dispatch attempt, so a permanently blocked transit (a LiDAR-observed,
+  /// undrawn obstacle) is skipped immediately instead of being retried
+  /// identically on every subsequent dispatch of the area — each attempt
+  /// used to burn the full transitDeadlineSec bound plus nav2's own retry
+  /// cycle before the area was finally given up on. Recorded by the
+  /// transit_active_ abort handler when a transit fails for a reason OTHER
+  /// than the robot's own pose being blocked (isStartPoseBlocked) — a
+  /// START_OCCUPIED refusal is about where the robot stands, not the target,
+  /// so it is not a fact about this target and must not be recorded here.
+  /// Cleared by EndSession.
+  std::vector<FailedTransitTarget> session_failed_transit_targets;
+
+  // -----------------------------------------------------------------------
+  // Area re-index safety (mowglinext#637 phase 2)
+  // -----------------------------------------------------------------------
+  /// Stable area id (MapArea.id, mowglinext#637) last OBSERVED for each area
+  /// INDEX. Every map above is keyed by INDEX, not id — but the GUI's area
+  /// edit/delete flow rebuilds the WHOLE area list (map_server's
+  /// on_add_area, `area_manager.cpp`: clear_map + one add_area per surviving
+  /// area) which can shift what area a given index refers to, LIVE and
+  /// mid-session, not only across a process restart. GetNextUnmowedArea
+  /// compares the freshly-probed id against this map on EVERY probe (never
+  /// "verify once and trust forever") and discards the per-index state
+  /// above for that slot on a mismatch, so a re-indexed area is never
+  /// mistaken for the old one that used to sit at that index — it cannot
+  /// silently inherit a stale "completed" flag (and so get skipped forever
+  /// while genuinely unmowed) nor another area's swath/cross-hatch history.
+  /// Loaded from disk (the id column of the "area" row,
+  /// coverage_persistence.cpp) so the check also covers a restart; updated
+  /// in place by every probe thereafter. Never cleared by EndSession — an id
+  /// is a fact about the CURRENT area list, not per-session state.
+  std::map<uint32_t, uint32_t> area_ids;
+  /// Live area-list generation, updated by a subscription to map_server's
+  /// ~/area_list_generation (transient_local — the topic, not a probe
+  /// response, so it is current by the time any BT tick runs regardless of
+  /// whether GetNextUnmowedArea has been ticking). map_server bumps it on
+  /// every successful ~/add_area — i.e. on every edit/delete/save, since the
+  /// GUI's rebuild flow re-adds every surviving area too.
+  uint64_t current_area_list_generation{0};
+  /// Per-index: current_area_list_generation as of the last time THIS index
+  /// was actually reconciled by a live probe (set alongside area_ids in
+  /// GetNextUnmowedArea::processResponse). GetNextUnmowedArea's synchronous
+  /// fast-skip path (onStart/advanceAndProbe skipping already-completed/
+  /// attempted indices without firing a probe) may only trust an index's
+  /// cached completed_areas/attempted_areas flag when this equals
+  /// current_area_list_generation — i.e. nothing has changed since this
+  /// index was last actually verified. An index with no entry here (never
+  /// probed this process) or a stale entry (probed, but the area list has
+  /// since been edited) always falls through to a real probe instead, which
+  /// re-populates both this and area_ids and runs the full id-reconciliation
+  /// in processResponse. Not persisted — a fresh boot starts empty, which is
+  /// safe: nothing is trusted as verified until actually probed again.
+  std::map<uint32_t, uint64_t> area_verified_generation;
+
+  /// Set when FollowStrip's swath-completion bookkeeping reported an area
+  /// fully mowed, but the mow_progress cross-check found the actually-
+  /// stamped interior fraction below mowgli_behavior::kMinPlausibleMowedFraction
+  /// (mow_coverage_plausibility.hpp) — issue #680: the robot drove only the
+  /// headland ring, reported clean success, and nothing told the operator.
+  /// Folded into HighLevelStatus.sub_state_name as "COVERAGE_INCOMPLETE" by
+  /// withLiveStatusFields (status_snapshot.cpp). Deliberately NOT auto-
+  /// cleared on the next area's completion — a warning from earlier in the
+  /// session must survive to the final report, not just flash briefly.
+  /// Cleared by EndSession so the next COMMAND_START starts without a stale
+  /// warning from a previous, unrelated session.
+  bool coverage_plausibility_warning{false};
+  /// Why the mower is not mowing (HighLevelStatus.stop_reason / stop_detail). Written by
+  /// recordStopReason (stop_reason.hpp) where a session ends or a hold begins without finishing,
+  /// cleared by the next HighLevelControl command. Empty = nothing to report.
+  std::string stop_reason;
+  std::string stop_detail;
+
   /// Filesystem path the coverage RESUME state (the four maps above +
   /// completed_areas + current_area) is persisted to, so an interrupted session
   /// survives a full process/container restart — not just the in-RAM BT
@@ -310,6 +610,19 @@ struct BTContext
   /// completion, loaded once at node startup, and removed by EndSession. See
   /// coverage_persistence.{hpp,cpp}.
   std::string coverage_resume_path;
+  /// Wall-clock time the snapshot at coverage_resume_path was written (its `saved_at` row),
+  /// filled by loadCoverageResumeState. It is the AGE of restored progress: kept progress older
+  /// than kIncompleteResumeMaxAge is discarded at boot (applyRestoredCommandPolicy) exactly as a
+  /// live process ages it out at the next Play. Field 2026-10-25: without it, three updater
+  /// restarts turned a 6-day-old "4 of 5 sub-paths done" snapshot into a mow that drove the one
+  /// ring unit left and declared the lawn complete. Absent in files written before this row
+  /// (unknown age, resumed as before).
+  std::optional<std::chrono::system_clock::time_point> coverage_resume_saved_at;
+  bool mow_cross_hatch{false};
+  std::map<uint32_t, CrossHatch> cross_hatch;
+  // Disabled sessions still latch their base orientation for resume, but do not
+  // create persistent alternation history or trigger EndSession metadata writes.
+  std::set<uint32_t> base_orientation_areas;
   /// True when GetNextUnmowedArea exhausted the area list because every area is
   /// genuinely DONE (not because of a transient service error / timeout / no
   /// areas defined). The coverage subtree reads this (IsCoverageComplete) to
@@ -360,6 +673,34 @@ struct BTContext
   /// Set to true when the robot is outside all allowed polygons.
   bool boundary_violation{false};
 
+  /// Mirrors /hardware_bridge/dig_escalated: the bridge's dig detector has
+  /// latched dig_escalate_count times inside dig_escalate_radius_m within
+  /// dig_escalate_window_s, i.e. the robot is wedged against something it
+  /// cannot get past (issue #500 — 17 latches, five in 23 s inside a 6 cm
+  /// square, 5.5 min for 20 cm of progress). The bridge's per-event response
+  /// is unchanged and it commands nothing extra; the DigObstructionGuard is
+  /// what stops the mission. Cleared by the bridge when the robot reaches the
+  /// charger.
+  bool dig_escalated{false};
+
+  /// Dig points reported by /hardware_bridge/dig_event during THIS session
+  /// (map frame). FollowStrip skips every coverage pose within
+  /// dig_skip_radius_m of one (dig_skip.hpp) — the anti re-dig protection of
+  /// issue #500, which lives here instead of in the keepout mask so that it
+  /// can never block planning from the robot's own pose. Written by the
+  /// subscriber callback under context_mutex; cleared by EndSession.
+  std::vector<DigPoint> session_dig_points;
+  /// Monotonic count of dig events received since the node started. NOT reset
+  /// by EndSession: FollowStrip compares it with the value it last saw to
+  /// notice a dig that happened while its goal was active. Guarded by
+  /// context_mutex.
+  std::uint64_t dig_event_count{0};
+  /// Skip radius around a dig point [m]. Injected by full_system.launch.py
+  /// from robot_config_util.dig_skip_radius() (chassis circumscribed radius:
+  /// inside it some part of the body is over the hole); <= 0 disables the
+  /// skip zones. Set once at startup.
+  double dig_skip_radius_m{kDefaultDigSkipRadiusM};
+
   /// Set to true when the robot is outside all allowed polygons by more
   /// than lethal_boundary_margin_m. Escalates the BoundaryGuard from
   /// "try to navigate back inside" to "emergency stop + wait for
@@ -393,16 +734,61 @@ struct BTContext
 
   /// Operator-configured drive speeds (m/s), sourced from mowgli_robot.yaml
   /// by behavior_tree_node and applied to the live controllers by SetNavMode:
-  /// transit_speed → FollowPath.desired_linear_vel (RPP transit), mowing_speed
-  /// → FollowCoveragePath.vx_max (MPPI coverage). Defaults match the shipped
+  /// transit_speed → FollowPath.primary_controller.max_linear_vel (RPP transit), mowing_speed
+  /// → FollowCoveragePath.speed_fast (FTC coverage). Defaults match the shipped
   /// template; SetNavMode halves them in "degraded" mode (floored at the host
   /// min-drive clamp).
   double transit_speed{0.25};
   double mowing_speed{0.2};
 
-  /// True if it was raining when the current mowing session started.
-  /// Set by WasRainingAtStart, checked by IsNewRain.
+  /// True if the MOWER's OWN sensor reported rain when the current mowing
+  /// session started ("the operator chose to mow in the rain"). Set by
+  /// WasRainingAtStart, checked by IsNewRain. Deliberately NOT fed by the
+  /// external verdict: a wet roof station at start must not license mowing
+  /// through the next real shower for the whole session.
   bool raining_at_mow_start{false};
+
+  /// Rain verdict pushed by an EXTERNAL source on `/external_rain`
+  /// (std_msgs/Bool, latched) — e.g. a roof weather station behind a Home
+  /// Assistant automation, relayed by mqtt_bridge_node from
+  /// `<prefix>/external_rain`. It only ever ADDS a reason to stop: the
+  /// on-board sensor (latest_status.rain_detected) is OR-ed with it in
+  /// RainingNow(), never overridden by it, so a "dry" external verdict can
+  /// not hide rain the mower itself feels. Written by the subscription
+  /// callback and read by the rain BT nodes under context_mutex.
+  bool external_rain{false};
+  /// Arrival time of the last /external_rain message; the epoch default
+  /// means "never received".
+  std::chrono::steady_clock::time_point external_rain_stamp{};
+  /// `use_external_rain`: master switch; false ignores /external_rain entirely.
+  bool use_external_rain{true};
+  /// A "wet" verdict older than this is ignored (fail back to the on-board
+  /// sensor alone) so a dead automation, broker or Home Assistant cannot park
+  /// the mower in RAIN_WAITING forever. 0 = never expires.
+  double external_rain_max_age_sec{7200.0};
+
+  /// True while a fresh external "wet" verdict is in force. Caller holds
+  /// context_mutex.
+  bool ExternalRainActive(std::chrono::steady_clock::time_point now) const
+  {
+    if (!use_external_rain || !external_rain || external_rain_stamp.time_since_epoch().count() == 0)
+    {
+      return false;
+    }
+    if (external_rain_max_age_sec <= 0.0)
+    {
+      return true;
+    }
+    return std::chrono::duration<double>(now - external_rain_stamp).count() <=
+           external_rain_max_age_sec;
+  }
+
+  /// Raining by ANY source: the on-board sensor or a fresh external verdict.
+  /// Caller holds context_mutex.
+  bool RainingNow(std::chrono::steady_clock::time_point now) const
+  {
+    return latest_status.rain_detected || ExternalRainActive(now);
+  }
 
   /// First time we observed continuous rain since the last dry sample.
   /// Used by IsNewRain to debounce short rain pulses (rain_debounce_sec).
@@ -483,6 +869,27 @@ struct BTContext
   /// existed and then died (LiDAR container crash, filter-chain death).
   std::chrono::steady_clock::time_point last_scan_time{};
 
+  /// Nav2 behaviour tree handed to NavigateToPose for COVERAGE transits
+  /// (trees/navigate_to_pose_transit.xml next to the main tree: selects
+  /// transit_goal_checker, final heading ignored). Empty = Nav2 default tree
+  /// (stopped_goal_checker, which opennav_docking still needs). Set once by
+  /// behavior_tree_node from the main tree's directory.
+  std::string transit_tree_xml;
+  /// Dedicated planner selection for explicit BoundaryGuard recovery only.
+  std::string boundary_recovery_tree_xml;
+
+  /// Goal-checker instance the coverage controller is dispatched with.
+  ///
+  /// Defaults to `coverage_goal_checker` — mowgli_nav2_plugins'
+  /// PathProgressGoalChecker, the only checker that survives a coverage path
+  /// whose start and end coincide (a closed headland ring): it requires the
+  /// robot to have tracked >= 95 % of the plan's poses before "reached" can
+  /// fire. ROS 2 Lyrical added a stock alternative, `coverage_axis_goal_checker`
+  /// (nav2_controller::AxisGoalChecker), which gates on the REMAINING length of
+  /// the transformed plan instead; it is configured in nav2_params_base.yaml and
+  /// selectable here for a field comparison. See docs/NAV2_LYRICAL_CONTROLLER_REVIEW.md.
+  std::string coverage_goal_checker_id{"coverage_goal_checker"};
+
   // -----------------------------------------------------------------------
   // Per-session flags reset by ClearCommand at session end
   // -----------------------------------------------------------------------
@@ -558,7 +965,7 @@ struct BTContext
   /// rings first, then straight serpentine swaths). Populated by
   /// PlanCoverageArea; FollowStrip dispatches ONE segment per
   /// FollowCoveragePath goal (RotationShim pivots in place at each segment
-  /// start, MPPI tracks the straight swath / smooth ring). Replaces the
+  /// start, FTC tracks the straight swath / smooth ring). Replaces the
   /// heading-jump re-segmentation heuristic, which silently failed on smooth
   /// turn arcs (field 2026-06-12: one 3982-pose "swath").
   std::vector<nav_msgs::msg::Path> current_strip_segments;
@@ -566,7 +973,7 @@ struct BTContext
   /// Hole-free continuous SUB-PATHS from the coverage server (issue #333), in
   /// drive order. A forward turn-around connector can't route around a large
   /// interior obstacle, so the continuous path is split where it would cross a
-  /// hole; FollowStrip drives each sub-path with MPPI and bridges the gap
+  /// hole or heading discontinuity; FollowStrip drives each sub-path with FTC and bridges the gap
   /// between consecutive sub-paths with a blade-off, costmap-aware Nav2 transit
   /// (its existing >kSegmentTransitGap behaviour) that routes around the
   /// obstacle. Exactly ONE entry for a hole-free field (== current_strip_path).
@@ -574,9 +981,23 @@ struct BTContext
   /// sub-path) instead of the single current_strip_path.
   std::vector<nav_msgs::msg::Path> current_strip_subpaths;
 
+  /// The planned area's outer boundary + obstacle holes, populated by
+  /// PlanCoverageArea alongside current_strip_* (from the same
+  /// ~/get_mowing_area response). Used ONLY by FollowStrip's end-of-pass
+  /// coverage-plausibility cross-check (issue #680,
+  /// coverage_plausibility_warning above) — everything else that needs the
+  /// area's geometry already has its own copy from planning.
+  geometry_msgs::msg::Polygon current_area_polygon;
+  std::vector<geometry_msgs::msg::Polygon> current_area_obstacles;
+
   /// Transit goal to reach the coverage path start (populated by
   /// PlanCoverageArea, consumed by TransitToStrip).
   geometry_msgs::msg::PoseStamped current_transit_goal;
+  /// Where TransitToStrip last FAILED to take the robot (map frame), if it did.
+  /// FollowStrip consumes it to skip — not repeat — the identical transit to its
+  /// first unit (field 2026-09-21: 53 s in TransitToStrip, then 43 s more in
+  /// FollowStrip on the same unreachable start). BT-tick-thread only.
+  std::optional<geometry_msgs::msg::Point> transit_to_strip_failed_at;
 
   /// Latest coverage percentage.
   float coverage_percent{0.0f};
@@ -589,6 +1010,18 @@ struct BTContext
   int total_swaths{0};
   int completed_swaths{0};
   int skipped_swaths{0};
+
+  /// True while FollowStrip is driving a blade-off transit between sub-paths
+  /// (its own transit_active_/transit_pending_ members, snapshotted at the
+  /// start of every onRunning() tick — see coverage_nodes.cpp), false otherwise. Reset in
+  /// onStart()/onHalted() so a stale true value can never survive past the
+  /// FollowStrip invocation that set it. Read by withLiveStatusFields
+  /// (status_snapshot.cpp) to fold "TRANSIT" into HighLevelStatus's
+  /// sub_state_name — a LIVE override of that otherwise tree-owned field,
+  /// because a transit begins/ends mid-FollowStrip, between tree ticks, so
+  /// only the live-field projection (not PublishHighLevelStatus, which does
+  /// not re-tick while FollowStrip runs) can track it accurately.
+  bool transiting{false};
 
   // -----------------------------------------------------------------------
   // High-level status publishing (shared publisher + last-published cache)
@@ -634,13 +1067,125 @@ struct BTContext
 ///     lawn. The GUI's "mow this area" button calls ~/start_in_area, which
 ///     sets current_command itself and never goes through that handler, so
 ///     clearing there cannot cancel a targeted request.
+///     EXCEPTIONS, decided at the call site by startClearsSingleAreaMode():
+///       - a plain COMMAND_START received while parked in StopHoldSequence's
+///         IDLE (the operator paused a run with "Pause" and pressed
+///         Resume/Start again) does NOT call this — Resume must continue the
+///         SAME targeted area, not silently widen to the whole lawn (field
+///         report 2026-09-18: a paused single-area run restarted at area 0
+///         instead of finishing the paused area).
+///       - nor does a COMMAND_START received in a battery charge hold
+///         (isChargeHoldState): there it is the operator's "Resume now"
+///         (BTContext::manual_resume_requested), which continues the SAME run.
+///         Clearing the clip there sent a targeted run that was nearly done
+///         back to area 0 and a full-lawn plan (field report 2026-10-05, area
+///         2 interrupted by the battery guard).
+///     A START from IDLE_DOCKED or any other state keeps the historical clear.
 /// Also drops an unconsumed target_area_index: a request that was never
 /// picked up (e.g. start_in_area during an emergency) must not silently
 /// hijack a later plain start.
 inline void clearSingleAreaMode(BTContext& ctx)
 {
   ctx.single_area_target.reset();
+  ctx.single_area_target_id.reset();
   ctx.target_area_index.reset();
+}
+
+/// True for the HighLevelStatus state_name values published while the tree
+/// is parked in a battery charge hold: BatteryGuardHandler's "CHARGING" and
+/// CriticalBatteryDock's "CRITICAL_BATTERY_CHARGING" (main_tree.xml). A
+/// COMMAND_START received in one of these states is an operator asking to
+/// resume the mow before the pack reaches battery_full_pct — see
+/// BTContext::manual_resume_requested.
+inline bool isChargeHoldState(const std::string& state_name)
+{
+  return state_name == "CHARGING" || state_name == "CRITICAL_BATTERY_CHARGING";
+}
+
+/// True only for "IDLE" — StopHoldSequence's stop-in-place (COMMAND_STOP=8,
+/// "Pause": mower off, halt where it stands, Nav2 left up so the mission can
+/// resume promptly; main_tree.xml). A plain COMMAND_START received here is
+/// the operator continuing the SAME run they just paused, targeted single
+/// area included, not asking for the whole lawn — see the exception this
+/// carves out of clearSingleAreaMode's unconditional-clear-on-Start rule at
+/// the call site in behavior_tree_node.cpp.
+///
+/// Deliberately narrower than "not a charge hold": IDLE_DOCKED (a finished /
+/// never-started session — EndSession already cleared the target, so this is
+/// moot) and the charge-hold states (isChargeHoldState — a low-battery dock
+/// or emergency that kept the session alive without EndSession, where the
+/// operator pressing Start explicitly does expect the whole lawn per
+/// clearSingleAreaMode's doc comment) must both keep the historical clear.
+/// StopHoldSequence is the only branch that publishes IDLE without also
+/// being reachable from a charge hold or a session end, so the state_name
+/// alone disambiguates without needing extra context fields.
+inline bool isResumableHoldState(const std::string& state_name)
+{
+  return state_name == "IDLE";
+}
+
+/// Kept coverage progress older than this is not resumed: the grass has grown back, and
+/// "98 % of the area is done" no longer describes the lawn. The next START then begins fresh.
+inline constexpr std::chrono::hours kIncompleteResumeMaxAge{24};
+
+/// True when any coverage progress has been recorded: a finished area, a completed swath or a
+/// mid-path resume cursor. Nothing to keep (or resume) otherwise.
+inline bool hasRecordedCoverageProgress(const BTContext& ctx)
+{
+  if (!ctx.completed_areas.empty() || !ctx.area_resume_pose_index.empty() ||
+      !ctx.area_unit_progress.empty())
+  {
+    return true;
+  }
+  for (const auto& entry : ctx.area_completed_swaths)
+  {
+    if (!entry.second.empty())
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Does a plain COMMAND_START keep the single-area clip it finds latched? Yes when the operator
+/// paused a run (isResumableHoldState), and — new — when the previous session ended unfinished
+/// and its progress was kept (BTContext::resume_after_incomplete_end): Play then continues the
+/// area that was in progress rather than widening to the whole lawn.
+inline bool keepsSingleAreaOnStart(const std::string& state_name, bool resume_after_incomplete_end)
+{
+  return isResumableHoldState(state_name) || resume_after_incomplete_end;
+}
+
+/// Has the progress kept by EndSession(keep_incomplete) aged out?
+inline bool incompleteResumeExpired(std::chrono::steady_clock::time_point kept_at,
+                                    std::chrono::steady_clock::time_point now)
+{
+  return now - kept_at > kIncompleteResumeMaxAge;
+}
+
+/// The same question for progress RESTORED from disk at boot, whose age is only known on the
+/// wall clock (BTContext::coverage_resume_saved_at): a steady clock does not survive a restart.
+/// A clock that went backwards since the save reads as a negative age, i.e. not expired — the Pi
+/// has no RTC but systemd restores the last known time, so the wall clock never runs behind a
+/// save made by this robot.
+inline bool restoredProgressExpired(std::chrono::system_clock::time_point saved_at,
+                                    std::chrono::system_clock::time_point now)
+{
+  return now - saved_at > kIncompleteResumeMaxAge;
+}
+
+/// Should a plain COMMAND_START received while the tree publishes `state_name`
+/// drop the single-area clip (clearSingleAreaMode)? No when it continues the
+/// SAME run — a Pause → Play from plain IDLE, or a manual "Resume now" out of
+/// a battery charge hold — and yes everywhere else, where a Start means "mow
+/// the lawn" (IDLE_DOCKED, MOWING, no status yet, ...). A session that ended
+/// unfinished with its progress kept (BTContext::resume_after_incomplete_end) is
+/// continued as well: Play resumes the area that was in progress.
+inline bool startClearsSingleAreaMode(const std::string& state_name,
+                                      bool resume_after_incomplete_end = false)
+{
+  return !keepsSingleAreaOnStart(state_name, resume_after_incomplete_end) &&
+         !isChargeHoldState(state_name);
 }
 
 }  // namespace mowgli_behavior

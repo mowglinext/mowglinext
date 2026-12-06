@@ -23,6 +23,7 @@
 #include "action_msgs/msg/goal_status.hpp"
 #include "geometry_msgs/msg/pose_stamped.hpp"
 #include "geometry_msgs/msg/quaternion.hpp"
+#include "mowgli_behavior/cancel_goal.hpp"
 #include "rcl_interfaces/srv/set_parameters.hpp"
 #include "tf2/LinearMath/Quaternion.hpp"
 #include "tf2/utils.hpp"
@@ -30,6 +31,26 @@
 
 namespace mowgli_behavior
 {
+namespace
+{
+
+/// rclcpp_action's result code -> our ROS-free outcome (action_outcome.hpp).
+GoalOutcome OutcomeFromResultCode(const rclcpp_action::ResultCode code)
+{
+  switch (code)
+  {
+    case rclcpp_action::ResultCode::SUCCEEDED:
+      return GoalOutcome::kSucceeded;
+    case rclcpp_action::ResultCode::CANCELED:
+      return GoalOutcome::kCanceled;
+    case rclcpp_action::ResultCode::ABORTED:
+    case rclcpp_action::ResultCode::UNKNOWN:
+    default:
+      return GoalOutcome::kAborted;
+  }
+}
+
+}  // namespace
 
 // ---------------------------------------------------------------------------
 // Internal helpers
@@ -91,7 +112,7 @@ void StopMoving::publish_zero(const rclcpp::Node::SharedPtr& node)
   zero.header.frame_id = "base_footprint";
   pub_->publish(zero);
 }
-
+int MemRun =0;
 BT::NodeStatus StopMoving::onStart()
 {
   auto ctx = config().blackboard->get<std::shared_ptr<BTContext>>("context");
@@ -106,9 +127,13 @@ BT::NodeStatus StopMoving::onStart()
   start_time_ = ctx->node->now();
 
   publish_zero(ctx->node);
-  RCLCPP_INFO(ctx->node->get_logger(),
+  if (MemRun == 1)
+  {
+    MemRun = 0;
+  RCLCPP_INFO_THROTTLE(ctx->node->get_logger(), *ctx->node->get_clock(), 5000,
               "StopMoving: streaming zero velocity for %.2fs",
               duration_sec_);
+  }
   return BT::NodeStatus::RUNNING;
 }
 
@@ -122,6 +147,7 @@ BT::NodeStatus StopMoving::onRunning()
   {
     return BT::NodeStatus::SUCCESS;
   }
+  
   return BT::NodeStatus::RUNNING;
 }
 
@@ -177,7 +203,7 @@ BT::NodeStatus SetNav2Lifecycle::tick()
   // No service client is created and no manage_nodes request is ever sent,
   // so behaviour is identical to a build without idle suspend.
   bool enabled = false;
-  config().blackboard->get<bool>("idle_nav2_suspend", enabled);
+  (void)config().blackboard->get<bool>("idle_nav2_suspend", enabled);
   if (!enabled)
   {
     return BT::NodeStatus::SUCCESS;
@@ -270,7 +296,8 @@ void NavigateToPose::ensureActionClient(const rclcpp::Node::SharedPtr& node)
 BT::NodeStatus NavigateToPose::onStart()
 {
   auto ctx = config().blackboard->get<std::shared_ptr<BTContext>>("context");
-
+ MemRun = 1;
+ 
   auto goal_res = getInput<std::string>("goal");
   if (!goal_res)
   {
@@ -304,6 +331,12 @@ BT::NodeStatus NavigateToPose::onStart()
   goal_msg.pose = target_pose;
 
   auto send_goal_options = rclcpp_action::Client<Nav2Goal>::SendGoalOptions{};
+  // Also ask for the result — see action_outcome.hpp for the lost-status race.
+  outcome_->Reset();
+  send_goal_options.result_callback = [slot = outcome_](const GoalHandle::WrappedResult& result)
+  {
+    slot->Record(OutcomeFromResultCode(result.code));
+  };
 
   goal_handle_future_ = action_client_->async_send_goal(goal_msg, send_goal_options);
   goal_handle_.reset();
@@ -337,7 +370,7 @@ BT::NodeStatus NavigateToPose::onRunning()
     }
   }
 
-  const auto status = goal_handle_->get_status();
+  const auto status = ResolveGoalStatus(goal_handle_->get_status(), outcome_->Get());
 
   switch (status)
   {
@@ -365,7 +398,7 @@ void NavigateToPose::onHalted()
   if (goal_handle_)
   {
     RCLCPP_INFO(ctx->node->get_logger(), "NavigateToPose: canceling active goal");
-    action_client_->async_cancel_goal(goal_handle_);
+    cancelGoalQuietly(action_client_, goal_handle_, ctx->node->get_logger(), "NavigateToPose");
     goal_handle_.reset();
   }
 }
@@ -377,33 +410,31 @@ void NavigateToPose::onHalted()
 void NavigateInsideBoundary::ResetState()
 {
   service_future_ = {};
-  set_param_future_ = {};
+  toggle_filter_future_ = {};
   clear_future_ = {};
   goal_handle_future_ = {};
   goal_handle_.reset();
-  backup_goal_handle_future_ = {};
-  backup_goal_handle_.reset();
-  backup_result_future_ = {};
-  backup_result_requested_ = false;
+  goal_result_future_ = {};
   recovery_pose_ = geometry_msgs::msg::Pose{};
   distance_outside_ = 0.0;
   pending_nav_result_ = BT::NodeStatus::FAILURE;
   keepout_disabled_ = false;
-  fallback_attempted_ = false;
   phase_ = Phase::WaitingForService;
 }
 
 void NavigateInsideBoundary::RequestKeepoutEnable(bool enabled)
 {
-  // Fire-and-forget: drop the returned future on the floor. AsyncParametersClient
-  // posts the request to the executor, so the parameter change goes out even
-  // when this BT node is being halted / destroyed shortly after.
-  if (!keepout_params_client_)
+  // Fire-and-forget: drop the returned future on the floor. The client posts
+  // the request to the executor, so it goes out even when this BT node is
+  // being halted / destroyed shortly after.
+  if (!keepout_toggle_client_)
     return;
-  if (!keepout_params_client_->service_is_ready())
-    return;
-  (void)keepout_params_client_->set_parameters(
-      {rclcpp::Parameter("keepout_filter.enabled", enabled)});
+  // Do NOT gate on service_is_ready(): on Cyclone/ARM discovery can report the
+  // service as not ready long after it exists (see the parameter-client note
+  // above). A request to an absent service just never gets a reply.
+  auto request = std::make_shared<ToggleFilterSrv::Request>();
+  request->data = enabled;
+  (void)keepout_toggle_client_->async_send_request(request);
 }
 
 BT::NodeStatus NavigateInsideBoundary::onStart()
@@ -419,21 +450,15 @@ BT::NodeStatus NavigateInsideBoundary::onStart()
     clear_client_ =
         ctx->node->create_client<ClearSrv>("/global_costmap/clear_entirely_global_costmap");
   }
-  if (!keepout_params_client_)
+  if (!keepout_toggle_client_)
   {
-    keepout_params_client_ =
-        std::make_shared<rclcpp::AsyncParametersClient>(ctx->node,
-                                                        "/global_costmap/global_costmap");
+    keepout_toggle_client_ =
+        ctx->node->create_client<ToggleFilterSrv>("/global_costmap/keepout_filter/toggle_filter");
   }
   if (!action_client_)
   {
     action_client_ = rclcpp_action::create_client<Nav2Goal>(ctx->node, "/navigate_to_pose");
   }
-  if (!backup_action_client_)
-  {
-    backup_action_client_ = rclcpp_action::create_client<BackUpAction>(ctx->node, "/backup");
-  }
-
   if (!service_client_->wait_for_service(std::chrono::seconds(2)))
   {
     RCLCPP_ERROR(ctx->node->get_logger(),
@@ -475,48 +500,65 @@ BT::NodeStatus NavigateInsideBoundary::onRunning()
 
     // Disable the global_costmap's keepout filter so Smac can plan from
     // the robot's current cell (which is in the keepout-lethal zone —
-    // that's why we triggered recovery in the first place). If the
-    // parameter service isn't ready, skip and try the Nav2 leg anyway;
-    // worst case Smac aborts with "Start occupied" and the outer
-    // RetryUntilSuccessful escalates to the lethal handler.
-    if (!keepout_params_client_->service_is_ready())
+    // that's why we triggered recovery in the first place). CostmapFilter
+    // exposes a SetBool service; changing a similarly named ROS parameter is
+    // accepted but does not toggle the filter.
+    if (!keepout_toggle_client_->service_is_ready())
     {
+      // Discovery-only signal, unreliable on Cyclone/ARM: warn and still send
+      // the request. The ack wait below (kToggleAckTimeoutSec) is what decides.
       RCLCPP_WARN(ctx->node->get_logger(),
-                  "NavigateInsideBoundary: global_costmap params service not ready — "
-                  "proceeding without disabling keepout filter");
-      phase_ = Phase::WaitingForGoalHandle;
-      return SendNav2Goal();
+                  "NavigateInsideBoundary: keepout toggle service not discovered yet — "
+                  "sending the disable request anyway and waiting for its ack");
     }
-    set_param_future_ = keepout_params_client_->set_parameters(
-        {rclcpp::Parameter("keepout_filter.enabled", false)});
+    toggle_sent_time_ = std::chrono::steady_clock::now();
+    auto request = std::make_shared<ToggleFilterSrv::Request>();
+    request->data = false;
+    // Treat the filter as potentially disabled as soon as the request is in
+    // flight. If the BT is halted before the response arrives, onHalted must
+    // still enqueue the matching enable request.
     keepout_disabled_ = true;
+    toggle_filter_future_ = keepout_toggle_client_->async_send_request(request).share();
     phase_ = Phase::DisablingKeepout;
     RCLCPP_INFO(ctx->node->get_logger(),
                 "NavigateInsideBoundary: disabling global_costmap keepout_filter "
-                "(recovery target=(%.2f, %.2f), %.2fm outside)",
+                "(recovery target=(%.2f, %.2f), robot %.2fm outside)",
                 recovery_pose_.position.x,
                 recovery_pose_.position.y,
                 distance_outside_);
     return BT::NodeStatus::RUNNING;
   }
 
-  // Phase 2: set_parameters acknowledged → kick off costmap clear.
+  // Phase 2: filter disable acknowledged → kick off costmap clear.
   if (phase_ == Phase::DisablingKeepout)
   {
-    if (set_param_future_.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready)
+    if (toggle_filter_future_.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready)
     {
-      return BT::NodeStatus::RUNNING;
+      const double waited =
+          std::chrono::duration<double>(std::chrono::steady_clock::now() - toggle_sent_time_)
+              .count();
+      if (waited < kToggleAckTimeoutSec)
+      {
+        return BT::NodeStatus::RUNNING;
+      }
+      // No ack: the filter may or may not be disabled. Do not move; ask for
+      // re-enable (harmless if it never was disabled) and fail the recovery.
+      RCLCPP_ERROR(ctx->node->get_logger(),
+                   "NavigateInsideBoundary: no ack from the keepout toggle service after %.0fs — "
+                   "refusing recovery motion",
+                   waited);
+      pending_nav_result_ = BT::NodeStatus::FAILURE;
+      return BeginReEnableKeepout();
     }
-    auto results = set_param_future_.get();
-    if (results.empty() || !results.front().successful)
+    auto response = toggle_filter_future_.get();
+    if (!response || !response->success)
     {
-      RCLCPP_WARN(ctx->node->get_logger(),
-                  "NavigateInsideBoundary: set_parameters(keepout_filter.enabled=false) failed: %s",
-                  results.empty() ? "empty response" : results.front().reason.c_str());
-      // Continue anyway — Smac may still fail, but we tried.
       keepout_disabled_ = false;
+      RCLCPP_ERROR(ctx->node->get_logger(),
+                   "NavigateInsideBoundary: keepout disable failed: %s — refusing recovery motion",
+                   response ? response->message.c_str() : "empty response");
+      return BT::NodeStatus::FAILURE;
     }
-
     // Clear the existing lethals stamped by the (now-disabled) keepout
     // filter. Without this, the master costmap still carries the old
     // lethal cells until the next costmap update sweeps them out.
@@ -554,129 +596,62 @@ BT::NodeStatus NavigateInsideBoundary::onRunning()
     goal_handle_ = goal_handle_future_.get();
     if (!goal_handle_)
     {
-      RCLCPP_ERROR(ctx->node->get_logger(),
-                   "NavigateInsideBoundary: nav2 rejected recovery goal — trying open-loop backup");
+      RCLCPP_ERROR(ctx->node->get_logger(), "NavigateInsideBoundary: nav2 rejected recovery goal");
       pending_nav_result_ = BT::NodeStatus::FAILURE;
-      if (!fallback_attempted_)
-      {
-        return BeginFallbackBackup();
-      }
       return BeginReEnableKeepout();
     }
+    goal_result_future_ = action_client_->async_get_result(goal_handle_);
     phase_ = Phase::WaitingForResult;
   }
 
   // Phase 5: poll the Nav2 result.
   if (phase_ == Phase::WaitingForResult)
   {
-    const auto status = goal_handle_->get_status();
-    switch (status)
+    if (goal_result_future_.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready)
     {
-      case action_msgs::msg::GoalStatus::STATUS_SUCCEEDED:
+      return BT::NodeStatus::RUNNING;
+    }
+    const auto result = goal_result_future_.get();
+    switch (result.code)
+    {
+      case rclcpp_action::ResultCode::SUCCEEDED:
         RCLCPP_INFO(ctx->node->get_logger(), "NavigateInsideBoundary: recovery complete");
         pending_nav_result_ = BT::NodeStatus::SUCCESS;
         return BeginReEnableKeepout();
-      case action_msgs::msg::GoalStatus::STATUS_ABORTED:
-        // Planner aborted (e.g. "Start occupied" because the robot's
-        // current cell is still lethal after our clear). Fall back to an
-        // open-loop reverse to physically pull the chassis off the
-        // boundary edge — that breaks the deadlock for the outer
-        // RetryUntilSuccessful, which will tick onStart() again from a
-        // fresh (post-backup) pose. Only do this ONCE per onStart()
-        // cycle so we don't spin in place.
-        RCLCPP_WARN(ctx->node->get_logger(),
-                    "NavigateInsideBoundary: nav2 aborted%s",
-                    fallback_attempted_ ? "" : " — trying open-loop backup");
+      case rclcpp_action::ResultCode::ABORTED:
+        RCLCPP_WARN(ctx->node->get_logger(), "NavigateInsideBoundary: nav2 aborted");
         pending_nav_result_ = BT::NodeStatus::FAILURE;
-        if (!fallback_attempted_)
-        {
-          return BeginFallbackBackup();
-        }
         return BeginReEnableKeepout();
-      case action_msgs::msg::GoalStatus::STATUS_CANCELED:
+      case rclcpp_action::ResultCode::CANCELED:
         RCLCPP_WARN(ctx->node->get_logger(), "NavigateInsideBoundary: nav2 canceled");
         pending_nav_result_ = BT::NodeStatus::FAILURE;
         return BeginReEnableKeepout();
       default:
-        return BT::NodeStatus::RUNNING;
-    }
-  }
-
-  // Phase 5b: open-loop reverse fallback when the planner can't escape the
-  // boundary lethal cell. Returns SUCCESS on completion so the outer
-  // IsBoundaryViolation check can decide whether we're back inside.
-  if (phase_ == Phase::FallbackBackingUp)
-  {
-    // Wait for goal acceptance.
-    if (!backup_goal_handle_)
-    {
-      if (backup_goal_handle_future_.wait_for(std::chrono::milliseconds(0)) !=
-          std::future_status::ready)
-      {
-        return BT::NodeStatus::RUNNING;
-      }
-      backup_goal_handle_ = backup_goal_handle_future_.get();
-      if (!backup_goal_handle_)
-      {
-        RCLCPP_ERROR(ctx->node->get_logger(),
-                     "NavigateInsideBoundary: /backup rejected fallback goal");
+        RCLCPP_ERROR(ctx->node->get_logger(), "NavigateInsideBoundary: unknown nav2 result");
         pending_nav_result_ = BT::NodeStatus::FAILURE;
         return BeginReEnableKeepout();
-      }
     }
-
-    if (!backup_result_requested_)
-    {
-      backup_result_future_ = backup_action_client_->async_get_result(backup_goal_handle_);
-      backup_result_requested_ = true;
-    }
-
-    if (backup_result_future_.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready)
-    {
-      return BT::NodeStatus::RUNNING;
-    }
-
-    auto result = backup_result_future_.get();
-    if (result.code == rclcpp_action::ResultCode::SUCCEEDED)
-    {
-      RCLCPP_INFO(ctx->node->get_logger(),
-                  "NavigateInsideBoundary: fallback backup complete — succeeding so "
-                  "outer IsBoundaryViolation can re-check from new pose");
-      // We have NOT reached the recovery target, but we have moved. The
-      // wrapping <Inverter><IsBoundaryViolation/></Inverter> in the BT
-      // will fail this iteration if we're still outside, which lets the
-      // outer RetryUntilSuccessful give us a fresh planner attempt from
-      // the new pose. Returning SUCCESS here (rather than FAILURE) is
-      // what gates that re-evaluation.
-      pending_nav_result_ = BT::NodeStatus::SUCCESS;
-    }
-    else
-    {
-      RCLCPP_WARN(ctx->node->get_logger(),
-                  "NavigateInsideBoundary: fallback backup did not succeed (code=%d)",
-                  static_cast<int>(result.code));
-      pending_nav_result_ = BT::NodeStatus::FAILURE;
-    }
-    return BeginReEnableKeepout();
   }
 
   // Phase 6: re-enable keepout before returning the latched Nav2 result.
   if (phase_ == Phase::ReEnablingKeepout)
   {
-    if (set_param_future_.valid() &&
-        set_param_future_.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready)
+    if (toggle_filter_future_.valid() &&
+        toggle_filter_future_.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready)
     {
       return BT::NodeStatus::RUNNING;
     }
-    if (set_param_future_.valid())
+    if (toggle_filter_future_.valid())
     {
-      auto results = set_param_future_.get();
-      if (results.empty() || !results.front().successful)
+      auto response = toggle_filter_future_.get();
+      if (!response || !response->success)
       {
-        RCLCPP_WARN(ctx->node->get_logger(),
-                    "NavigateInsideBoundary: re-enable keepout failed: %s — "
-                    "next costmap update with keepout disabled leaves the polygon unprotected",
-                    results.empty() ? "empty response" : results.front().reason.c_str());
+        RCLCPP_ERROR(ctx->node->get_logger(),
+                     "NavigateInsideBoundary: re-enable keepout failed: %s — retrying once and "
+                     "escalating to a stopped recovery failure",
+                     response ? response->message.c_str() : "empty response");
+        RequestKeepoutEnable(true);
+        pending_nav_result_ = BT::NodeStatus::FAILURE;
       }
     }
     keepout_disabled_ = false;
@@ -701,11 +676,18 @@ BT::NodeStatus NavigateInsideBoundary::SendNav2Goal()
   goal_msg.pose.header.stamp = ctx->node->now();
   goal_msg.pose.header.frame_id = "map";
   goal_msg.pose.pose = recovery_pose_;
+  if (ctx->boundary_recovery_tree_xml.empty())
+  {
+    RCLCPP_ERROR(ctx->node->get_logger(), "Boundary recovery tree unavailable");
+    pending_nav_result_ = BT::NodeStatus::FAILURE;
+    return BeginReEnableKeepout();
+  }
+  goal_msg.behavior_tree = ctx->boundary_recovery_tree_xml;
 
   goal_handle_future_ = action_client_->async_send_goal(goal_msg);
 
   RCLCPP_INFO(ctx->node->get_logger(),
-              "NavigateInsideBoundary: nav2 goal sent (x=%.2f y=%.2f, %.2fm outside)",
+              "NavigateInsideBoundary: nav2 goal sent (x=%.2f y=%.2f, robot %.2fm outside)",
               recovery_pose_.position.x,
               recovery_pose_.position.y,
               distance_outside_);
@@ -719,62 +701,26 @@ BT::NodeStatus NavigateInsideBoundary::BeginReEnableKeepout()
 
   if (!keepout_disabled_)
   {
-    // We never disabled (e.g. params service unavailable on entry), so
+    // We never disabled (e.g. toggle service unavailable on entry), so
     // nothing to re-enable. Return the latched Nav2 outcome directly.
     return pending_nav_result_;
   }
-  if (!keepout_params_client_ || !keepout_params_client_->service_is_ready())
+  if (!keepout_toggle_client_)
   {
     RCLCPP_WARN(ctx->node->get_logger(),
-                "NavigateInsideBoundary: cannot re-enable keepout — params service unavailable; "
-                "boundary protection will return on the next manual enable");
+                "NavigateInsideBoundary: cannot re-enable keepout — no toggle client; "
+                "boundary protection requires operator intervention");
+    pending_nav_result_ = BT::NodeStatus::FAILURE;
     keepout_disabled_ = false;
     return pending_nav_result_;
   }
-  set_param_future_ =
-      keepout_params_client_->set_parameters({rclcpp::Parameter("keepout_filter.enabled", true)});
+  // service_is_ready() is deliberately not consulted here either: a Nav2 run
+  // that brought the robot back inside must not be reported as FAILURE just
+  // because discovery lags; the request is sent and its reply checked.
+  auto request = std::make_shared<ToggleFilterSrv::Request>();
+  request->data = true;
+  toggle_filter_future_ = keepout_toggle_client_->async_send_request(request).share();
   phase_ = Phase::ReEnablingKeepout;
-  return BT::NodeStatus::RUNNING;
-}
-
-BT::NodeStatus NavigateInsideBoundary::BeginFallbackBackup()
-{
-  auto ctx = config().blackboard->get<std::shared_ptr<BTContext>>("context");
-
-  // Mark the slot consumed before any short-circuit return so we never
-  // attempt this twice in the same onStart() cycle.
-  fallback_attempted_ = true;
-
-  if (!backup_action_client_ || !backup_action_client_->action_server_is_ready())
-  {
-    RCLCPP_WARN(ctx->node->get_logger(),
-                "NavigateInsideBoundary: /backup action server unavailable for fallback");
-    return BeginReEnableKeepout();
-  }
-
-  // Fixed conservative reverse: 0.5 m at 0.16 m/s (matches v_linear_min so
-  // the wheel-PI envelope can actually drive it through the static-friction
-  // deadband). Generous time_allowance so slow motors don't trip the
-  // behavior's own watchdog.
-  constexpr double kBackupDist = 0.5;
-  constexpr double kBackupSpeed = 0.16;
-
-  BackUpAction::Goal goal_msg;
-  goal_msg.target.x = -kBackupDist;
-  goal_msg.target.y = 0.0;
-  goal_msg.target.z = 0.0;
-  goal_msg.speed = kBackupSpeed;
-  goal_msg.time_allowance = rclcpp::Duration::from_seconds(kBackupDist / kBackupSpeed * 3.0);
-
-  backup_goal_handle_future_ = backup_action_client_->async_send_goal(goal_msg);
-  backup_goal_handle_.reset();
-  backup_result_requested_ = false;
-  phase_ = Phase::FallbackBackingUp;
-
-  RCLCPP_INFO(ctx->node->get_logger(),
-              "NavigateInsideBoundary: fallback backup goal sent (%.2f m @ %.2f m/s)",
-              kBackupDist,
-              kBackupSpeed);
   return BT::NodeStatus::RUNNING;
 }
 
@@ -785,14 +731,11 @@ void NavigateInsideBoundary::onHalted()
   if (goal_handle_)
   {
     RCLCPP_INFO(ctx->node->get_logger(), "NavigateInsideBoundary: canceling goal");
-    action_client_->async_cancel_goal(goal_handle_);
+    cancelGoalQuietly(action_client_,
+                      goal_handle_,
+                      ctx->node->get_logger(),
+                      "NavigateInsideBoundary");
     goal_handle_.reset();
-  }
-  if (backup_goal_handle_)
-  {
-    RCLCPP_INFO(ctx->node->get_logger(), "NavigateInsideBoundary: canceling fallback backup");
-    backup_action_client_->async_cancel_goal(backup_goal_handle_);
-    backup_goal_handle_.reset();
   }
   if (keepout_disabled_)
   {
@@ -836,7 +779,25 @@ BT::NodeStatus BackUp::onStart()
 
   RCLCPP_INFO(ctx->node->get_logger(), "BackUp: reversing %.2fm at %.2f m/s", dist, speed);
 
-  goal_handle_future_ = action_client_->async_send_goal(goal_msg);
+  goal_dispatch_ = std::make_shared<GoalDispatch>();
+  rclcpp_action::Client<BackUpAction>::SendGoalOptions options;
+  options.goal_response_callback =
+      [dispatch = goal_dispatch_,
+       client = std::weak_ptr<rclcpp_action::Client<BackUpAction>>(action_client_),
+       logger = ctx->node->get_logger()](GoalHandle::SharedPtr handle)
+  {
+    bool halted;
+    {
+      std::lock_guard<std::mutex> lock(dispatch->mutex);
+      dispatch->handle = handle;
+      halted = dispatch->halted;
+    }
+    if (halted)
+    {
+      cancelGoalQuietly(client.lock(), handle, logger, "BackUp");
+    }
+  };
+  goal_handle_future_ = action_client_->async_send_goal(goal_msg, options);
   goal_handle_ = nullptr;
   result_requested_ = false;
   return BT::NodeStatus::RUNNING;
@@ -888,10 +849,17 @@ BT::NodeStatus BackUp::onRunning()
 
 void BackUp::onHalted()
 {
-  if (goal_handle_)
+  GoalHandle::SharedPtr handle;
+  if (goal_dispatch_)
+  {
+    std::lock_guard<std::mutex> lock(goal_dispatch_->mutex);
+    goal_dispatch_->halted = true;
+    handle = goal_dispatch_->handle;
+  }
+  if (handle)
   {
     auto ctx = config().blackboard->get<std::shared_ptr<BTContext>>("context");
-    action_client_->async_cancel_goal(goal_handle_);
+    cancelGoalQuietly(action_client_, handle, ctx->node->get_logger(), "BackUp");
     RCLCPP_INFO(ctx->node->get_logger(), "BackUp: halted, goal cancelled");
   }
   goal_handle_ = nullptr;
@@ -942,7 +910,7 @@ BT::NodeStatus SetNavMode::tick()
   // Apply the operator-configured speeds (from mowgli_robot.yaml via
   // behavior_tree_node → BTContext), NOT hardcoded magic numbers. We set the
   // knob each controller actually reads: FollowPath is RPP (via RotationShim),
-  // whose speed knob is desired_linear_vel; FollowCoveragePath is FTCController,
+  // whose speed knob is max_linear_vel; FollowCoveragePath is FTCController,
   // whose carrot-speed knob is speed_fast (FTC applies it live via its
   // onParameterChange). Setting vx_max here — the old MPPI knob — would spam
   // "parameter not declared" warnings and silently drop the operator's
@@ -958,7 +926,7 @@ BT::NodeStatus SetNavMode::tick()
       (mode == "precise") ? ctx->mowing_speed : std::max(0.5 * ctx->mowing_speed, kMinDriveSpeed);
 
   const std::vector<rclcpp::Parameter> params = {
-      rclcpp::Parameter("FollowPath.desired_linear_vel", transit),
+      rclcpp::Parameter("FollowPath.primary_controller.max_linear_vel", transit),
       rclcpp::Parameter("FollowCoveragePath.speed_fast", mowing),
   };
 

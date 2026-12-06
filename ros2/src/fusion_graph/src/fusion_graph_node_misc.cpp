@@ -111,6 +111,7 @@ void FusionGraphNode::SeedFromDockPose()
     dr_x_ = 0.0;
     dr_y_ = 0.0;
     dr_yaw_ = 0.0;
+    ResetLidarTiming();
     t_map_odom_anchor_valid_ = false;
   }
   // Latch the RTK-Fixed override one-shot so it doesn't fire later if
@@ -130,7 +131,7 @@ void FusionGraphNode::OnPeriodicSaveTimer()
   // wastes I/O on a graph that's not changing.
   constexpr uint8_t kAutonomous =
       mowgli_interfaces::msg::HighLevelStatus::HIGH_LEVEL_STATE_AUTONOMOUS;
-  if (!last_hl_state_valid_ || last_hl_state_ != kAutonomous)
+  if (!last_hl_state_valid_ || ((last_hl_state_ != kAutonomous)&&(last_hl_state_ != mowgli_interfaces::msg::HighLevelStatus::HIGH_LEVEL_STATE_MANUAL_MOWING)))
     return;
   if (!graph_->IsInitialized())
     return;

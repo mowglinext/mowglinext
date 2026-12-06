@@ -1,7 +1,7 @@
 // Copyright 2026 Mowgli Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// GraphManager implementation — persistence: Save/Load/Reset + binary (de)serializers. (The class
+// GraphManager implementation — persistence: Save/Load/Reset. (The class
 // implementation is split across several translation units to keep each file within the project's
 // 600-line budget; all share graph_manager.hpp + the inline PoseKey().)
 
@@ -9,11 +9,13 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <ios>
 #include <sstream>
 
+#include "fusion_graph/checkpoint_file.hpp"
 #include "fusion_graph/factors.hpp"
 #include "fusion_graph/graph_manager.hpp"
 #include <boost/serialization/export.hpp>
@@ -35,52 +37,71 @@ namespace fusion_graph
 {
 namespace
 {
-
-void SerializeScansBinary(const std::map<uint64_t, std::vector<Eigen::Vector2d>>& scans,
-                          std::ostream& os)
+bool DecodeSnapshot(const checkpoint::Payload& payload,
+                    gtsam::Values& values,
+                    uint64_t& next_index,
+                    double& time,
+                    double& latitude,
+                    double& longitude)
 {
-  uint64_t n = scans.size();
-  os.write(reinterpret_cast<const char*>(&n), sizeof(n));
-  for (const auto& [idx, pts] : scans)
+  try
   {
-    os.write(reinterpret_cast<const char*>(&idx), sizeof(idx));
-    uint64_t m = pts.size();
-    os.write(reinterpret_cast<const char*>(&m), sizeof(m));
-    for (const auto& p : pts)
+    values.clear();
+    gtsam::deserializeXML(payload.graph, values);
+    next_index = 0;
+    time = latitude = longitude = 0.0;
+    std::istringstream metadata(payload.metadata);
+    std::string line;
+    const auto number = [](const std::string& val)
     {
-      double xy[2] = {p.x(), p.y()};
-      os.write(reinterpret_cast<const char*>(xy), sizeof(xy));
+      size_t consumed = 0;
+      const double result = std::stod(val, &consumed);
+      if (consumed != val.size() || !std::isfinite(result))
+        throw std::invalid_argument("invalid checkpoint number");
+      return result;
+    };
+    while (std::getline(metadata, line))
+    {
+      const auto eq = line.find('=');
+      if (eq == std::string::npos)
+        continue;
+      const auto key = line.substr(0, eq);
+      const auto val = line.substr(eq + 1);
+      if (key == "next_index")
+      {
+        size_t consumed = 0;
+        next_index = std::stoull(val, &consumed);
+        if (val.empty() || val[0] == '-' || consumed != val.size())
+          return false;
+      }
+      else if (key == "last_node_time_s")
+        time = number(val);
+      else if (key == "datum_lat")
+        latitude = number(val);
+      else if (key == "datum_lon")
+        longitude = number(val);
     }
-  }
-}
-
-bool DeserializeScansBinary(std::istream& is,
-                            std::map<uint64_t, std::vector<Eigen::Vector2d>>& scans)
-{
-  uint64_t n = 0;
-  if (!is.read(reinterpret_cast<char*>(&n), sizeof(n)))
-    return false;
-  for (uint64_t i = 0; i < n; ++i)
-  {
-    uint64_t idx = 0, m = 0;
-    if (!is.read(reinterpret_cast<char*>(&idx), sizeof(idx)))
+    if (next_index == 0 || !values.exists(PoseKey(next_index - 1)))
       return false;
-    if (!is.read(reinterpret_cast<char*>(&m), sizeof(m)))
-      return false;
-    std::vector<Eigen::Vector2d> pts;
-    pts.reserve(m);
-    for (uint64_t j = 0; j < m; ++j)
+    // Metadata must name the actual last pose, including legacy archives.
+    // Otherwise the first live between-factor can reference a missing key.
+    for (const auto& value : values)
     {
-      double xy[2];
-      if (!is.read(reinterpret_cast<char*>(xy), sizeof(xy)))
+      const gtsam::Symbol sym(value.key);
+      if (sym.chr() != 'x')
+        continue;
+      const auto pose = value.value.cast<gtsam::Pose2>();
+      if (sym.index() >= next_index || !std::isfinite(pose.x()) || !std::isfinite(pose.y()) ||
+          !std::isfinite(pose.theta()))
         return false;
-      pts.emplace_back(xy[0], xy[1]);
     }
-    scans.emplace(idx, std::move(pts));
+    return true;
   }
-  return true;
+  catch (const std::exception&)
+  {
+    return false;
+  }
 }
-
 }  // namespace
 
 void GraphManager::Reset()
@@ -114,15 +135,10 @@ void GraphManager::ResetLocked()
   queue_ = UnaryQueue{};
 
   latest_.reset();
-  loop_closures_added_ = 0;
   ticks_since_cov_ = 0;
-  loop_closure_edges_.clear();
-  scans_.clear();
-  // keyframes_ is deliberately NOT cleared here. This reset is the live-graph
-  // self-heal path (IndeterminateSystem catch) — the keyframe map is the
-  // reset-exempt ABSOLUTE reference (datum-anchored, captured only under stable
-  // RTK-Fixed) and stays valid after the live graph re-seeds in the same datum
-  // frame. A user-triggered full wipe clears it via ClearKeyframes().
+  // This reset is the live-graph self-heal path (IndeterminateSystem catch):
+  // the graph re-seeds in the same datum frame. The LiDAR occupancy grid the
+  // map anchor localises against lives in the node, not here, and survives.
 
   // Cancel any in-flight async rebase: phase 3 of RebaseISAM2 checks
   // this flag before swapping isam_, so clearing it here makes the
@@ -132,21 +148,27 @@ void GraphManager::ResetLocked()
   rebase_pending_factors_.resize(0);
   rebase_pending_values_.clear();
 }
-
+int Deborde(const char *Action, double x, double y)
+{
+  int Ret = 0;
+  if (     !std::isfinite(x) || !std::isfinite(y) ||   std::fabs(x) > 300.0 || std::fabs(y) > 300.0)
+  {
+     fprintf(stderr, "%s Deborde: x=%f y=%f\n", Action, x, y);
+    Ret=1;
+  }
+  return Ret;
+}
 bool GraphManager::Save(const std::string& prefix) const
+try
 {
   // Phase 1: snapshot under the lock. Holding the lock for the full
   // I/O duration (~500 ms on this robot's eMMC) is what stalled Nav2's
   // map→odom TF lookups during periodic 5-min auto-saves on
   // 2026-05-14 — controller_server hit `Transform data too old` and
   // aborted FollowStrip / DockRobot. Copy out everything Save needs
-  // (gtsam::Values is value-copyable; scans_ is write-once after the
-  // entry is inserted, so the map copy is consistent without further
-  // synchronization), then release the lock so Tick can keep running
+  // (gtsam::Values is value-copyable), then release the lock so Tick can keep running
   // while the bytes hit disk.
   gtsam::Values estimate_snapshot;
-  std::map<uint64_t, std::vector<Eigen::Vector2d>> scans_snapshot;
-  std::map<uint64_t, Keyframe> keyframes_snapshot;
   uint64_t next_index_snapshot = 0;
   double last_node_time_s_snapshot = 0.0;
   {
@@ -162,149 +184,146 @@ bool GraphManager::Save(const std::string& prefix) const
     // serialized state must reflect all factor updates since the last
     // RefreshEstimateLocked() call.
     RefreshEstimateLocked();
+    if (!initialized_ || current_estimate_.empty())
+      return false;
     estimate_snapshot = current_estimate_;
-    scans_snapshot = scans_;
-    keyframes_snapshot = keyframes_;  // write-once entries → consistent copy
     next_index_snapshot = next_index_;
     last_node_time_s_snapshot = last_node_time_s_;
   }
 
+  const auto& save_pose =
+    estimate_snapshot.at<gtsam::Pose2>(PoseKey(next_index_snapshot - 1));
+//fprintf(stderr, "Save checkpoint: ");
+int Ret = Deborde("Save", save_pose.x(), save_pose.y());
+if (Ret)
+  {
+    const auto save_key = PoseKey(next_index_snapshot - 1);
+    fprintf(stderr, "fusion_graph::Save:  %ld Deborde 300m %f %f\n",next_index_snapshot - 1, save_pose.x(), save_pose.y());
+    estimate_snapshot.update(save_key, gtsam::Pose2(12.0, 12.0, save_pose.theta()));
+
+    Ret++;
+  }
+
   // Phase 2: I/O without the lock.
-  try
-  {
-    std::ofstream graph_os(prefix + ".graph");
-    if (!graph_os)
-      return false;
-    graph_os << gtsam::serializeXML(estimate_snapshot);
-    graph_os.close();
+  std::ostringstream meta_os;
+  meta_os << "next_index=" << next_index_snapshot << "\n";
+  // Datum (WGS84) tags the graph to its garden so a graph saved at one site
+  // is rejected at another on Load. 9 decimals ≈ 0.1 mm at lat/lon scale.
+  meta_os << "datum_lat=" << std::fixed << std::setprecision(9) << params_.datum_lat << "\n";
+  meta_os << "datum_lon=" << std::fixed << std::setprecision(9) << params_.datum_lon << "\n";
+  // Wall-clock seconds need ≥10 integer digits + a few fractional, so
+  // default 6-digit iostream precision (1.7774e+09) silently corrupts
+  // the timestamp. setprecision(15) is safe for double round-trip.
+  meta_os << "last_node_time_s=" << std::setprecision(6) << last_node_time_s_snapshot << "\n";
+  // If recovery selected .previous, never rotate an unreadable primary over
+  // it. Framing/CRC alone cannot validate XML or metadata pose identities.
+  checkpoint::Payload old;
+  gtsam::Values old_values;
+  uint64_t old_index = 0;
+  double old_time = 0.0, old_latitude = 0.0, old_longitude = 0.0;
+  const bool backup_current =
+      checkpoint::Read(prefix + ".checkpoint", old) &&
+      DecodeSnapshot(old, old_values, old_index, old_time, old_latitude, old_longitude);
+  bool saved = checkpoint::Save(prefix,
+                          {gtsam::serializeXML(estimate_snapshot), meta_os.str()},
+                          backup_current);
+                            if (saved)
+    fprintf(stdout, "fusion_graph::Save: graphe sauvegardé dans %s.checkpoint\n",
+            prefix.c_str());
+  else
+    fprintf(stderr, "fusion_graph::Save: échec de sauvegarde dans %s.checkpoint\n",
+            prefix.c_str());
+   return saved;
 
-    std::ofstream scans_os(prefix + ".scans", std::ios::binary);
-    if (!scans_os)
-      return false;
-    SerializeScansBinary(scans_snapshot, scans_os);
-    scans_os.close();
-
-    // Keyframe map (4th file). Written even when empty (a valid header + 0
-    // count) so the on-disk set is always complete.
-    std::ofstream kf_os(prefix + ".keyframes", std::ios::binary);
-    if (!kf_os)
-      return false;
-    SerializeKeyframesBinary(kf_os, keyframes_snapshot);
-    kf_os.close();
-
-    std::ofstream meta_os(prefix + ".meta");
-    if (!meta_os)
-      return false;
-    meta_os << "next_index=" << next_index_snapshot << "\n";
-    // Datum (WGS84) tags the map to its garden so a keyframe map is rejected
-    // at a different site on Load. 9 decimals ≈ 0.1 mm at lat/lon scale.
-    meta_os << "datum_lat=" << std::fixed << std::setprecision(9) << params_.datum_lat << "\n";
-    meta_os << "datum_lon=" << std::fixed << std::setprecision(9) << params_.datum_lon << "\n";
-    // Wall-clock seconds need ≥10 integer digits + a few fractional, so
-    // default 6-digit iostream precision (1.7774e+09) silently corrupts
-    // the timestamp. setprecision(15) is safe for double round-trip.
-    meta_os << "last_node_time_s=" << std::setprecision(6) << last_node_time_s_snapshot << "\n";
-    meta_os.close();
-  }
-  catch (const std::exception& e)
-  {
-    fprintf(stderr, "fusion_graph::Save: %s\n", e.what());
-    return false;
-  }
-  return true;
+}
+catch (const std::exception& e)
+{
+  fprintf(stderr, "Catch fusion_graph::Save: %s\n", e.what());
+  return false;
 }
 
 bool GraphManager::Load(const std::string& prefix)
+try
 {
   std::lock_guard<std::mutex> lock(mu_);
   if (initialized_)
     return false;
 
   gtsam::Values loaded_values;
-  try
-  {
-    std::ifstream graph_is(prefix + ".graph");
-    if (!graph_is)
-      return false;
-    std::stringstream buf;
-    buf << graph_is.rdbuf();
-    gtsam::deserializeXML(buf.str(), loaded_values);
-  }
-  catch (const std::exception&)
-  {
-    return false;
-  }
-
-  std::map<uint64_t, std::vector<Eigen::Vector2d>> loaded_scans;
-  try
-  {
-    std::ifstream scans_is(prefix + ".scans", std::ios::binary);
-    if (!scans_is)
-      return false;
-    if (!DeserializeScansBinary(scans_is, loaded_scans))
-      return false;
-  }
-  catch (const std::exception&)
-  {
-    return false;
-  }
-
-  // Keyframe map (4th file). ABSENT is fine — pre-feature on-disk triples
-  // ({.graph,.scans,.meta}) must still load. A present-but-corrupt/old-version
-  // file degrades to an empty map rather than failing the whole restore.
-  std::map<uint64_t, Keyframe> loaded_keyframes;
-  try
-  {
-    std::ifstream kf_is(prefix + ".keyframes", std::ios::binary);
-    if (kf_is && !DeserializeKeyframesBinary(kf_is, loaded_keyframes))
-      loaded_keyframes.clear();
-  }
-  catch (const std::exception&)
-  {
-    loaded_keyframes.clear();
-  }
-
   uint64_t next_idx = 0;
   double last_t = 0.0;
   double loaded_datum_lat = 0.0;
   double loaded_datum_lon = 0.0;
-  try
+  const std::string current = prefix + ".checkpoint";
+  const std::string previous = current + ".previous";
+  // An invalid modern file must never silently select a stale legacy pair.
+  // symlink_status also treats a dangling symlink as a present, bad file.
+  const auto present = [](const std::string& path)
   {
-    std::ifstream meta_is(prefix + ".meta");
-    if (!meta_is)
-      return false;
-    std::string line;
-    while (std::getline(meta_is, line))
+    return std::filesystem::symlink_status(path).type() != std::filesystem::file_type::not_found;
+  };
+  const bool modern = present (current) || present(previous);
+  bool decoded = false;
+  for (const auto& path :
+       modern ? std::vector<std::string>{current, previous} : std::vector<std::string>{prefix})
+  {
+    try
     {
-      auto eq = line.find('=');
-      if (eq == std::string::npos)
+      checkpoint::Payload payload;
+      if (modern)
+      {
+        if (!checkpoint::Read(path, payload))
+          continue;
+      }
+      else
+      {
+        const auto read_legacy = [](const std::string& name, std::string& bytes)
+        {
+          std::ifstream in(name, std::ios::binary);
+          if (!in)
+            return false;
+          bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+          return !in.bad();
+        };
+        if (!read_legacy(path + ".graph", payload.graph) ||
+            !read_legacy(path + ".meta", payload.metadata))
+          continue;
+      }
+      if (!DecodeSnapshot(
+              payload, loaded_values, next_idx, last_t, loaded_datum_lat, loaded_datum_lon))
         continue;
-      const std::string key = line.substr(0, eq);
-      const std::string val = line.substr(eq + 1);
-      if (key == "next_index")
-        next_idx = std::stoull(val);
-      else if (key == "last_node_time_s")
-        last_t = std::stod(val);
-      else if (key == "datum_lat")
-        loaded_datum_lat = std::stod(val);
-      else if (key == "datum_lon")
-        loaded_datum_lon = std::stod(val);
+      decoded = false;//Renaud true;
+      const auto& last_pose = loaded_values.at<gtsam::Pose2>(PoseKey(next_idx - 1));
+fprintf(stderr,
+        "fusion_graph::Load: accepted '%s', pose[%llu] = "
+        "(x=%.6f, y=%.6f, theta=%.6f rad)\n",
+        path.c_str(),
+        static_cast<unsigned long long>(next_idx - 1),
+        last_pose.x(),
+        last_pose.y(),
+        last_pose.theta());
+      decoded = true;
+
+  //   const auto& last_pose = loaded_values.at<gtsam::Pose2>(PoseKey(next_idx - 1));
+//fprintf(stderr, "Load checkpoint: ");
+
+      break;
+    }
+    catch (const std::exception&)
+    {
+      // Try only the retained complete generation; no mixed sidecar fallback.
     }
   }
-  catch (const std::exception&)
-  {
+  if (!decoded)
     return false;
-  }
 
   // Cross-garden guard: if BOTH the configured and the persisted datum are set,
-  // reject a map whose datum differs — its keyframe absolute poses (and graph)
-  // belong to a different site and would inject wrong absolute factors. Skipped
-  // when the configured datum is unset (0,0) so self-seeded bootstrap reloads.
+  // reject a graph whose datum differs — its node poses belong to a different
   // site and would inject wrong absolute factors. Skipped when the configured datum
   // is unset (0,0) so self-seeded bootstrap reloads.
-  /*const*/ bool have_cfg_datum =
+  const bool have_cfg_datum =
       std::abs(params_.datum_lat) > 1.0e-9 || std::abs(params_.datum_lon) > 1.0e-9;
-  /*const*/ bool have_persisted_datum =
+  const bool have_persisted_datum =
       std::abs(loaded_datum_lat) > 1.0e-9 || std::abs(loaded_datum_lon) > 1.0e-9;
   if (have_cfg_datum && have_persisted_datum &&
       (std::abs(loaded_datum_lat - params_.datum_lat) > 1.0e-6 ||
@@ -317,48 +336,9 @@ bool GraphManager::Load(const std::string& prefix)
             params_.datum_lon,
             loaded_datum_lat,
             loaded_datum_lon);
-
     return false;
   }
-// 1. Détection des Datums disponibles
- ///* const bool*/ have_cfg_datum =  std::abs(params_.datum_lat) > 1.0e-9 || std::abs(params_.datum_lon) > 1.0e-9;
- /* const bool*/ have_persisted_datum =  std::abs(loaded_datum_lat) > 1.0e-9 || std::abs(loaded_datum_lon) > 1.0e-9;
 
-  // CAS A : Le fichier .meta n'a PAS de Datum, mais le YAML en a un
-  if (!have_persisted_datum && have_cfg_datum)
-  {
-    fprintf(stderr,
-            "fusion_graph::Load: WARNING - No persisted datum in .meta, "
-            "adopting configured datum (%.7f, %.7f)\n",
-            params_.datum_lat,
-            params_.datum_lon);
-    
-    // On affecte le Datum configuré au Datum chargé pour cette session
-    loaded_datum_lat = params_.datum_lat;
-    loaded_datum_lon = params_.datum_lon;
-  }
-  // CAS B : Aucun Datum n'est configuré NULLE PART (Ni .meta, ni YAML)
-  else if (!have_persisted_datum && !have_cfg_datum)
-  {
-    fprintf(stderr,
-            "fusion_graph::Load: FATAL ERROR - No Datum defined anywhere! "
-            "Aborting to prevent map corruption at (0,0).\n");
-    return false; // Ou std::exit(EXIT_FAILURE); pour faire crasher le nœud immédiatement
-  }
-  // CAS C : Les deux existent mais sont différents (protection inter-jardins)
-  else if (have_cfg_datum && have_persisted_datum &&
-          (std::abs(loaded_datum_lat - params_.datum_lat) > 1.0e-6 ||
-           std::abs(loaded_datum_lon - params_.datum_lon) > 1.0e-6))
-  {
-    fprintf(stderr,
-            "fusion_graph::Load: datum mismatch (persisted map cfg=%.9f,%.9f vs "
-            "loaded=%.9f,%.9f) — rejecting cross-garden map\n",
-            params_.datum_lat,
-            params_.datum_lon,
-            loaded_datum_lat,
-            loaded_datum_lon);
-    return false;
-  }
   // Refuse to restore a degenerate persisted state. With next_idx == 0
   // (or no values at all) marking initialized_ would let CreateNodeLocked
   // form PoseKey(next_idx - 1) and underflow into a 2^64-1 Symbol index
@@ -370,8 +350,7 @@ bool GraphManager::Load(const std::string& prefix)
 
   // Re-seed iSAM2 with each loaded pose pinned by a tight prior; the
   // priors keep optimization stable as new wheel/GPS factors arrive.
-  // The covariances are looser than the live priors so loop-closures
-  // can still re-balance the loaded portion if it was inconsistent.
+  // The covariances allow new absolute observations to refine the loaded poses.
   //
   // Sliding-window cap on RESTORE. RebaseISAM2 caps the LIVE graph at
   // max_graph_nodes, but it only runs from the 30 s maintenance timer — Load()
@@ -407,27 +386,11 @@ bool GraphManager::Load(const std::string& prefix)
                                             pin_noise));
     kept_values.insert(key_value.key, key_value.value);
   }
-  isam_.update(fg, kept_values);
+  auto restored = isam_;
+  restored.update(fg, kept_values);
+  isam_ = std::move(restored);
   estimate_dirty_ = true;
 
-  scans_ = std::move(loaded_scans);
-  // Drop scan blobs for nodes outside the restored window — their poses are no
-  // longer in the graph so they can't be loop-closure candidates; keeping them
-  // only wastes RAM.
-  if (cutoff > 0)
-  {
-    for (auto it = scans_.begin(); it != scans_.end();)
-    {
-      if (it->first < cutoff)
-        it = scans_.erase(it);
-      else
-        ++it;
-    }
-  }
-  // Keyframes are the durable absolute map — restored WHOLE (no window cutoff),
-  // independent of the pose window. Resume the id counter past the highest id.
-  keyframes_ = std::move(loaded_keyframes);
-  next_keyframe_id_ = keyframes_.empty() ? 0 : (keyframes_.rbegin()->first + 1);
   next_index_ = next_idx;
   // Clamp loaded timestamp to "now" so a meta written with stale
   // precision (legacy iostream default, e.g. "1.7774e+09") doesn't
@@ -467,6 +430,15 @@ bool GraphManager::Load(const std::string& prefix)
     }
     out.node_index = next_index_ - 1;
     out.timestamp = last_node_time_s_;
+
+    int Ret = Deborde("Load", out.pose.x(), out.pose.y());
+if (Ret)
+{
+   fprintf(stderr, "fusion_graph::Load: %ld Viole 300m %f %f\n",next_index_ - 1, out.pose.x(), out.pose.y());
+ out.pose= gtsam::Pose2 (10.0, 10.0, out.pose.theta()); // x = 10, y = 10, yaw conservé
+}
+
+
     latest_ = out;
     // Persisted files store the latest timestamp but not a complete per-node
     // timeline. Index only the pose whose epoch is known; subsequent live
@@ -476,6 +448,11 @@ bool GraphManager::Load(const std::string& prefix)
   }
 
   return true;
+}
+catch (const std::exception& e)
+{
+  fprintf(stderr, "fusion_graph::Load: %s\n", e.what());
+  return false;
 }
 
 }  // namespace fusion_graph

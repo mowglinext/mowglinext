@@ -50,7 +50,7 @@ void OdometryPublisher::reset()
   odom_acc_dt_ms_ = 0;
   wheels_stationary_ = true;
 }
-
+int Mem0;
 void OdometryPublisher::handle_packet(const LlOdometry& pkt,
                                       double ticks_per_meter,
                                       double wheel_track,
@@ -209,7 +209,7 @@ void OdometryPublisher::handle_packet(const LlOdometry& pkt,
   msg.header.stamp = stamp;
   msg.header.frame_id = "odom";
   msg.child_frame_id = "base_link";
-
+ 
   // Force zero whenever the dock contacts are live. Charging current
   // proves the robot is mechanically anchored to the dock — the motors
   // cannot have moved it regardless of BT state. Previous narrower
@@ -234,6 +234,35 @@ void OdometryPublisher::handle_packet(const LlOdometry& pkt,
 
   msg.twist.twist.linear.x = vx;
   msg.twist.twist.angular.z = vyaw;
+if (fabs(msg.twist.twist.angular.z)>1E-80) //Renaud
+ {
+  if (!Mem0)
+  {
+    Mem0 = 1;
+      RCLCPP_WARN(node_.get_logger(),
+                "OdomPublisher: angular.z != 0 "
+                "(linear.x=%.9f, angular.z=%.9f) ",
+                msg.twist.twist.linear.x,
+                msg.twist.twist.angular.z);
+}
+            msg.twist.twist.angular.z =0;
+ }
+ else
+ Mem0 = 0;
+
+if ((fabs(msg.twist.twist.angular.z)>1)||(fabs(msg.twist.twist.linear.x)>1)) //Renaud
+{
+      RCLCPP_WARN(node_.get_logger(),
+                "OdomPublisher: linear.x or angular.z > 1 "
+                "(linear.x=%.9f, angular.z=%.9f) ",
+                msg.twist.twist.linear.x,
+                msg.twist.twist.angular.z);
+if ((fabs(msg.twist.twist.angular.z)>1)) //Renaud
+msg.twist.twist.angular.z=0;
+if ((fabs(msg.twist.twist.linear.x)>1))
+msg.twist.twist.linear.x=0;
+}
+
 
   // Covariance: force_zero → very tight (we're certain we're not moving).
   // Otherwise: linear vel σ = 0.1 m/s, yaw rate σ = 0.03 rad/s (tight

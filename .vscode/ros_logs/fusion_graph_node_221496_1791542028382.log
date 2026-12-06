@@ -1,0 +1,5 @@
+[INFO] [1791542034.315816435] [fusion_graph_node]: fusion_graph: loaded persisted graph from '/home/oldtour/mowglinext/log/fusion_graph.*'
+[INFO] [1791542042.244607032] [fusion_graph_node]: fusion_graph: dedicated TF broadcast thread at 20.0 Hz (lead 0.100 s)
+[INFO] [1791542042.244641774] [fusion_graph_node]: fusion_graph_node up: datum=(44.461007677, -0.367992471), node_period=0.020s
+[WARN] [1791542042.244905640] [fusion_graph_node]: fusion_graph:  Init doc event 1 1
+[INFO] [1791542042.495526959] [fusion_graph_node]: fusion_graph: dock-arrival auto-save → ok

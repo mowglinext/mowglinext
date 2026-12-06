@@ -38,6 +38,7 @@ from typing import Optional
 from nav_msgs.msg import Odometry
 
 import rclpy
+import time
 from rclpy.node import Node
 from rclpy.qos import (
     DurabilityPolicy,
@@ -67,6 +68,9 @@ class SimWheelSlip(Node):
         self._slip_vx_bias = float(
             self.declare_parameter('slip_vx_bias', 0.05).value
         )
+        self._raw_window_start = time.monotonic()
+        self._raw_max_vx = 0.0
+        self._raw_max_wz = 0.0
 
         if self._slip_duration >= self._slip_period:
             self.get_logger().warn(
@@ -120,7 +124,32 @@ class SimWheelSlip(Node):
 
     def _on_odom(self, msg: Odometry) -> None:
         ros_now_s = self.get_clock().now().nanoseconds * 1e-9
+        now = time.monotonic()
+        vx = float(msg.twist.twist.linear.x)
+        wz = float(msg.twist.twist.angular.z)
+        if ((abs(vx) < 1.e-3) and (abs(wz) < 1.e-3)):
+          vx = 0.0
+          wz = 0.0
+        if abs(vx) > abs(self._raw_max_vx):
+            self._raw_max_vx = vx
+        if abs(wz) > abs(self._raw_max_wz):
+            self._raw_max_wz = wz
+        if (
+            (abs(self._raw_max_vx) > 1e-3 or abs(self._raw_max_wz) > 1e-3)
+            and self._raw_window_start is not None
+            and now - self._raw_window_start >= 1.0
+        ):
+          self.get_logger().warning(    
+            f'wheel_odom_raw max sur 1 s: '
+            f'vx={self._raw_max_vx:+.3f} m/s, wz={self._raw_max_wz:+.3f} rad/s'
+          )
+          self._raw_window_start = now
+          self._raw_max_vx = 0.0
+          self._raw_max_wz = 0.0
         out = msg  # nav_msgs/Odometry — we mutate twist.linear.x and covariance
+        out.twist.twist.linear.x = vx;
+        out.twist.twist.angular.z = wz;
+        self._slip_vx_bias =0;#Renaud
         if self._slip_active(ros_now_s):
             out.twist.twist.linear.x += self._slip_vx_bias
             self._slip_count += 1

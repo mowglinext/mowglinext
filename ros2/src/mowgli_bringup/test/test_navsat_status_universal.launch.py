@@ -45,8 +45,11 @@ def generate_test_description():
         parameters=[
             {
                 "use_sim_time": False,
-                "datum_lat": 48.137154000,
-                "datum_lon": 11.576124000,
+                "datum_lat": 44.461007677,
+                "datum_lon": -0.367992471,
+                "dock_pose_x": -3.364,
+                "dock_pose_y": -3.141,
+                "dock_pose_yaw": 1.952,   # à ajuster selon ce que trouve le grep, et l'orientation réelle de ta station
             }
         ],
     )

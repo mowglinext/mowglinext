@@ -1,0 +1,56 @@
+
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "1. [Background] Simulation ROS 2",
+      "type": "ros2",
+      "request": "launch",
+      "target": "${workspaceFolder}/ros2/src/mowgli_bringup/launch/sim_full_system.launch.py",
+     // "debug": false,
+//      "noDebug": true,
+      "attachDebugger": [ "fusion_graph_node",
+                          "behavior_tree_node",
+                          "map_server_node",
+                          "diagnostics_node",
+                          "obstacle_tracker_node",
+                          "fake_hardware_bridge_node",
+                          "navsat_to_absolute_pose_node",
+                          "sim_actuation_node"
+],
+ /* "env": {
+//        "WEBOTS_HOME": "/usr/local/webots",
+//        "LD_LIBRARY_PATH": "/usr/local/webots/lib/controller:/opt/gtsam/lib:/opt/fields2cover-300/lib:/opt/lyrical_vendor/lib:${env:LD_LIBRARY_PATH}",
+  //      "RCUTILS_CONSOLE_TIMESTAMP_FORMAT": "[{TIME}]"
+      }*/
+    },
+    {
+      "name": "2. Auto-Attach GDB (map_server_node)",
+      "type": "cppdbg",
+      "request": "attach",
+      "program": "${workspaceFolder}/ros2/install/mowgli_map/lib/mowgli_map/map_server_node",
+      "processId": "${command:pickArgsProcess}",
+      "MIMode": "gdb",
+      "miDebuggerPath": "/usr/bin/gdb",
+      "setupCommands": [
+        { "text": "-enable-pretty-printing", "ignoreFailures": true }
+      ],
+    //  "environment": [
+     //   { "name": "LD_LIBRARY_PATH", "value": "/opt/gtsam/lib:/opt/fields2cover-300/lib:/opt/lyrical_vendor/lib:${env:LD_LIBRARY_PATH}" }
+    //  ],
+      "sourceFileMap": {
+        "/home/oldtour/mowglinext": "${workspaceFolder}"
+      }
+    }
+  ],
+  "compounds": [
+    {
+      "name": "🚀 SIMULATION + DEBUG C++ (F5)",
+      "configurations": [
+        "1. [Background] Simulation ROS 2",
+   //     "2. Auto-Attach GDB (map_server_node)"
+      ],
+      "stopAll": true
+    }
+  ]
+}

@@ -299,6 +299,17 @@ bool PathProgressGoalChecker::isGoalReached(const geometry_msgs::msg::Pose& quer
   return true;
 }
 
+bool PathProgressGoalChecker::isGoalXYReached(
+    const geometry_msgs::msg::Pose& query_pose,
+    const geometry_msgs::msg::Pose& goal_pose,
+    const geometry_msgs::msg::Twist& /*velocity*/,
+    const nav_msgs::msg::Path& /*transformed_global_plan*/)
+{
+  const double dx = query_pose.position.x - goal_pose.position.x;
+  const double dy = query_pose.position.y - goal_pose.position.y;
+  return std::hypot(dx, dy) <= xy_goal_tolerance_;
+}
+
 bool PathProgressGoalChecker::getTolerances(geometry_msgs::msg::Pose& pose_tolerance,
                                             geometry_msgs::msg::Twist& vel_tolerance,
                                           double& path_length_tolerance)

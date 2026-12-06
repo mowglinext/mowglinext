@@ -15,7 +15,7 @@ import os
 import yaml
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
+from launch.actions import DeclareLaunchArgument, GroupAction, TimerAction
 from launch.conditions import IfCondition, UnlessCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
@@ -83,6 +83,8 @@ def _read_robot_config() -> dict:
 
 
 def generate_launch_description() -> LaunchDescription:
+    debug_mode_arg = DeclareLaunchArgument("debug_mode", default_value="false")
+    debug_mode = LaunchConfiguration("debug_mode")
     use_sim_time_arg = DeclareLaunchArgument(
         "use_sim_time", default_value="false",
         description="Use simulation clock when true.",
@@ -183,13 +185,24 @@ def generate_launch_description() -> LaunchDescription:
     )
 
     return LaunchDescription([
-        use_sim_time_arg,
-        use_magnetometer_arg,
-        use_scan_matching_arg,
-        use_loop_closure_arg,
-        primary_mode_arg,
-        tf_publish_lead_s_arg,
-        node_period_s_arg,
-        fusion_graph_primary,
-        fusion_graph_observer,
+         debug_mode_arg,
+         use_sim_time_arg,
+         use_magnetometer_arg,
+         use_scan_matching_arg,
+         use_loop_closure_arg,
+         primary_mode_arg,
+         tf_publish_lead_s_arg,
+         node_period_s_arg,
+          #fusion_graph_observer,
+        GroupAction(
+            condition=UnlessCondition(debug_mode),
+            actions=[
+                ],
+        ),
+        GroupAction(
+            condition=IfCondition(debug_mode),
+            actions=[
+              fusion_graph_primary,
+              ],
+        ),
     ])

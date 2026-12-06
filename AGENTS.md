@@ -39,3 +39,5 @@ clang-format -n -style=file:ros2/.clang-format <touched-files>
 - Never run `pio`, `platformio`, `colcon`, `cmake`, `make`, `ninja`, `go`, `yarn`, `npm`, formatters, or generated-file workflows as `root`.
 - Always use the normal project user so the repository does not accumulate root-owned files.
 - If a previous run created root-owned artifacts, fix ownership or remove those artifacts before continuing.
+
+Ne modifie, ne crée et ne supprime aucun fichier sans mon autorisation explicite. Avant toute commande susceptible d’écrire sur le disque, demande mon accord.Tu ne fais que des proposition et c'est moi qui fait.Je te rappelle ussi que deux instances de sim_full_system.launch.py. tourne l'une avec debug a fale dans un terminal externe et l'autre avec debug = true dans VsCode et que les fichiers .launch .wdf .json .yaml ne sont pas du soft

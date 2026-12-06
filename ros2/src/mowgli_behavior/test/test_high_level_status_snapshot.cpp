@@ -21,7 +21,7 @@
  * PublishHighLevelStatus is a SyncActionNode that only fires on tree
  * transitions, and behavior_tree_node's 1 Hz timer used to re-publish the
  * cached message VERBATIM. Once the tree parked in the low-battery charge hold
- * (BatteryDockAndResume: PublishHighLevelStatus "CHARGING" once, then a 30 s
+ * (BatteryGuardHandler: PublishHighLevelStatus "CHARGING" once, then a 30 s
  * RetryUntilSuccessful loop with no further transitions), the topic kept
  * emitting the battery percent captured at the moment of docking — observed on
  * the robot 2026-08-23 frozen at 46.03 % for the whole charge while the pack
@@ -29,16 +29,20 @@
  * progress during a multi-minute FollowStrip.
  *
  * withLiveStatusFields refreshes every context-derived field from the live
- * BTContext while keeping the tree-owned state identity (state / state_name /
- * sub_state_name) from the cached snapshot. These tests pin that split with a
- * plain BTContext (no ROS, no publisher).
+ * BTContext while keeping the tree-owned main state identity (state /
+ * state_name) from the cached snapshot. Live TRANSIT and SCAN_PAUSED overlays
+ * are the sub_state_name exceptions. These tests pin that split with a plain
+ * BTContext (no ROS, no publisher).
  */
 
 #include "mowgli_behavior/bt_context.hpp"
 #include "mowgli_behavior/status_snapshot.hpp"
+#include "mowgli_behavior/stop_reason.hpp"
 #include <gtest/gtest.h>
 
 using mowgli_behavior::BTContext;
+using mowgli_behavior::clearStopReason;
+using mowgli_behavior::recordStopReason;
 using mowgli_behavior::withLiveStatusFields;
 using mowgli_interfaces::msg::HighLevelStatus;
 
@@ -85,6 +89,39 @@ TEST(HighLevelStatusSnapshot, StateIdentityIsCarriedFromCache)
   EXPECT_EQ(refreshed.state, HighLevelStatus::HIGH_LEVEL_STATE_IDLE);
   EXPECT_EQ(refreshed.state_name, "CHARGING");
   EXPECT_EQ(refreshed.sub_state_name, "");
+}
+
+TEST(HighLevelStatusSnapshot, ScanPauseOverlaysOnlyAutonomousMowing)
+{
+  BTContext ctx;
+  ctx.coverage_scan_paused = true;
+
+  HighLevelStatus mowing;
+  mowing.state = HighLevelStatus::HIGH_LEVEL_STATE_AUTONOMOUS;
+  mowing.state_name = "MOWING";
+  mowing.sub_state_name = "FOLLOWING";
+  EXPECT_EQ(withLiveStatusFields(mowing, ctx).sub_state_name, "SCAN_PAUSED");
+
+  ctx.coverage_scan_paused = false;
+  EXPECT_EQ(withLiveStatusFields(mowing, ctx).sub_state_name, "FOLLOWING");
+
+  ctx.coverage_scan_paused = true;
+  HighLevelStatus charging = chargingSnapshot();
+  charging.sub_state_name = "WAITING";
+  EXPECT_EQ(withLiveStatusFields(charging, ctx).sub_state_name, "WAITING");
+}
+
+TEST(HighLevelStatusSnapshot, ScanPauseTakesPriorityOverTransitSnapshot)
+{
+  BTContext ctx;
+  ctx.transiting = true;
+  ctx.coverage_scan_paused = true;
+
+  HighLevelStatus mowing;
+  mowing.state = HighLevelStatus::HIGH_LEVEL_STATE_AUTONOMOUS;
+  mowing.state_name = "MOWING";
+
+  EXPECT_EQ(withLiveStatusFields(mowing, ctx).sub_state_name, "SCAN_PAUSED");
 }
 
 // Charger unplugged / emergency asserted while the tree sits in the charge hold:
@@ -140,6 +177,67 @@ TEST(HighLevelStatusSnapshot, GuiRatioPairMirrorsSwathCounts)
   EXPECT_EQ(refreshed.current_path_index, 6);
 }
 
+// ctx.transiting is one deliberate exception to "sub_state_name is
+// tree-owned, carried through untouched": FollowStrip's transit begins/ends
+// mid-invocation, between tree ticks, so only this live projection (ticked
+// every onRunning() cycle and by the 1 Hz republish) can track it.
+TEST(HighLevelStatusSnapshot, TransitingOverridesSubStateName)
+{
+  BTContext ctx;
+  ctx.transiting = true;
+
+  const HighLevelStatus refreshed = withLiveStatusFields(chargingSnapshot(), ctx);
+
+  EXPECT_EQ(refreshed.sub_state_name, "TRANSIT");
+}
+
+// ctx.coverage_plausibility_warning is the other deliberate exception:
+// issue #680's completion cross-check (FollowStrip::checkCoveragePlausibility,
+// coverage_nodes.cpp) can flip it mid-session, between tree ticks, so only
+// this live projection can track it and keep it visible through to the
+// final report rather than only flash at the instant it was set.
+TEST(HighLevelStatusSnapshot, CoveragePlausibilityWarningOverridesSubStateName)
+{
+  BTContext ctx;
+  ctx.coverage_plausibility_warning = true;
+
+  const HighLevelStatus refreshed = withLiveStatusFields(chargingSnapshot(), ctx);
+
+  EXPECT_EQ(refreshed.sub_state_name, "COVERAGE_INCOMPLETE");
+}
+
+// TRANSIT wins when both happen to be true in the same tick (a later area
+// still mowing after an earlier one was flagged) — cosmetic only, the
+// warning reappears on the next non-transiting tick, but the priority order
+// itself must be deliberate, not accidental.
+TEST(HighLevelStatusSnapshot, TransitingTakesPriorityOverThePlausibilityWarning)
+{
+  BTContext ctx;
+  ctx.transiting = true;
+  ctx.coverage_plausibility_warning = true;
+
+  const HighLevelStatus refreshed = withLiveStatusFields(chargingSnapshot(), ctx);
+
+  EXPECT_EQ(refreshed.sub_state_name, "TRANSIT");
+}
+
+// The common case: neither exception active must leave sub_state_name
+// exactly as PublishHighLevelStatus cached it (today always "", but the
+// projection must not assume that — it should carry whatever is there, not
+// blank it).
+TEST(HighLevelStatusSnapshot, NeitherOverrideCarriesCachedSubStateName)
+{
+  HighLevelStatus cached = chargingSnapshot();
+  cached.sub_state_name = "SOME_FUTURE_SUB_STATE";
+  BTContext ctx;
+  ctx.transiting = false;
+  ctx.coverage_plausibility_warning = false;
+
+  const HighLevelStatus refreshed = withLiveStatusFields(cached, ctx);
+
+  EXPECT_EQ(refreshed.sub_state_name, "SOME_FUTURE_SUB_STATE");
+}
+
 // A default-constructed context must not fabricate progress: the helper is a
 // pure projection of the context, so an untouched context yields zeros (and the
 // 100 % battery default), never leftovers from the cached snapshot.
@@ -153,4 +251,69 @@ TEST(HighLevelStatusSnapshot, LiveFieldsNeverFallBackToCachedValues)
   EXPECT_FLOAT_EQ(refreshed.gps_quality_percent, 0.0f);
   EXPECT_FLOAT_EQ(refreshed.battery_percent, ctx.battery_percent);
   EXPECT_FALSE(refreshed.is_charging);
+}
+
+// The failure states the tree publishes (AREA_UNREACHABLE, NAV_TO_DOCK_FAILED, ...) are replaced by
+// IDLE within seconds. The reason the mower stopped lives in the context, so the republish carries
+// it for as long as the context holds it, whatever the cached state is.
+TEST(HighLevelStatusSnapshot, StopReasonSurvivesTheStateThatWasPublishedOnce)
+{
+  HighLevelStatus idle;
+  idle.state = HighLevelStatus::HIGH_LEVEL_STATE_IDLE;
+  idle.state_name = "IDLE";
+  BTContext ctx;
+  recordStopReason(ctx, mowgli_behavior::stop_reason::kAreaStartBlocked, "Area 3 blocked", false);
+
+  const HighLevelStatus refreshed = withLiveStatusFields(idle, ctx);
+
+  EXPECT_EQ(refreshed.stop_reason, "AREA_START_BLOCKED");
+  EXPECT_EQ(refreshed.stop_detail, "Area 3 blocked");
+}
+
+TEST(HighLevelStatusSnapshot, NothingIsReportedWhenThereIsNoStopReason)
+{
+  BTContext ctx;
+
+  const HighLevelStatus refreshed = withLiveStatusFields(chargingSnapshot(), ctx);
+
+  EXPECT_TRUE(refreshed.stop_reason.empty());
+  EXPECT_TRUE(refreshed.stop_detail.empty());
+}
+
+TEST(StopReason, TheFirstAreaFailureStaysTheHeadlineUnlessOverwritten)
+{
+  BTContext ctx;
+  recordStopReason(ctx, mowgli_behavior::stop_reason::kAreaNoProgress, "Area 1 stalled", false);
+  recordStopReason(ctx, mowgli_behavior::stop_reason::kAreaStartBlocked, "Area 2 blocked", false);
+  EXPECT_EQ(ctx.stop_reason, "AREA_NO_PROGRESS");
+  EXPECT_EQ(ctx.stop_detail, "Area 1 stalled");
+}
+
+TEST(StopReason, ADockFailureReplacesTheAreaReasonButKeepsItsDetail)
+{
+  BTContext ctx;
+  recordStopReason(ctx, mowgli_behavior::stop_reason::kAreaStartBlocked, "Area 3 blocked", false);
+  recordStopReason(ctx, mowgli_behavior::stop_reason::kDockNavFailed, "Cannot reach dock.", true);
+  EXPECT_EQ(ctx.stop_reason, "DOCK_NAV_FAILED");
+  EXPECT_EQ(ctx.stop_detail, "Cannot reach dock. Earlier: Area 3 blocked");
+}
+
+TEST(StopReason, RepeatingTheSameReasonDoesNotStackDetails)
+{
+  BTContext ctx;
+  recordStopReason(ctx, mowgli_behavior::stop_reason::kDockNavFailed, "Cannot reach dock.", true);
+  recordStopReason(ctx, mowgli_behavior::stop_reason::kDockNavFailed, "Cannot reach dock.", true);
+  EXPECT_EQ(ctx.stop_detail, "Cannot reach dock.");
+}
+
+TEST(StopReason, AnEmptyReasonIsIgnoredAndClearEmptiesBoth)
+{
+  BTContext ctx;
+  recordStopReason(ctx, "", "no code", true);
+  EXPECT_TRUE(ctx.stop_reason.empty());
+  EXPECT_TRUE(ctx.stop_detail.empty());
+  recordStopReason(ctx, mowgli_behavior::stop_reason::kChargerFailed, "No charge.", true);
+  clearStopReason(ctx);
+  EXPECT_TRUE(ctx.stop_reason.empty());
+  EXPECT_TRUE(ctx.stop_detail.empty());
 }

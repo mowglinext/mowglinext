@@ -1,0 +1,3 @@
+[INFO] [1791712659.729940819] [fake_hardware_bridge]: Fake hardware bridge started (simulation mode)
+[INFO] [1791712664.340378224] [fake_hardware_bridge]: Fake mower_control: mow_enabled=0
+[INFO] [1791712666.242222337] [fake_hardware_bridge]: Fake mower_control: mow_enabled=0

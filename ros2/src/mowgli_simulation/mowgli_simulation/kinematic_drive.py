@@ -115,7 +115,7 @@ import time
 
 from geometry_msgs.msg import PoseStamped, TwistStamped
 import rclpy
-
+from nav_msgs.msg import Odometry
 
 class KinematicDrive:
     """Drives the Mowgli body kinematically from /cmd_vel."""
@@ -172,6 +172,36 @@ class KinematicDrive:
     # ──────────────────────────────────────────────────────────────────────
     # Plugin lifecycle
     # ──────────────────────────────────────────────────────────────────────
+
+
+    def __map_pose_callback(self, msg: Odometry) -> None:  #Renaud
+        if self.__initial_map_pose_received:
+            return
+
+        p = msg.pose.pose.position
+        q = msg.pose.pose.orientation
+        yaw = math.atan2(
+            2.0 * (q.w * q.z + q.x * q.y),
+            1.0 - 2.0 * (q.y * q.y + q.z * q.z),
+        )
+
+        if not all(math.isfinite(value) for value in (p.x, p.y, yaw)):
+            self.__node.get_logger().warning(
+                'Pose initiale invalide reçue sur /odometry/filtered_map'
+            )
+            return
+
+        self.__pending_map_pose = (p.x, p.y, yaw)
+        self.__initial_map_pose_received = True
+        self.__node.get_logger().info(
+            f'Pose initiale reçue sur /odometry/filtered_map : '
+            f'x={p.x:.3f} m, y={p.y:.3f} m, yaw={yaw:.3f} rad '
+            f'(frame={msg.header.frame_id})'
+        )
+
+
+
+
     def init(self, webots_node, properties):
         self.__supervisor = webots_node.robot
         self.__timestep_ms = int(self.__supervisor.getBasicTimeStep())
@@ -205,11 +235,21 @@ class KinematicDrive:
         # angle as yaw. If the axis is flipped we negate the angle so
         # downstream math stays consistent.
         ax_z = init_axis_angle[2]
-        sign = 1.0 if ax_z >= 0 else -1.0
-        self.__x = init_xyz[0]
-        self.__y = init_xyz[1]
+        #sign = 1.0 if ax_z >= 0 else -1.0  Renaud
+        #self.__x = init_xyz[0]
+        #self.__y = init_xyz[1]
+        #self.__z = init_xyz[2]
+        #self.__yaw = sign * init_axis_angle[3]
+
+        init_xyz = self.__translation_field.getSFVec3f()
+        self.__x = math.nan
+        self.__y = math.nan
         self.__z = init_xyz[2]
-        self.__yaw = sign * init_axis_angle[3]
+        self.__yaw = math.nan
+
+        self.__pending_map_pose: tuple[float, float, float] | None = None
+        self.__pose_wait_started = time.monotonic()
+        self.__pose_wait_last_log = self.__pose_wait_started
 
         # We intentionally do NOT touch the wheel motors here. The
         # diff_drive_controller (instantiated by ros2_control via
@@ -234,6 +274,14 @@ class KinematicDrive:
         node_name = f'{self.__supervisor.getName()}_kinematic_drive'
         node_name = node_name.replace(' ', '_').replace('-', '_')
         self.__node = rclpy.create_node(node_name)
+
+        self.__initial_map_pose_received = False   #Renaud
+        self.__map_pose_sub = self.__node.create_subscription(
+           Odometry,
+           '/odometry/filtered_map',
+           self.__map_pose_callback,
+           10,
+      )
 
         topic = properties.get('cmdVelTopic', self.DEFAULT_CMD_VEL_TOPIC)
         # TwistStamped to match twist_mux output and the diff_drive
@@ -283,10 +331,21 @@ class KinematicDrive:
             f'z={self.__z:.3f}, yaw={self.__yaw:.3f}).'
         )
 
+
+
     def __cmd_vel_callback(self, msg: TwistStamped) -> None:
         self.__target_vx = float(msg.twist.linear.x)
         self.__target_wz = float(msg.twist.angular.z)
-        # Wall-clock timestamp — see CMD_VEL_TIMEOUT_S docstring for why.
+        if (abs(self.__target_vx) < 1e-3) and (abs(self.__target_wz) < 1e-3):
+            if time.monotonic() - self.__last_cmd_time_s > 1:
+              self.__node.get_logger().warning(
+                f"TEST ROTATION 1s: RAZ vx={self.__target_vx:.5f} m/s, "
+                f"wz={self.__target_wz:.5f} rad/s"
+       )  
+            self.__target_vx = 0.0
+            self.__target_wz = 0.0
+   
+            # Wall-clock timestamp — see CMD_VEL_TIMEOUT_S docstring for why.
         self.__last_cmd_time_s = time.monotonic()
 
     def __simulate_firmware_motor_model(self, cmd_vx: float, cmd_wz: float):
@@ -412,6 +471,19 @@ class KinematicDrive:
         # The driver also calls robot.step() — we must NOT call it here
         # or the simulator will double-step.
         rclpy.spin_once(self.__node, timeout_sec=0)
+
+        if not math.isfinite(self.__x) or not math.isfinite(self.__y):
+          if self.__pending_map_pose is None:
+            # Journaliser une attente par minute.
+           # Après 30 minutes sans pose, signaler une erreur explicite.
+            return
+
+          self.__x, self.__y, self.__yaw = self.__pending_map_pose
+          self.__pending_map_pose = None
+
+          self.__translation_field.setSFVec3f([self.__x, self.__y, self.__z])
+          self.__rotation_field.setSFRotation([0.0, 0.0, 1.0, self.__yaw])
+          return
 
         # Apply cmd_vel timeout — wall-clock so fast-mode does not
         # spuriously stop us between widely-spaced cmd_vel cycles. See

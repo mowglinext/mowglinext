@@ -1,0 +1,10 @@
+[WARN] [1791780589.928151245] [fake_hardware_bridge]: i  1 "--ros-args"
+
+[WARN] [1791780591.928266601] [fake_hardware_bridge]: i  2 "-r"
+
+[WARN] [1791780593.928395972] [fake_hardware_bridge]: i  3 "__node:=fake_hardware_bridge"
+
+[WARN] [1791780595.928511467] [fake_hardware_bridge]: i  4 "--params-file"
+
+[WARN] [1791780597.928626966] [fake_hardware_bridge]: i  5 "/tmp/launch_params_dkqky681"
+

@@ -1,0 +1,10 @@
+[WARN] [1791781294.541247446] [fake_hardware_bridge]: i  1 "--ros-args"
+
+[WARN] [1791781296.541791227] [fake_hardware_bridge]: i  2 "-r"
+
+[WARN] [1791781298.542650719] [fake_hardware_bridge]: i  3 "__node:=fake_hardware_bridge"
+
+[WARN] [1791781300.542796118] [fake_hardware_bridge]: i  4 "--params-file"
+
+[WARN] [1791781302.542962170] [fake_hardware_bridge]: i  5 "/tmp/launch_params_i2azodjv"
+

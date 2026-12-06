@@ -1,0 +1,12 @@
+[WARN] [1791789059.548353198] [fake_hardware_bridge]: i  1 "--ros-args"
+
+[WARN] [1791789061.548626522] [fake_hardware_bridge]: i  2 "-r"
+
+[WARN] [1791789063.548713762] [fake_hardware_bridge]: i  3 "__node:=fake_hardware_bridge"
+
+[WARN] [1791789065.548902479] [fake_hardware_bridge]: i  4 "--params-file"
+
+[WARN] [1791789067.549014565] [fake_hardware_bridge]: i  5 "/tmp/launch_params_vyneh6vs"
+
+[WARN] [1791789069.549106760] [fake_hardware_bridge]: Attente Demarre=6
+[INFO] [1791789069.691376774] [fake_hardware_bridge]: Fake hardware bridge started (simulation mode)

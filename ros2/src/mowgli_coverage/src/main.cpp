@@ -7,7 +7,9 @@
 
 int main(int argc, char** argv)
 {
-  rclcpp::init(argc, argv);
+    std::this_thread::sleep_for(std::chrono::seconds(60));//Renaud
+
+ rclcpp::init(argc, argv);
   auto node = std::make_shared<mowgli_coverage::CoverageServer>();
   rclcpp::spin(node->get_node_base_interface());
   rclcpp::shutdown();

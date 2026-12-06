@@ -24,11 +24,13 @@
 namespace fusion_graph
 {
 
+double Alpha;
+
 bool FusionGraphNode::TrySeedInitialPose()
 {
   if (graph_->IsInitialized())
     return true;
-  if (!seed_xy_ || !seed_yaw_)
+  if (!seed_xy_ || !seed_yaw_|| (!std::isfinite(seed_xy_->x()) || !std::isfinite(seed_xy_->y()) || !std::isfinite(*seed_yaw_) ))
     return false;
   // When the seed came from an RTK-Fixed fix, override the prior to
   // match the measurement quality. 5 mm is conservative w.r.t the
@@ -129,27 +131,11 @@ void FusionGraphNode::PublishLocalOdom()
   pub_local_odom_->publish(odom);
 }
 
-void FusionGraphNode::PublishIcpOdom()
-{
-  // LiDAR-only (scan-match integrated) pose for GUI comparison against the
-  // fused/GPS estimate. Seeded from the graph pose at the first accepted match
-  // (see OnTimer), so it starts aligned with the graph and then drifts — the
-  // drift IS the signal. Map frame so the GUI overlays it on the same canvas.
-  if (!icp_pose_seeded_ || !pub_icp_odom_)
-  {
-    return;
-  }
-  nav_msgs::msg::Odometry odom;
-  odom.header.stamp = this->now();
-  odom.header.frame_id = map_frame_;
-  odom.child_frame_id = base_frame_;
-  odom.pose.pose.position.x = icp_pose_.x();
-  odom.pose.pose.position.y = icp_pose_.y();
-  odom.pose.pose.position.z = 0.0;
-  odom.pose.pose.orientation = QuatFromYaw(icp_pose_.theta());
-  pub_icp_odom_->publish(odom);
-}
-
+double last_mx = std::numeric_limits<double>::quiet_NaN();
+double last_my = std::numeric_limits<double>::quiet_NaN(); 
+double mlast_mx = std::numeric_limits<double>::quiet_NaN();
+double mlast_my = std::numeric_limits<double>::quiet_NaN(); 
+double LastTps;
 void FusionGraphNode::PublishOutputs(const TickOutput& out)
 {
   // Extrapolate the last-node pose through current odom integration
@@ -159,14 +145,74 @@ void FusionGraphNode::PublishOutputs(const TickOutput& out)
   // stationary_node_period_s (5 s by default) → robot looks frozen
   // in viz, then teleports when the next Tick lands.
   const gtsam::Pose2 dr_now(dr_x_, dr_y_, dr_yaw_);
+double ddr_x_ = dr_now.x();
+double ddr_y_ = dr_now.y();
+ double  dist =0;
   const gtsam::Pose2 extrapolated_map_base =
       t_map_odom_anchor_valid_ ? t_map_odom_anchor_.compose(dr_now) : out.pose;
 
+      ddr_x_ = extrapolated_map_base.x();
+      ddr_y_ = extrapolated_map_base.y();
+ if ((std::isfinite(last_mx)) && (fabs(wheel_vx_)<1E-5)&& (fabs(wheel_wz_)<1E-5))
+  {
+      dist = (last_mx - ddr_x_) * (last_mx - ddr_x_) + (last_my - ddr_y_) * (last_my - ddr_y_)  ;
+    dist = sqrt(dist);
+    if (dist > 0.001)
+    {
+      RCLCPP_WARN(get_logger(),
+                  "fusion_graph: Bouge de  %.4f m alors que Vit =0 x %.4f  %.4f y %.4f  %.4f vit x %.2f  wz %.2f ex  %.4f  %.4f ",
+                  dist,
+                  ddr_x_,last_mx,
+                  ddr_y_,last_my,wheel_vx_,wheel_wz_ ,extrapolated_map_base.x(),extrapolated_map_base.y());
+                  dist+=1;
+
+    }
+  }
+  last_mx = ddr_x_;
+  last_my = ddr_y_;
+   double Tps = this->now().seconds() ;
+  if (Tps-LastTps > 1.0)
+  {
+   dist = (mlast_mx - ddr_x_) * (mlast_mx - ddr_x_) + (mlast_my - ddr_y_) * (mlast_my - ddr_y_)  ;
+    dist = sqrt(dist);
+    if (dist > 0.1)
+    {
+
+        RCLCPP_WARN(get_logger(),
+                  "fusion_graph: Bouge Grand1Seconde %.4f m en 1s alors que Vit =0 x %.4f  %.4f y %.4f  %.4f vit x %.2f  wz %.2f ex  %.4f  %.4f ",
+                  dist,
+                  ddr_x_,mlast_mx,
+                  ddr_y_,mlast_my,wheel_vx_,wheel_wz_ ,extrapolated_map_base.x(),extrapolated_map_base.y());
+                  dist+=1;
+
+    }
+    LastTps = Tps;
+    mlast_mx = ddr_x_;
+    mlast_my = ddr_y_;
+  }
   // 1. nav_msgs/Odometry on /odometry/filtered_map.
   nav_msgs::msg::Odometry odom;
   odom.header.stamp = this->now();
   odom.header.frame_id = map_frame_;
   odom.child_frame_id = base_frame_;
+  /*
+  double Tps = this->now().seconds() * 1000.0;
+  double Dif = Tps - MemTps;
+  double x = 5 * cos(Alpha);
+  double y = 5 * sin(Alpha);
+  NBoucle++;
+  Alpha += 0.0001 * Dif;
+  if ((Tps - MemTps) > 1000)
+  {
+    MemTps = Tps;
+    if (Alpha > 2 * M_PI)
+    {
+      Alpha = 0;
+    }
+    RCLCPP_WARN(get_logger(), "Tps %.3f Dif %.3f: NBoucle %d", Tps, Dif, NBoucle);
+    NBoucle = 0;
+  }
+  */
   odom.pose.pose.position.x = extrapolated_map_base.x();
   odom.pose.pose.position.y = extrapolated_map_base.y();
   odom.pose.pose.position.z = 0.0;

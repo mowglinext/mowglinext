@@ -19,6 +19,7 @@
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 
 #include "fusion_graph/fusion_graph_node_util.hpp"
+#include <beluga_ros/amcl.hpp>
 
 namespace fusion_graph
 {
@@ -91,7 +92,21 @@ FusionGraphNode::FusionGraphNode(const rclcpp::NodeOptions& opts)
       declare_parameter<double>("adaptive_noise_residual_floor_rad", 0.005);
 
   // RTK wrong-fix detection (handled in OnGnss, not in graph_manager).
-  rtk_wrongfix_max_jump_m_ = declare_parameter<double>("rtk_wrongfix_max_jump_m", 0.05);
+  // Default 0.08 — see fusion_graph_node.hpp's rtk_wrongfix_max_jump_m_ doc
+  // comment / mowglinext#738 for the field-data justification.
+  rtk_wrongfix_max_jump_m_ = declare_parameter<double>("rtk_wrongfix_max_jump_m", 0.08);
+  // Stuck-receiver payload-value gate (mowglinext#694, gps_stuck_gate.hpp).
+  // Wheel travel accumulated since /gps/fix's reported lat/lon last actually
+  // changed, above which the sample is withheld as stuck rather than fused.
+  // 1.0 m is generous — a genuinely live receiver's per-sample RTK jitter
+  // (mm-level) resets the accumulator on essentially every sample, so this
+  // only fires on a receiver that is truly not updating; field-observed
+  // sessions accumulated 2.7-4.5 m before anyone noticed.
+  gps_stuck_min_wheel_dist_m_ = declare_parameter<double>("gps_stuck_min_wheel_dist_m", 1.0);
+  // Stand-down threshold: above this much accumulated rotation since the
+  // value last changed, net translation is not a reliable "should have
+  // moved" signal (Invariant 16 turn-exclusion reasoning) — 60 degrees.
+  gps_stuck_max_yaw_rad_ = declare_parameter<double>("gps_stuck_max_yaw_rad", 1.047);
   // Speed-dependent GPS σ inflation (OnGnss): σ_eff = sqrt(σ_msg² + (coeff·v)²).
   // Accounts for GPS-latency × velocity + lever-arm sweep that the receiver
   // covariance omits. 0 = disabled (raw receiver σ, prior behaviour).
@@ -141,19 +156,12 @@ FusionGraphNode::FusionGraphNode(const rclcpp::NodeOptions& opts)
   datum_lon_ = declare_parameter<double>("datum_lon", 0.0);
   datum_cos_lat_ = std::cos(datum_lat_ * M_PI / 180.0);
 
-  // Keyframe-map GraphParams (used by the GraphManager store/persistence;
-  // the node-side capture/apply params are declared in the scan-matching
-  // block below). datum tags persisted maps to their garden (cross-site
-  // guard on Load).
+  // The datum tags the persisted graph to its garden (cross-site guard on
+  // Load, see graph_manager_persistence.cpp).
   gp.datum_lat = datum_lat_;
   gp.datum_lon = datum_lon_;
-  gp.kf_spacing_m = declare_parameter<double>("kf_spacing_m", 0.5);
-  gp.max_keyframes = static_cast<uint64_t>(declare_parameter<int>("max_keyframes", 2000));
-  // Hard yaw-σ floor on the scan-to-keyframe absolute prior (GraphManager-side,
-  // enforced in CreateNodeLocked). Mirrors the scan/loop-closure LiDAR-yaw floor
-  // so the keyframe heading can only weakly correct gyro drift. See graph_params.
-  gp.kf_yaw_sigma_floor_rad = declare_parameter<double>("kf_apply_yaw_sigma_floor_rad", 0.30);
-  kf_spacing_m_ = gp.kf_spacing_m;  // node reuses for the capture-spacing gate
+  gp.lidar_anchor_sigma_floor_m = declare_parameter<double>("lidar_anchor_sigma_floor_m", 0.05);
+  lidar_anchor_sigma_floor_param_m_ = gp.lidar_anchor_sigma_floor_m;
 
   map_frame_ = declare_parameter<std::string>("map_frame", "map");
   odom_frame_ = declare_parameter<std::string>("odom_frame", "odom");
@@ -201,12 +209,10 @@ FusionGraphNode::~FusionGraphNode()
 
 int main(int argc, char** argv)
 {
- /*  volatile int debug_wait = 1;
-while (debug_wait) {
-    rclcpp::sleep_for(std::chrono::milliseconds(100));
-}*/
-  rclcpp::init(argc, argv);
-  auto node = std::make_shared<fusion_graph::FusionGraphNode>();
+    std::this_thread::sleep_for(std::chrono::seconds(60));//Renaud
+
+ rclcpp::init(argc, argv);
+   auto node = std::make_shared<fusion_graph::FusionGraphNode>();
   rclcpp::spin(node);
   rclcpp::shutdown();
   return 0;

@@ -33,8 +33,8 @@ StartLimitIntervalSec=60
 StartLimitBurst=5
 
 # Environment
-Environment=ROS_DISTRO=jazzy
-Environment=ROS_DOMAIN_ID=42
+Environment=ROS_DISTRO=lyrical
+Environment=ROS_DOMAIN_ID=33
 # Disable ROS2 colored output so journald output is clean.
 Environment=RCUTILS_COLORIZED_OUTPUT=0
 # Log to stdout; journald captures it automatically.

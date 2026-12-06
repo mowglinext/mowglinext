@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.10)
+cmake_minimum_required(VERSION 3.22.1)
 project(mowgli_interfaces)
 
 if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
@@ -30,16 +30,26 @@ set(msg_files
   "msg/TrackedObstacle.msg"
   "msg/DockCalibrationStatus.msg"
   "msg/DigEvent.msg"
+  "msg/CoverageSession.msg"
+  "msg/FirmwareParam.msg"
+  "msg/FirmwareParams.msg"
+  "msg/LidarIgnoreCorridor.msg"
+  "msg/LidarIgnoreCorridorArray.msg"
+  "msg/RecordedAreaPolygon.msg"
+  "msg/RecordedAreaPolygonArray.msg"
+  "msg/CoveragePlanPreview.msg"
 )
 
 # Declare service files
 set(srv_files
+  "srv/BladeControl.srv"
   "srv/AddMowingArea.srv"
   "srv/ClearMap.srv"
   "srv/ClearObstacle.srv"
   "srv/EmergencyStop.srv"
   "srv/GetMowingArea.srv"
   "srv/HighLevelControl.srv"
+  "srv/FleetYield.srv"
   "srv/MowerControl.srv"
   "srv/SetDockingPoint.srv"
   "srv/TriggerReplan.srv"
@@ -47,7 +57,17 @@ set(srv_files
   "srv/CalibrateImuYaw.srv"
   "srv/GetRecoveryPoint.srv"
   "srv/StartInArea.srv"
+  "srv/CoverageOrientation.srv"
+  "srv/SetFleetAssignment.srv"
   "srv/PromoteObstacle.srv"
+  "srv/PreviewObstacleClearance.srv"
+  "srv/PreviewCoverage.srv"
+  "srv/SetAreaCoverageLines.srv"
+  "srv/CorrectRecordedObstacle.srv"
+  "srv/AddLidarIgnoreCorridor.srv"
+  "srv/GetLidarIgnoreCorridors.srv"
+  "srv/ClearLidarIgnoreCorridors.srv"
+  "srv/ReplaceLidarIgnoreCorridors.srv"
 )
 
 # Declare action files

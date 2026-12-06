@@ -29,6 +29,7 @@ import {
     PlayCircleOutlined,
     ReloadOutlined,
     SettingOutlined,
+    SlidersOutlined,
     SoundOutlined,
     StopOutlined,
     ThunderboltOutlined,
@@ -40,11 +41,11 @@ import {useHighLevelStatus} from "../hooks/useHighLevelStatus.ts";
 import {useEmergency} from "../hooks/useEmergency.ts";
 import {usePower} from "../hooks/usePower.ts";
 import {useStatus} from "../hooks/useStatus.ts";
+import {BladeDirectionDisplay} from "../components/BladeDirectionDisplay.tsx";
 import {useGPS} from "../hooks/useGPS.ts";
 import {useGnssStatus} from "../hooks/useGnssStatus.ts";
 import {useFusionOdom} from "../hooks/useFusionOdom.ts";
 import {useBTLog, isBTNodeStale} from "../hooks/useBTLog.ts";
-import {useImu} from "../hooks/useImu.ts";
 import {useCogHeading} from "../hooks/useCogHeading.ts";
 import {useMagYaw} from "../hooks/useMagYaw.ts";
 import {useCalibrationStatus} from "../hooks/useCalibrationStatus.ts";
@@ -60,7 +61,8 @@ import {
     displayHorizontalAccuracyM,
     deriveGpsStatus,
 } from "../utils/gpsStatus.ts";
-import {useEffect, useMemo, useState} from "react";
+import {lazy, Suspense, useEffect, useMemo, useState} from "react";
+import {useSearchParams} from "react-router-dom";
 import {App} from "antd";
 import {useTranslation} from "react-i18next";
 import {useSettings} from "../hooks/useSettings.ts";
@@ -71,6 +73,7 @@ import {useFusionGraphDiagnostics} from "../hooks/useFusionGraphDiagnostics.ts";
 import {useRosbag, RosbagRecording} from "../hooks/useRosbag.ts";
 import {useFirmwareDebugLogs} from "../hooks/useFirmwareDebugLogs.ts";
 import {useMowerAction} from "../components/MowerActions.tsx";
+import {useImu} from "../hooks/useImu.ts";
 import {useImuYawCalibration} from "../hooks/useImuYawCalibration.ts";
 import {AsyncButton} from "../components/AsyncButton.tsx";
 import {TelemetryStat} from "../components/TelemetryStat.tsx";
@@ -82,7 +85,10 @@ import {GnssLiveDiagnosticsCard} from "../components/gnss/GnssLiveDiagnosticsCar
 import {clampTinyToZero} from "../utils/telemetryFormat.ts";
 import {detectNav2Recovery} from "../utils/nav2Recovery.ts";
 import {groupAlertsByComponent} from "../utils/diagnosticsAlerts.ts";
+import {deriveLidarAnchor} from "../utils/lidarAnchor.ts";
 import {useValueSince} from "../hooks/useValueSince.ts";
+import {SystemPowerCard} from "../components/SystemPowerCard.tsx";
+import "./DiagnosticsPage.css";
 
 // ── helpers ─────────────────────────────────────────────────────────────────
 
@@ -135,8 +141,22 @@ const ESC_STATUS: Record<number, {labelKey: string; color: string}> = {
 
 // ── sub-components ───────────────────────────────────────────────────────────
 
-function HealthBadge({label, color}: {label: string; color: string}) {
-    return <Tag color={color} style={{fontSize: 12, padding: "2px 8px"}}>{label}</Tag>;
+const HEALTH_BADGE_VALUE_MARKER = "\uFFF0";
+
+function HealthBadge({label, color, numericValue, valueWidth = 3}: {
+    label: string;
+    color: string;
+    numericValue?: string;
+    valueWidth?: number;
+}) {
+    const parts = label.split(HEALTH_BADGE_VALUE_MARKER);
+    return (
+        <Tag color={color} style={{fontSize: 12, padding: "2px 8px"}}>
+            {parts.length > 1 && numericValue !== undefined ? (
+                <>{parts[0]}<span className="diagnostics-health-badge-number" style={{inlineSize: `${valueWidth}ch`}}>{numericValue}</span>{parts.slice(1).join(HEALTH_BADGE_VALUE_MARKER)}</>
+            ) : label}
+        </Tag>
+    );
 }
 
 // A Tag whose color is not the sole signal: the label text never changes
@@ -152,6 +172,15 @@ function BoolStatusTag({label, ok}: {label: string; ok: boolean}) {
 
 // ── main page ────────────────────────────────────────────────────────────────
 
+// The raw ROS parameter editor is for advanced users: it lives under
+// Diagnostics instead of the main menu, and loads only when opened.
+const ParametersPage = lazy(() => import("./ParametersPage.tsx"));
+const sectionParameters = (
+    <Suspense fallback={null}>
+        <ParametersPage/>
+    </Suspense>
+);
+
 export const DiagnosticsPage = () => {
     const {colors} = useThemeMode();
     const {t} = useTranslation();
@@ -166,7 +195,6 @@ export const DiagnosticsPage = () => {
     const gnssStatus = useGnssStatus();
     const pose = useFusionOdom();
     const btNodeStates = useBTLog();
-    const imu = useImu();
     const {imu: cogImu, lastMessageAt: cogLastAt} = useCogHeading();
     const {imu: magImu, lastMessageAt: magLastAt} = useMagYaw();
     const wheelOdom = useWheelOdom();
@@ -183,6 +211,16 @@ export const DiagnosticsPage = () => {
     const {modal} = App.useApp();
     const {snapshot, loading, error: snapshotError, refresh} = useDiagnosticsSnapshot();
     const {diagnostics} = useDiagnostics();
+    // Mobile uses collapsible panels; desktop shows sensors in the Robot tab.
+    // Subscribe to the high-rate IMU stream only in the visible sensor view.
+    // ?tab=parameters opens the advanced ROS parameters editor (formerly its
+    // own page in the main menu; /parameters redirects here).
+    const [searchParams] = useSearchParams();
+    const requestedTab = searchParams.get("tab");
+    const [openPanels, setOpenPanels] = useState<string[]>(requestedTab ? [requestedTab] : []);
+    const [activeTab, setActiveTab] = useState(requestedTab ?? "system");
+    const sensorsPanelOpen = isMobile ? openPanels.includes("sensors") : activeTab === "robot";
+    const imu = useImu(sensorsPanelOpen);
     const {settings} = useSettings();
     const guiApi = useApi();
     const wheelRpm = useWheelRpm({wheelRadiusM: settings?.wheel_radius ?? 0.04475});
@@ -215,6 +253,7 @@ export const DiagnosticsPage = () => {
     const gpsOk = gpsFixValid && gpsAccuracy !== undefined && gpsAccuracy <= 0.1;
     const gpsWarn = gpsFixValid && (gpsAccuracy === undefined || gpsAccuracy > 0.1);
     const cpuTemp = snapshot?.system?.cpu_temperature ?? 0;
+    const cpuUsage = snapshot?.system?.cpu_usage;
 
     const alerts = useMemo(
         () => (diagnostics.status ?? []).filter(s =>
@@ -325,8 +364,9 @@ export const DiagnosticsPage = () => {
                     color={gpsOk ? "success" : gpsWarn ? "warning" : "error"}
                 />
                 <HealthBadge
-                    label={t('diagnosticsPage.batteryBadge', {value: batteryPercent.toFixed(0)})}
+                    label={t('diagnosticsPage.batteryBadge', {value: HEALTH_BADGE_VALUE_MARKER})}
                     color={batteryLevel === "ok" ? "success" : batteryLevel === "warn" ? "warning" : "error"}
+                    numericValue={batteryPercent.toFixed(0)}
                 />
                 <HealthBadge
                     label={emergencyActive ? t('diagnosticsPage.emergencyUpper') : t('diagnosticsPage.noEmergency')}
@@ -335,6 +375,12 @@ export const DiagnosticsPage = () => {
                 <HealthBadge
                     label={cpuTemp > 0 ? t('diagnosticsPage.cpuTemp', {value: cpuTemp.toFixed(1)}) : t('diagnosticsPage.cpuTempUnknown')}
                     color={cpuTemp > 70 ? "error" : cpuTemp > 55 ? "warning" : "success"}
+                />
+                <HealthBadge
+                    label={cpuUsage != null ? t('diagnosticsPage.cpuUsageBadge', {value: HEALTH_BADGE_VALUE_MARKER}) : t('diagnosticsPage.cpuUsageUnknown')}
+                    color="default"
+                    numericValue={cpuUsage != null ? cpuUsage.toFixed(0) : undefined}
+                    valueWidth={4}
                 />
             </Flex>
         </Card>
@@ -383,6 +429,19 @@ export const DiagnosticsPage = () => {
     const scansReceivedRaw = fusionStats?.values?.["scans_received"];
     const scansReceivedSince = useValueSince(scansReceivedRaw);
     const lidarStreaming = scansReceivedSince !== null && (nowMs - scansReceivedSince) < 15_000;
+    // IMU liveness comes from diagnostics_node's 1 Hz "IMU" status, not from a
+    // live /imu/data subscription. This page only ever needed a boolean, yet
+    // useImu() held a 90 Hz upstream foxglove subscription open for as long as
+    // the page was, and that stream is serialised by foxglove_bridge at full
+    // rate regardless of client-side decimation. Measured on the docked robot
+    // 2026-09-06 it was a visible slice of GUI + bridge CPU. The diagnostics
+    // status is also more honest: useTopic kept the last IMU message forever,
+    // so imuOk stayed true after the IMU died until a page reload.
+    const imuStatus = diagnostics?.status?.find((s) => s.name === "IMU");
+    const imuAlive =
+        imuStatus != null &&
+        imuStatus.level < 2 && // OK or WARN; ERROR (2) / STALE (3) mean no fresh data
+        (nowMs - imuStatus.receivedAt) < 15_000;
     const anatomyInputs = {
         batteryPct: batteryPercent,
         vBattery: power.v_battery ?? 0,
@@ -391,7 +450,7 @@ export const DiagnosticsPage = () => {
         gpsLabel: anatomyGps.label,
         gpsOk: anatomyGps.percent >= 50,
         imuYawDeg: yaw,
-        imuOk: imu != null && imu.angular_velocity != null,
+        imuOk: imuAlive,
         lidarOk: lidarEnabled === false ? false : (lidarStreaming ? true : undefined),
         // Mowgli is rear-axle drive: only the rear wheels are encoded (the
         // fronts are unencoded casters whose RPM is always 0).
@@ -494,10 +553,18 @@ export const DiagnosticsPage = () => {
             <Col xs={24} lg={8}>
                 <Card title={<Space><DashboardOutlined/> CPU</Space>} size="small" style={{height: "100%"}}>
                     <Statistic
+                        className="diagnostics-three-digit-statistic"
+                        title={`${t('diagnosticsPage.cpuUsage')} (%)`}
+                        value={cpuUsage ?? "—"}
+                        precision={1}
+                    />
+                    <Typography.Paragraph type="secondary" style={{fontSize: 12, marginTop: 4}}>
+                        {t('diagnosticsPage.cpuUsageHint')}
+                    </Typography.Paragraph>
+                    <Statistic
                         title={t('diagnosticsPage.temperature')}
                         value={cpuTemp > 0 ? cpuTemp : undefined}
                         precision={1}
-                        suffix="°C"
                         valueStyle={{
                             color: cpuTemp > 70 ? colors.danger : cpuTemp > 55 ? colors.warning : undefined,
                         }}
@@ -577,6 +644,9 @@ export const DiagnosticsPage = () => {
                     )}
                 </Card>
             </Col>
+            <Col span={24}>
+                <SystemPowerCard/>
+            </Col>
             {snapshot?.timestamp && (
                 <Col span={24}>
                     <Typography.Text type="secondary" style={{fontSize: 12}}>
@@ -613,13 +683,12 @@ export const DiagnosticsPage = () => {
                             title={t('diagnosticsPage.zM')}
                             value={pose.pose?.pose?.position ? poseZ : null}
                             precision={3}
-                            suffix="m"
                             tone={poseZ > 2 ? "danger" : poseZ > 0.5 ? "warn" : "default"}
                         />
-                        <TelemetryStat span={8} title={t('diagnosticsPage.yawDeg')} value={yaw} precision={1} suffix="°"/>
-                        <TelemetryStat span={8} title={t('diagnosticsPage.rollDeg')} value={roll} precision={1} suffix="°"/>
-                        <TelemetryStat span={8} title={t('diagnosticsPage.pitchDeg')} value={pitch} precision={1} suffix="°"/>
-                        <Col span={12}>
+                        <TelemetryStat span={8} title={t('diagnosticsPage.yawDeg')} value={yaw} precision={1}/>
+                        <TelemetryStat span={8} title={t('diagnosticsPage.rollDeg')} value={roll} precision={1}/>
+                        <TelemetryStat span={8} title={t('diagnosticsPage.pitchDeg')} value={pitch} precision={1}/>
+                        <Col span={8}>
                             <Statistic
                                 title={t('diagnosticsPage.flatCheck')}
                                 value={flatCheck ? t('diagnosticsPage.flatCheckOk') : t('diagnosticsPage.flatCheckDrift')}
@@ -828,14 +897,20 @@ export const DiagnosticsPage = () => {
 
     const mowerAction = useMowerAction();
     const resetEmergencyAction = mowerAction("emergency", {Emergency: 0});
-    const [fusionBusy, setFusionBusy] = useState<"save" | "clear" | null>(null);
-    const callFusionService = async (command: "fusion_graph_save" | "fusion_graph_clear") => {
-        setFusionBusy(command === "fusion_graph_save" ? "save" : "clear");
+    type FusionCommand = "fusion_graph_save" | "fusion_graph_clear" | "fusion_graph_clear_lidar_map";
+    const FUSION_SUCCESS_KEY: Record<FusionCommand, string> = {
+        fusion_graph_save: "diagnosticsPage.graphSaved",
+        fusion_graph_clear: "diagnosticsPage.graphCleared",
+        fusion_graph_clear_lidar_map: "diagnosticsPage.lidarMapCleared",
+    };
+    const [fusionBusy, setFusionBusy] = useState<FusionCommand | null>(null);
+    const callFusionService = async (command: FusionCommand) => {
+        setFusionBusy(command);
         try {
             const res = await guiApi.mowglinext.callCreate(command, {});
             if (res.error) throw new Error((res.error as any)?.error ?? "service call failed");
             notification.success({
-                message: command === "fusion_graph_save" ? t('diagnosticsPage.graphSaved') : t('diagnosticsPage.graphCleared'),
+                message: t(FUSION_SUCCESS_KEY[command]),
                 description: (res.data as any)?.message,
             });
         } catch (e: any) {
@@ -856,8 +931,25 @@ export const DiagnosticsPage = () => {
         });
     };
 
-    const fusionAgeS = fusionStats ? Math.floor((nowMs - fusionStats.receivedAt) / 1000) : null;
-    const fusionStale = fusionAgeS === null || fusionAgeS > 5;
+    const confirmClearLidarMap = () => {
+        modal.confirm({
+            title: t('diagnosticsPage.clearLidarMapConfirmTitle'),
+            content: t('diagnosticsPage.clearLidarMapConfirmBody'),
+            okText: t('diagnosticsPage.clearLidarMapConfirmOk'),
+            cancelText: t('diagnosticsPage.calibrationCancel'),
+            okButtonProps: {danger: true},
+            onOk: () => callFusionService("fusion_graph_clear_lidar_map"),
+        });
+    };
+
+    // Sample after the callback that supplied stats, in the same monotonic clock.
+    // The one-second wall-clock render ticker can precede a newer callback.
+    const fusionNow = performance.now();
+    const fusionAgeS = fusionStats?.receivedMonotonic === undefined ? null
+        : Math.floor((fusionNow - fusionStats.receivedMonotonic) / 1000);
+    const sourceAgeS = fusionStats?.sourceIdentity && fusionStats.distinctMonotonic !== undefined
+        ? Math.floor((fusionNow - fusionStats.distinctMonotonic) / 1000) : null;
+    const fusionStale = fusionAgeS === null || fusionAgeS > 5 || (sourceAgeS !== null && sourceAgeS > 5);
     const fv = fusionStats?.values ?? {};
     const num = (k: string) => {
         const raw = fv[k];
@@ -866,11 +958,6 @@ export const DiagnosticsPage = () => {
         return Number.isFinite(n) ? n : null;
     };
     const totalNodes = num("total_nodes");
-    const scansAttached = num("scans_attached");
-    const loopClosures = num("loop_closures");
-    const scansReceived = num("scans_received");
-    const scanOk = num("scan_matches_ok");
-    const scanFail = num("scan_matches_fail");
     const covXX = num("cov_xx");
     const covYY = num("cov_yy");
     const covYaw = num("cov_yawyaw");
@@ -880,27 +967,27 @@ export const DiagnosticsPage = () => {
     const sigmaYawDeg = (covYaw !== null && covYaw >= 0)
         ? Math.sqrt(covYaw) * (180 / Math.PI)
         : null;
-    const scanTotal = (scanOk ?? 0) + (scanFail ?? 0);
-    const scanRate = scanTotal > 0 ? Math.round(((scanOk ?? 0) / scanTotal) * 100) : null;
-
-    // ICP / scan-matching detail (live LiDAR monitor).
-    const keyframesTotal = num("keyframes_total");
-    const kfOk = num("kf_matches_ok");
-    const kfFail = num("kf_matches_fail");
-    const kfTotal = (kfOk ?? 0) + (kfFail ?? 0);
-    const kfRate = kfTotal > 0 ? Math.round(((kfOk ?? 0) / kfTotal) * 100) : null;
-    const rejRmse = num("icp_rejects_rmse");
-    const rejInliers = num("icp_rejects_inliers");
-    const rejSanity = num("icp_rejects_sanity");
-    const rejDiverge = num("icp_rejects_divergence");
-    const rejTotal = (rejRmse ?? 0) + (rejInliers ?? 0) + (rejSanity ?? 0) + (rejDiverge ?? 0);
     const gpsRejWrongfix = num("gps_rejects_wrongfix");
     const stationaryHandPush = num("stationary_hand_push");
-    // Fraction of received scans that actually became graph factors. The two
-    // counters have slightly different lifecycles (attached counts nodes,
-    // received counts messages), so cap at 100% to avoid nonsense like 108%.
-    const attachRate = (scansReceived !== null && scansReceived > 0 && scansAttached !== null)
-        ? Math.min(100, Math.round((scansAttached / scansReceived) * 100))
+
+    // LiDAR map anchor (optional scan-to-map particle filter). null when the
+    // running node predates it, in which case the tile group is not rendered.
+    const lidarAnchor = deriveLidarAnchor(fv);
+    const LIDAR_ANCHOR_STATE_LABEL = {
+        off: "diagnosticsPage.lidarAnchorStateOff",
+        waitingForMap: "diagnosticsPage.lidarAnchorStateWaitingForMap",
+        mapping: "diagnosticsPage.lidarAnchorStateMapping",
+        anchoring: "diagnosticsPage.lidarAnchorStateAnchoring",
+    } as const;
+    const LIDAR_ANCHOR_STATE_TONE = {off: "default", waitingForMap: "warn", mapping: "default", anchoring: "ok"} as const;
+    const LIDAR_ANCHOR_VERDICT_LABEL = {
+        accepted: "diagnosticsPage.lidarAnchorVerdictAccepted",
+        rejectedScore: "diagnosticsPage.lidarAnchorVerdictRejectedScore",
+        rejectedSpread: "diagnosticsPage.lidarAnchorVerdictRejectedSpread",
+        rejectedDeadReckoning: "diagnosticsPage.lidarAnchorVerdictRejectedDeadReckoning",
+    } as const;
+    const lidarAnchorStateText = lidarAnchor
+        ? `${t(LIDAR_ANCHOR_STATE_LABEL[lidarAnchor.stateKey])}${lidarAnchor.isShadow ? ` ${t('diagnosticsPage.lidarAnchorShadowSuffix')}` : ""}`
         : null;
 
     const sectionFusionGraph = (
@@ -922,7 +1009,7 @@ export const DiagnosticsPage = () => {
                             <Button
                                 size="small"
                                 onClick={() => callFusionService("fusion_graph_save")}
-                                loading={fusionBusy === "save"}
+                                loading={fusionBusy === "fusion_graph_save"}
                                 disabled={fusionBusy !== null}
                             >
                                 {t('diagnosticsPage.saveGraph')}
@@ -931,11 +1018,22 @@ export const DiagnosticsPage = () => {
                                 size="small"
                                 danger
                                 onClick={confirmClearGraph}
-                                loading={fusionBusy === "clear"}
+                                loading={fusionBusy === "fusion_graph_clear"}
                                 disabled={fusionBusy !== null}
                             >
                                 {t('diagnosticsPage.clearGraph')}
                             </Button>
+                            {lidarAnchor !== null && (
+                                <Button
+                                    size="small"
+                                    danger
+                                    onClick={confirmClearLidarMap}
+                                    loading={fusionBusy === "fusion_graph_clear_lidar_map"}
+                                    disabled={fusionBusy !== null}
+                                >
+                                    {t('diagnosticsPage.clearLidarMap')}
+                                </Button>
+                            )}
                         </Space>
                     }
                 >
@@ -944,27 +1042,11 @@ export const DiagnosticsPage = () => {
                             xs={12} md={6} large
                             title={t('diagnosticsPage.nodesInGraph')}
                             value={totalNodes}
-                            hint={scansAttached !== null ? t('diagnosticsPage.withScans', {count: scansAttached}) : ""}
                         />
                         <TelemetryStat
                             xs={12} md={6} large
-                            title={t('diagnosticsPage.loopClosures')}
-                            value={loopClosures}
-                            tone={(loopClosures ?? 0) > 0 ? "ok" : "default"}
-                        />
-                        <TelemetryStat
-                            xs={12} md={6} large
-                            title={t('diagnosticsPage.icpSuccessRate')}
-                            value={scanRate}
-                            suffix="%"
-                            precision={0}
-                            hint={scanTotal > 0 ? t('diagnosticsPage.matches', {ok: scanOk ?? 0, total: scanTotal}) : t('diagnosticsPage.scansReceived', {count: scansReceived ?? 0})}
-                        />
-                        <TelemetryStat
-                            xs={12} md={6} large
-                            title={t('diagnosticsPage.poseSigma')}
+                            title={`${t('diagnosticsPage.poseSigma')} (cm)`}
                             value={sigmaXY}
-                            suffix="cm"
                             precision={1}
                             tone={sigmaXY === null ? "danger" : sigmaXY < 5 ? "ok" : sigmaXY < 20 ? "warn" : "danger"}
                             hint={sigmaYawDeg !== null ? t('diagnosticsPage.yawSigma', {value: sigmaYawDeg.toFixed(2)}) : ""}
@@ -973,47 +1055,84 @@ export const DiagnosticsPage = () => {
                     <Row gutter={[12, 12]} style={{marginTop: 4}}>
                         <TelemetryStat
                             xs={12} md={6} large
-                            title={t('diagnosticsPage.icpKeyframes')}
-                            value={keyframesTotal}
-                            tone={(keyframesTotal ?? 0) > 0 ? "ok" : "warn"}
-                            hint={kfTotal > 0
-                                ? t('diagnosticsPage.icpKfMatches', {rate: kfRate ?? 0, ok: kfOk ?? 0, total: kfTotal})
-                                : t('diagnosticsPage.icpNoKeyframes')}
-                        />
-                        <TelemetryStat
-                            xs={12} md={6} large
-                            title={t('diagnosticsPage.icpRejects')}
-                            value={rejTotal}
-                            tone={rejTotal > 0 ? "warn" : "ok"}
-                            hint={t('diagnosticsPage.icpRejectBreakdown', {
-                                rmse: rejRmse ?? 0,
-                                inliers: rejInliers ?? 0,
-                                sanity: rejSanity ?? 0,
-                                diverge: rejDiverge ?? 0,
-                            })}
-                        />
-                        <TelemetryStat
-                            xs={12} md={6} large
-                            title={t('diagnosticsPage.attachRateTitle')}
-                            value={attachRate}
-                            suffix="%"
-                            precision={0}
-                            hint={t('diagnosticsPage.scansReceived', {count: scansReceived ?? 0})}
-                        />
-                        <TelemetryStat
-                            xs={12} md={6} large
                             title={t('diagnosticsPage.handPushTitle')}
                             value={stationaryHandPush}
                             tone={(stationaryHandPush ?? 0) > 0 ? "warn" : "default"}
-                            hint={t('diagnosticsPage.icpGpsWrongfix', {count: gpsRejWrongfix ?? 0})}
+                            hint={t('diagnosticsPage.gpsWrongfix', {count: gpsRejWrongfix ?? 0})}
                         />
                     </Row>
+                    {lidarAnchor !== null && (
+                        <>
+                            <Typography.Text strong style={{display: "block", marginTop: 12, marginBottom: 4}}>
+                                {t('diagnosticsPage.lidarAnchorGroupTitle')}
+                            </Typography.Text>
+                            <Row gutter={[12, 12]}>
+                                <TelemetryStat
+                                    xs={12} md={6} large
+                                    title={t('diagnosticsPage.lidarAnchorState')}
+                                    value={lidarAnchorStateText}
+                                    tone={LIDAR_ANCHOR_STATE_TONE[lidarAnchor.stateKey]}
+                                    hint={lidarAnchor.sigmaM !== null ? t('diagnosticsPage.lidarAnchorSigma', {value: lidarAnchor.sigmaM.toFixed(2)}) : ""}
+                                />
+                                <TelemetryStat
+                                    xs={12} md={6} large
+                                    title={t('diagnosticsPage.lidarAnchorMapCells')}
+                                    value={lidarAnchor.mapCells}
+                                    hint={t('diagnosticsPage.lidarAnchorSeeds', {seeds: lidarAnchor.seeds ?? 0, skipped: lidarAnchor.skipped ?? 0})}
+                                />
+                                <TelemetryStat
+                                    xs={12} md={6} large
+                                    title={t('diagnosticsPage.lidarAnchorVerdict')}
+                                    value={lidarAnchor.verdictKey !== null ? t(LIDAR_ANCHOR_VERDICT_LABEL[lidarAnchor.verdictKey]) : t("diagnosticsPage.lidarNoEstimate")}
+                                    tone={lidarAnchor.verdictKey === null ? "default" : fusionStale ? "warn" : lidarAnchor.verdictKey === "accepted" ? "ok" : "warn"}
+                                    hint={lidarAnchor.hitRatioPct !== null ? t('diagnosticsPage.lidarAnchorHitRatio', {pct: lidarAnchor.hitRatioPct}) : ""}
+                                />
+                                <TelemetryStat
+                                    xs={12} md={6} large
+                                    title={t('diagnosticsPage.lidarAnchorFactors')}
+                                    value={lidarAnchor.factors}
+                                    tone={(lidarAnchor.factors ?? 0) > 0 ? "ok" : "default"}
+                                    hint={t('diagnosticsPage.lidarAnchorFactorsHint')}
+                                />
+                            </Row>
+                            <Row gutter={[12, 12]} style={{marginTop: 4}}>
+                                <TelemetryStat
+                                    xs={12} md={6} large
+                                    title={t('diagnosticsPage.lidarAnchorAccepted')}
+                                    value={lidarAnchor.accepted}
+                                    tone={lidarAnchor.rejected > 0 ? "warn" : "default"}
+                                    hint={t('diagnosticsPage.lidarAnchorRejectBreakdown', {
+                                        rejected: lidarAnchor.rejected,
+                                        score: lidarAnchor.rejScore,
+                                        spread: lidarAnchor.rejSpread,
+                                        dr: lidarAnchor.rejDr,
+                                    })}
+                                />
+                                <TelemetryStat
+                                    xs={12} md={6} large
+                                    title={t('diagnosticsPage.lidarAnchorReseeds')}
+                                    value={lidarAnchor.reseeds}
+                                    tone={(lidarAnchor.reseeds ?? 0) > 0 ? "warn" : "default"}
+                                />
+                                <TelemetryStat
+                                    xs={12} md={6} large
+                                    title={t('diagnosticsPage.lidarAnchorOdomRebases')}
+                                    value={lidarAnchor.odomRebases}
+                                />
+                            </Row>
+                        </>
+                    )}
                     <Typography.Paragraph type="secondary" style={{fontSize: 11, marginTop: 8, marginBottom: 0}}>
                         {t('diagnosticsPage.fusionGraphDescPart1')}{" "}
                         <Typography.Text code>/ros2_ws/maps/fusion_graph.*</Typography.Text>;
                         {t('diagnosticsPage.fusionGraphDescPart2')}
                         {t('diagnosticsPage.fusionGraphTopicLabel')} <Typography.Text code>/fusion_graph/diagnostics</Typography.Text>{" "}
                         {fusionAgeS !== null && <span>{t('diagnosticsPage.lastUpdateAgo', {seconds: fusionAgeS})}</span>}
+                        <br />
+                        {fusionStats?.sourceStamp
+                            ? t('diagnosticsPage.sourcePublication', {stamp: fusionStats.sourceStamp})
+                            : t('diagnosticsPage.sourceIdentityUnknown')}
+                        {sourceAgeS !== null && sourceAgeS > 5 && <span> · {t('diagnosticsPage.sourceUnchanged', {seconds: sourceAgeS})}</span>}
                     </Typography.Paragraph>
                 </Card>
             </Col>
@@ -1028,10 +1147,10 @@ export const DiagnosticsPage = () => {
                         <Col xs={24} md={8}>
                             <Space direction="vertical" style={{width: "100%"}}>
                                 <Space>
-                                    <Typography.Text strong>{t('diagnosticsPage.filter')}</Typography.Text>
+                                    <Typography.Text strong className="diagnostics-live-label-nowrap">{t('diagnosticsPage.filter')}</Typography.Text>
                                     <Tag color="success">/odometry/filtered_map</Tag>
                                 </Space>
-                                <Statistic title={t('diagnosticsPage.yawDeg')} value={yaw} precision={1} suffix="°"/>
+                                <Statistic title={t('diagnosticsPage.yawDeg')} value={yaw} precision={1}/>
                                 <Typography.Text type="secondary" style={{fontSize: 11}}>
                                     {t('diagnosticsPage.referenceSignal')}
                                 </Typography.Text>
@@ -1049,10 +1168,9 @@ export const DiagnosticsPage = () => {
                                     title={t('diagnosticsPage.yawDeg')}
                                     value={cogYawDeg !== null ? cogYawDeg : "-"}
                                     precision={cogYawDeg !== null ? 1 : undefined}
-                                    suffix={cogYawDeg !== null ? "°" : undefined}
                                 />
                                 <Typography.Text type="secondary" style={{fontSize: 12}}>
-                                    σ: {cogSigmaDeg !== null ? `${cogSigmaDeg.toFixed(2)}°` : "—"}
+                                    σ (°): {cogSigmaDeg !== null ? cogSigmaDeg.toFixed(2) : "—"}
                                 </Typography.Text>
                                 {deltaFilterCog !== null && (
                                     <Typography.Text type="secondary" style={{fontSize: 12}}>
@@ -1073,10 +1191,9 @@ export const DiagnosticsPage = () => {
                                     title={t('diagnosticsPage.yawDeg')}
                                     value={magYawDeg !== null ? magYawDeg : "-"}
                                     precision={magYawDeg !== null ? 1 : undefined}
-                                    suffix={magYawDeg !== null ? "°" : undefined}
                                 />
                                 <Typography.Text type="secondary" style={{fontSize: 12}}>
-                                    σ: {magSigmaDeg !== null ? `${magSigmaDeg.toFixed(2)}°` : "—"}
+                                    σ (°): {magSigmaDeg !== null ? magSigmaDeg.toFixed(2) : "—"}
                                 </Typography.Text>
                                 {deltaFilterMag !== null && (
                                     <Typography.Text type="secondary" style={{fontSize: 12}}>
@@ -1138,7 +1255,6 @@ export const DiagnosticsPage = () => {
                                 title={t('diagnosticsPage.battery')}
                                 value={batteryPercent}
                                 precision={0}
-                                suffix="%"
                                 valueStyle={{
                                     color: batteryPercent < 20 ? colors.danger : batteryPercent < 50 ? colors.warning : undefined,
                                 }}
@@ -1149,7 +1265,6 @@ export const DiagnosticsPage = () => {
                                 title={t('diagnosticsPage.voltage')}
                                 value={power.v_battery}
                                 precision={2}
-                                suffix="V"
 
                             />
                         </Col>
@@ -1167,7 +1282,6 @@ export const DiagnosticsPage = () => {
                                 title={t('diagnosticsPage.chargeCurrent')}
                                 value={clampTinyToZero(power.charge_current) ?? undefined}
                                 precision={2}
-                                suffix="A"
                                 valueStyle={{
                                     color: highLevelStatus.is_charging && (power.charge_current ?? 0) > 0
                                         ? colors.primary
@@ -1180,7 +1294,6 @@ export const DiagnosticsPage = () => {
                                 title={t('diagnosticsPage.chargerVoltage')}
                                 value={clampTinyToZero(power.v_charge) ?? undefined}
                                 precision={2}
-                                suffix="V"
                             />
                         </Col>
                     </Row>
@@ -1243,6 +1356,7 @@ export const DiagnosticsPage = () => {
                             <Progress
                                 percent={Math.round(highLevelStatus.coverage_percent ?? 0)}
                                 status={mowingActive ? "active" : "normal"}
+                                showInfo={false}
                             />
                             <Row gutter={[12, 12]} style={{marginTop: 12}}>
                                 <TelemetryStat
@@ -1262,10 +1376,9 @@ export const DiagnosticsPage = () => {
                                 />
                                 <TelemetryStat
                                     span={8}
-                                    title={t('diagnosticsPage.colCoverage')}
+                                    title={`${t('diagnosticsPage.colCoverage')} (%)`}
                                     value={highLevelStatus.coverage_percent}
                                     precision={1}
-                                    suffix="%"
                                 />
                             </Row>
                         </>
@@ -1337,12 +1450,14 @@ export const DiagnosticsPage = () => {
                             <Col span={8}>
                                 <Statistic
                                     title={t('diagnosticsPage.yawDeg')}
-                                    value={(crossChecks.dock_pose.configured_yaw * 180 / Math.PI).toFixed(1)}
-                                    suffix="°"
+                                    value={Number.isFinite(crossChecks.dock_pose.configured_yaw)
+                                        ? (crossChecks.dock_pose.configured_yaw * 180 / Math.PI).toFixed(1)
+                                        : "—"}
                                 />
                             </Col>
                             <Col span={12}>
                                 <Statistic
+                                    className="diagnostics-coordinate-value"
                                     title={t('diagnosticsPage.datumLat')}
                                     value={crossChecks.dock_pose.datum_lat}
                                     precision={9}
@@ -1350,6 +1465,7 @@ export const DiagnosticsPage = () => {
                             </Col>
                             <Col span={12}>
                                 <Statistic
+                                    className="diagnostics-coordinate-value"
                                     title={t('diagnosticsPage.datumLon')}
                                     value={crossChecks.dock_pose.datum_lon}
                                     precision={9}
@@ -1492,11 +1608,11 @@ export const DiagnosticsPage = () => {
                 >
                     {dockCal?.present && !dockCal?.error ? (
                         <Descriptions size="small" column={1}>
-                            <Descriptions.Item label={t('diagnosticsPage.position')}>
-                                ({dockCal.dock_pose_x?.toFixed(3)}, {dockCal.dock_pose_y?.toFixed(3)}) m
+                            <Descriptions.Item label={`${t('diagnosticsPage.position')} (m)`}>
+                                ({dockCal.dock_pose_x?.toFixed(3)}, {dockCal.dock_pose_y?.toFixed(3)})
                             </Descriptions.Item>
-                            <Descriptions.Item label={t('diagnosticsPage.yaw')}>
-                                {dockCal.dock_pose_yaw_deg?.toFixed(2)}°
+                            <Descriptions.Item label={`${t('diagnosticsPage.yaw')} (°)`}>
+                                {dockCal.dock_pose_yaw_deg?.toFixed(2)}
                             </Descriptions.Item>
                         </Descriptions>
                     ) : dockCal?.error ? (
@@ -1544,7 +1660,7 @@ export const DiagnosticsPage = () => {
                                 {imuCal.gyro_bias_z?.toFixed(5) ?? "—"}]
                             </Descriptions.Item>
                             <Descriptions.Item label={t('diagnosticsPage.impliedPitchRoll')}>
-                                {imuCal.implied_pitch_deg?.toFixed(2)}° / {imuCal.implied_roll_deg?.toFixed(2)}°
+                                {imuCal.implied_pitch_deg?.toFixed(2)} / {imuCal.implied_roll_deg?.toFixed(2)}
                             </Descriptions.Item>
                         </Descriptions>
                     ) : imuCal?.error ? (
@@ -1613,22 +1729,22 @@ export const DiagnosticsPage = () => {
                 <Card title="IMU" size="small">
                     <Row gutter={[12, 8]}>
                         <Col span={8}>
-                            <Statistic title={t('diagnosticsPage.angVelX')} value={imu.angular_velocity?.x} precision={4}/>
+                            <Statistic className="diagnostics-sign-statistic" title={t('diagnosticsPage.angVelX')} value={imu.angular_velocity?.x} precision={4}/>
                         </Col>
                         <Col span={8}>
-                            <Statistic title={t('diagnosticsPage.angVelY')} value={imu.angular_velocity?.y} precision={4}/>
+                            <Statistic className="diagnostics-sign-statistic" title={t('diagnosticsPage.angVelY')} value={imu.angular_velocity?.y} precision={4}/>
                         </Col>
                         <Col span={8}>
-                            <Statistic title={t('diagnosticsPage.angVelZ')} value={imu.angular_velocity?.z} precision={4}/>
+                            <Statistic className="diagnostics-sign-statistic" title={t('diagnosticsPage.angVelZ')} value={imu.angular_velocity?.z} precision={4}/>
                         </Col>
                         <Col span={8}>
-                            <Statistic title={t('diagnosticsPage.linAccX')} value={imu.linear_acceleration?.x} precision={4}/>
+                            <Statistic className="diagnostics-sign-statistic" title={t('diagnosticsPage.linAccX')} value={imu.linear_acceleration?.x} precision={4}/>
                         </Col>
                         <Col span={8}>
-                            <Statistic title={t('diagnosticsPage.linAccY')} value={imu.linear_acceleration?.y} precision={4}/>
+                            <Statistic className="diagnostics-sign-statistic" title={t('diagnosticsPage.linAccY')} value={imu.linear_acceleration?.y} precision={4}/>
                         </Col>
                         <Col span={8}>
-                            <Statistic title={t('diagnosticsPage.linAccZ')} value={imu.linear_acceleration?.z} precision={4}/>
+                            <Statistic className="diagnostics-sign-statistic" title={t('diagnosticsPage.linAccZ')} value={imu.linear_acceleration?.z} precision={4}/>
                         </Col>
                     </Row>
                 </Card>
@@ -1638,6 +1754,7 @@ export const DiagnosticsPage = () => {
                     <Row gutter={[12, 8]}>
                         <Col span={12}>
                             <Statistic
+                                className="diagnostics-sign-statistic"
                                 title={t('diagnosticsPage.linearVel')}
                                 value={wheelOdom.twist?.twist?.linear?.x}
                                 precision={3}
@@ -1645,6 +1762,7 @@ export const DiagnosticsPage = () => {
                         </Col>
                         <Col span={12}>
                             <Statistic
+                                className="diagnostics-sign-statistic"
                                 title={t('diagnosticsPage.angularVel')}
                                 value={wheelOdom.twist?.twist?.angular?.z}
                                 precision={3}
@@ -1652,6 +1770,7 @@ export const DiagnosticsPage = () => {
                         </Col>
                         <Col span={12}>
                             <Statistic
+                                className="diagnostics-sign-statistic"
                                 title={t('diagnosticsPage.poseXM')}
                                 value={wheelOdom.pose?.pose?.position?.x}
                                 precision={3}
@@ -1659,6 +1778,7 @@ export const DiagnosticsPage = () => {
                         </Col>
                         <Col span={12}>
                             <Statistic
+                                className="diagnostics-sign-statistic"
                                 title={t('diagnosticsPage.poseYM')}
                                 value={wheelOdom.pose?.pose?.position?.y}
                                 precision={3}
@@ -1687,16 +1807,16 @@ export const DiagnosticsPage = () => {
                             return (
                                 <Col key={w.label} xs={12} md={6}>
                                     <Statistic
+                                        className="diagnostics-sign-statistic"
                                         title={w.label}
                                         value={valid ? w.rpm : undefined}
                                         precision={0}
-                                        suffix="rpm"
                                         valueStyle={{
                                             color: !valid ? colors.muted :
                                                    Math.abs(w.rpm) > 5 ? colors.success : undefined,
                                         }}
                                     />
-                                    <Typography.Text type="secondary" style={{fontSize: 11}}>
+                                    <Typography.Text className="diagnostics-live-value" type="secondary" style={{fontSize: 11}}>
                                         {valid ? (
                                             <>
                                                 {t('diagnosticsPage.ticksWithDirection', {ticks: (w.ticks ?? 0).toLocaleString(), direction: w.dir === 1 ? t('diagnosticsPage.directionForward') : t('diagnosticsPage.directionReverse')})}
@@ -1755,13 +1875,16 @@ export const DiagnosticsPage = () => {
                             />
                         </Col>
                         <Col xs={12} lg={4}>
-                            <Statistic title={t('diagnosticsPage.escTemp')} value={status.mower_esc_temperature} precision={1} suffix="°C"/>
+                            <Statistic title={`${t('diagnosticsPage.escTemp')} (°C)`} value={status.mower_esc_temperature} precision={1}/>
                         </Col>
                         <Col xs={12} lg={4}>
-                            <Statistic title={t('diagnosticsPage.motorTemp')} value={status.mower_motor_temperature} precision={1} suffix="°C"/>
+                            <Statistic title={`${t('diagnosticsPage.motorTemp')} (°C)`} value={status.mower_motor_temperature} precision={1}/>
                         </Col>
                         <Col xs={12} lg={4}>
                             <Statistic title={t('diagnosticsPage.motorRpm')} value={status.mower_motor_rpm} precision={0}/>
+                        </Col>
+                        <Col xs={24} lg={8}>
+                            <BladeDirectionDisplay/>
                         </Col>
                     </Row>
                     <Flex wrap gap="small" style={{marginTop: 12}}>
@@ -1862,12 +1985,13 @@ export const DiagnosticsPage = () => {
 
     if (isMobile) {
         return (
-            <div style={{display: "flex", flexDirection: "column", gap: 12, paddingBottom: 8}}>
+            <div className="diagnostics-page" style={{display: "flex", flexDirection: "column", gap: 12, paddingBottom: 8}}>
                 {healthHero}
                 {healthBar}
                 {sectionAlerts}
                 <Collapse
-                    defaultActiveKey={[]}
+                    activeKey={openPanels}
+                    onChange={(keys) => setOpenPanels(Array.isArray(keys) ? keys.map(String) : [String(keys)])}
                     size="small"
                     items={[
                         {
@@ -1920,6 +2044,11 @@ export const DiagnosticsPage = () => {
                             label: t('diagnosticsPage.rosDiagnostics'),
                             children: sectionRosDiagnostics,
                         },
+                        {
+                            key: "parameters",
+                            label: <Space><SlidersOutlined/> {t('diagnosticsPage.tabParameters')}</Space>,
+                            children: openPanels.includes("parameters") ? sectionParameters : null,
+                        },
                     ]}
                 />
             </div>
@@ -1964,14 +2093,19 @@ export const DiagnosticsPage = () => {
                 {sectionCalibrationStatus}
             </Space>,
         },
+        {
+            key: "parameters",
+            label: <Space><SlidersOutlined/> {t('diagnosticsPage.tabParameters')}</Space>,
+            children: activeTab === "parameters" ? sectionParameters : null,
+        },
     ];
 
     return (
-        <Space direction="vertical" size="middle" style={{width: "100%"}}>
+        <Space className="diagnostics-page" direction="vertical" size="middle" style={{width: "100%"}}>
             {healthHero}
             {healthBar}
             {sectionAlerts}
-            <Tabs defaultActiveKey="system" items={tabItems} size="large"/>
+            <Tabs activeKey={activeTab} onChange={setActiveTab} items={tabItems} size="large"/>
         </Space>
     );
 };

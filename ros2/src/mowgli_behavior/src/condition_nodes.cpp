@@ -22,9 +22,11 @@
 #include <string>
 #include <vector>
 
+#include "mowgli_behavior/charge_progress.hpp"
+#include "mowgli_behavior/coverage_persistence.hpp"
 #include "tf2/exceptions.hpp"
 #include "tf2/time.hpp"
-#include "tf2_ros/buffer.h"
+#include "tf2_ros/buffer.hpp"
 
 namespace mowgli_behavior
 {
@@ -38,26 +40,18 @@ BT::NodeStatus IsEmergency::tick()
   auto ctx = config().blackboard->get<std::shared_ptr<BTContext>>("context");
   std::lock_guard<std::mutex> lock(ctx->context_mutex);
 
-  // Fail-safe: if emergency data is stale (>2 s since last message),
-  // treat as emergency so the robot stops.
-  const auto age = std::chrono::steady_clock::now() - ctx->last_emergency_time;
-  if (age > std::chrono::seconds(2))
-  {
-    return BT::NodeStatus::SUCCESS;  // stale data → assume emergency
-  }
+  return ctx->emergencyActiveOrStale() ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
+}
 
-  // Treat a set firmware LATCH as emergency too, not just an actively-asserted
-  // physical trigger. A software e-stop (the /hardware_bridge/emergency_stop
-  // service, used by the GUI stop button and tooling) sets the firmware latch
-  // WITHOUT a physical lift/stop assertion, so active_emergency stays false
-  // while latched_emergency is true. Keying only off active_emergency let the
-  // BT keep ticking MainLogic (flapping into a spurious RECORDING state) while
-  // the firmware held the motors disabled — the BT must instead surface
-  // EMERGENCY and run its stop/auto-reset handler. The firmware remains the
-  // safety authority; this only fixes what the BT reports and does.
-  return (ctx->latest_emergency.active_emergency || ctx->latest_emergency.latched_emergency)
-             ? BT::NodeStatus::SUCCESS
-             : BT::NodeStatus::FAILURE;
+// ---------------------------------------------------------------------------
+// HasPowerSample
+// ---------------------------------------------------------------------------
+
+BT::NodeStatus HasPowerSample::tick()
+{
+  auto ctx = config().blackboard->get<std::shared_ptr<BTContext>>("context");
+  std::lock_guard<std::mutex> lock(ctx->context_mutex);
+  return ctx->power_sample_received ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
 }
 
 // ---------------------------------------------------------------------------
@@ -68,7 +62,32 @@ BT::NodeStatus IsCharging::tick()
 {
   auto ctx = config().blackboard->get<std::shared_ptr<BTContext>>("context");
   std::lock_guard<std::mutex> lock(ctx->context_mutex);
-  return ctx->latest_power.charger_enabled ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
+
+  if (!ctx->latest_power.charger_enabled)
+  {
+    // Any off sample breaks the run, so an intermittent bit can never
+    // accumulate a window across separate contacts.
+    charging_since_ = {};
+    return BT::NodeStatus::FAILURE;
+  }
+
+  const auto now = std::chrono::steady_clock::now();
+  if (charging_since_.time_since_epoch().count() == 0)
+  {
+    charging_since_ = now;
+  }
+
+  double stable_for_sec = 0.0;
+  getInput<double>("stable_for_sec", stable_for_sec);
+  if (stable_for_sec <= 0.0)
+  {
+    // Default, and the behaviour of every call site that does not name the
+    // port: report the raw charger bit with no debounce at all.
+    return BT::NodeStatus::SUCCESS;
+  }
+
+  const double elapsed = std::chrono::duration<double>(now - charging_since_).count();
+  return (elapsed >= stable_for_sec) ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
 }
 
 // ---------------------------------------------------------------------------
@@ -120,7 +139,9 @@ BT::NodeStatus IsBatteryLow::tick()
 BT::NodeStatus IsRainDetected::tick()
 {
   auto ctx = config().blackboard->get<std::shared_ptr<BTContext>>("context");
-  return ctx->latest_status.rain_detected ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
+  std::lock_guard<std::mutex> lock(ctx->context_mutex);
+  return ctx->RainingNow(std::chrono::steady_clock::now()) ? BT::NodeStatus::SUCCESS
+                                                           : BT::NodeStatus::FAILURE;
 }
 
 // ---------------------------------------------------------------------------
@@ -160,6 +181,85 @@ BT::NodeStatus IsBatteryAbove::tick()
 }
 
 // ---------------------------------------------------------------------------
+// IsChargeCurrentBelow
+// ---------------------------------------------------------------------------
+
+BT::NodeStatus IsChargeCurrentBelow::tick()
+{
+  auto ctx = config().blackboard->get<std::shared_ptr<BTContext>>("context");
+  std::lock_guard<std::mutex> lock(ctx->context_mutex);
+
+  float threshold = 0.08f;
+  if (auto res = getInput<float>("threshold"))
+  {
+    threshold = res.value();
+  }
+
+  if (!ctx->latest_power.charger_enabled)
+  {
+    return BT::NodeStatus::FAILURE;
+  }
+
+  return ctx->latest_power.charge_current <= threshold ? BT::NodeStatus::SUCCESS
+                                                       : BT::NodeStatus::FAILURE;
+}
+
+// ---------------------------------------------------------------------------
+// IsManualResumeRequested
+// ---------------------------------------------------------------------------
+
+BT::NodeStatus IsManualResumeRequested::tick()
+{
+  auto ctx = config().blackboard->get<std::shared_ptr<BTContext>>("context");
+  std::lock_guard<std::mutex> lock(ctx->context_mutex);
+
+  if (!ctx->manual_resume_requested)
+  {
+    return BT::NodeStatus::FAILURE;
+  }
+
+  // Every path below consumes the request: it is a one-shot operator action,
+  // and a refused or stale token must not linger into a later charge hold.
+  ctx->manual_resume_requested = false;
+
+  const double age_sec = std::chrono::duration<double>(std::chrono::steady_clock::now() -
+                                                       ctx->manual_resume_requested_time)
+                             .count();
+  if (age_sec > BTContext::kManualResumeMaxAgeSec)
+  {
+    RCLCPP_WARN(ctx->node->get_logger(),
+                "IsManualResumeRequested: dropping a %.0f s old resume request "
+                "(older than %.0f s) — it was not made in this charge hold",
+                age_sec,
+                BTContext::kManualResumeMaxAgeSec);
+    return BT::NodeStatus::FAILURE;
+  }
+
+  float min_battery_pct = 30.0f;
+  if (auto res = getInput<float>("min_battery_pct"))
+  {
+    min_battery_pct = res.value();
+  }
+
+  const float battery = ctx->battery_percent;
+  if (battery < min_battery_pct)
+  {
+    RCLCPP_WARN(ctx->node->get_logger(),
+                "manual resume refused: battery %.1f %% < %.1f %%",
+                battery,
+                min_battery_pct);
+    return BT::NodeStatus::FAILURE;
+  }
+
+  RCLCPP_INFO(ctx->node->get_logger(),
+              "IsManualResumeRequested: operator resume honoured at battery %.1f %% "
+              "(floor %.1f %%) — leaving the charge hold",
+              battery,
+              min_battery_pct);
+  return BT::NodeStatus::SUCCESS;
+}
+
+// ---------------------------------------------------------------------------
 // IsCommand
 // ---------------------------------------------------------------------------
 
@@ -186,6 +286,84 @@ BT::NodeStatus IsCommand::tick()
     current = ctx->current_command;
   }
   return current == res.value() ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
+}
+
+BT::NodeStatus IsCriticalChargeStopHeld::tick()
+{
+  auto ctx = config().blackboard->get<std::shared_ptr<BTContext>>("context");
+  std::lock_guard<std::mutex> lock(ctx->context_mutex);
+  bool latch_current_stop = false;
+  if (!getInput<bool>("latch_current_stop", latch_current_stop))
+  {
+    return BT::NodeStatus::FAILURE;
+  }
+  if (latch_current_stop && ctx->current_command == 8 && !ctx->critical_charge_stop_latched)
+  {
+    ctx->critical_charge_stop_latched = true;
+  }
+  return ctx->critical_charge_stop_latched ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
+}
+
+BT::NodeStatus IsLastDockSucceeded::tick()
+{
+  auto ctx = config().blackboard->get<std::shared_ptr<BTContext>>("context");
+  return ctx->last_dock_succeeded ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
+}
+
+BT::NodeStatus IsCriticalDockFailureLatched::tick()
+{
+  auto ctx = config().blackboard->get<std::shared_ptr<BTContext>>("context");
+  std::lock_guard<std::mutex> lock(ctx->context_mutex);
+  return ctx->critical_dock_failure_latched ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
+}
+
+BT::NodeStatus LatchCriticalDockFailure::tick()
+{
+  auto ctx = config().blackboard->get<std::shared_ptr<BTContext>>("context");
+  std::lock_guard<std::mutex> lock(ctx->context_mutex);
+  ctx->critical_dock_failure_latched = true;
+  ctx->critical_dock_failure_persistence_requested = true;
+  return BT::NodeStatus::SUCCESS;
+}
+
+BT::NodeStatus ConfirmChargingDock::tick()
+{
+  auto ctx = config().blackboard->get<std::shared_ptr<BTContext>>("context");
+  std::lock_guard<std::mutex> lock(ctx->context_mutex);
+  if (!ctx->latest_power.charger_enabled)
+  {
+    return BT::NodeStatus::FAILURE;
+  }
+  ctx->last_dock_succeeded = true;
+  if (ctx->critical_dock_failure_latched)
+  {
+    ctx->battery_charge_pending = true;
+    ctx->critical_dock_failure_latched = false;
+    ctx->critical_dock_failure_persistence_requested = true;
+  }
+  return BT::NodeStatus::SUCCESS;
+}
+
+BT::NodeStatus IsBatteryChargePending::tick()
+{
+  auto ctx = config().blackboard->get<std::shared_ptr<BTContext>>("context");
+  std::lock_guard<std::mutex> lock(ctx->context_mutex);
+  return ctx->battery_charge_pending ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
+}
+
+BT::NodeStatus SetBatteryChargePending::tick()
+{
+  auto ctx = config().blackboard->get<std::shared_ptr<BTContext>>("context");
+  const auto pending = getInput<bool>("pending");
+  if (!pending)
+    return BT::NodeStatus::FAILURE;
+  std::lock_guard<std::mutex> lock(ctx->context_mutex);
+  if (ctx->battery_charge_pending != pending.value())
+  {
+    ctx->battery_charge_pending = pending.value();
+    ctx->critical_dock_failure_persistence_requested = true;
+  }
+  return BT::NodeStatus::SUCCESS;
 }
 
 // ---------------------------------------------------------------------------
@@ -242,6 +420,17 @@ BT::NodeStatus IsLocalizationDegraded::tick()
 }
 
 // ---------------------------------------------------------------------------
+// IsDigEscalated
+// ---------------------------------------------------------------------------
+
+BT::NodeStatus IsDigEscalated::tick()
+{
+  auto ctx = config().blackboard->get<std::shared_ptr<BTContext>>("context");
+  std::lock_guard<std::mutex> lock(ctx->context_mutex);
+  return ctx->dig_escalated ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
+}
+
+// ---------------------------------------------------------------------------
 // IsLethalBoundaryViolation
 // ---------------------------------------------------------------------------
 
@@ -272,14 +461,15 @@ BT::NodeStatus IsNewRain::tick()
 
   // rain_mode == 0 → operator disabled rain handling entirely.
   int rain_mode = 2;
-  config().blackboard->get<int>("rain_mode", rain_mode);
+  (void)config().blackboard->get<int>("rain_mode", rain_mode);
   if (rain_mode <= 0)
   {
     ctx->rain_first_detected_time = {};
     return BT::NodeStatus::FAILURE;
   }
 
-  const bool raining_now = ctx->latest_status.rain_detected;
+  const auto now = std::chrono::steady_clock::now();
+  const bool raining_now = ctx->RainingNow(now);
   if (!raining_now)
   {
     // Reset the debounce window the moment we see a dry sample so
@@ -293,9 +483,8 @@ BT::NodeStatus IsNewRain::tick()
   }
 
   double rain_debounce_sec = 0.0;
-  config().blackboard->get<double>("rain_debounce_sec", rain_debounce_sec);
+  (void)config().blackboard->get<double>("rain_debounce_sec", rain_debounce_sec);
 
-  const auto now = std::chrono::steady_clock::now();
   if (ctx->rain_first_detected_time.time_since_epoch().count() == 0)
   {
     ctx->rain_first_detected_time = now;
@@ -320,7 +509,7 @@ BT::NodeStatus IsRainModeAtLeast::tick()
     required = res.value();
   }
   int rain_mode = 2;
-  config().blackboard->get<int>("rain_mode", rain_mode);
+  (void)config().blackboard->get<int>("rain_mode", rain_mode);
   return (rain_mode >= required) ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
 }
 
@@ -398,23 +587,27 @@ BT::NodeStatus IsChargingProgressing::tick()
   }
 
   const double elapsed = std::chrono::duration<double>(now - baseline_time_).count();
+  float full_pct = kNoChargeSaturationPct;
+  getInput<float>("full_pct", full_pct);
 
-  if (elapsed < check_interval_sec_)
+  switch (judgeChargeProgress(
+      baseline_battery_, current_battery, elapsed, check_interval_sec_, min_increase_, full_pct))
   {
-    // Not enough time has passed yet — assume charging is OK.
-    return BT::NodeStatus::SUCCESS;
+    case ChargeProgress::kWithinWindow:
+      // Not enough time has passed yet — assume charging is OK.
+      return BT::NodeStatus::SUCCESS;
+    case ChargeProgress::kSaturated:
+      // Saturated pack in the CV tail: flat by construction, not a stall. Keep
+      // the window fresh so a later drop below full_pct is judged from here.
+    case ChargeProgress::kProgressing:
+      // Good progress — reset baseline for the next window.
+      baseline_battery_ = current_battery;
+      baseline_time_ = now;
+      return BT::NodeStatus::SUCCESS;
+    case ChargeProgress::kStalled:
+      break;
   }
-
-  // 30 minutes have passed — check progress.
   const float increase = current_battery - baseline_battery_;
-
-  if (increase >= min_increase_)
-  {
-    // Good progress — reset baseline for the next window.
-    baseline_battery_ = current_battery;
-    baseline_time_ = now;
-    return BT::NodeStatus::SUCCESS;
-  }
 
   // No meaningful charge increase in 30 minutes — charger problem.
   // Set charger_failed_ so subsequent ticks fail immediately, allowing
@@ -796,7 +989,8 @@ BT::NodeStatus IsScanStale::tick()
   // No scan EVER received this session → no-LiDAR install (or LiDAR still
   // booting). The guard stays inert — it only arms once a real stream has
   // existed and then died.
-  if (ctx->last_scan_time.time_since_epoch().count() == 0)
+  auto Tps = ctx->last_scan_time.time_since_epoch().count();
+  if (Tps == 0)
   {
     return BT::NodeStatus::FAILURE;
   }

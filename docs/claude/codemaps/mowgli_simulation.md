@@ -87,6 +87,7 @@
 
 Every node gets `use_sim_time: True` (`sim_full_system.launch.py`); `webots_minimal.launch.py:44` defaults `use_sim_time` to `true`.
 
+
 ### Topics
 | Topic | Type | Dir (from this area) | QoS | Other end |
 |-------|------|----------------------|-----|-----------|
