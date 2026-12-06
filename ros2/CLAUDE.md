@@ -2,7 +2,7 @@
 
 `ros2/` holds every ROS2 node, launch file, param default and unit test on the robot, plus the workspace tooling (`Makefile`, `scripts/`, `Dockerfile`) that links, builds, images and exercises them. It does **not** own STM32 behaviour (`firmware/` — see [`../firmware/CLAUDE.md`](../firmware/CLAUDE.md)), the operator UI or the settings write-path (`gui/` — [`../gui/CLAUDE.md`](../gui/CLAUDE.md)), container/compose orchestration and the installed config seed (`install/`, `docker/`), or the sensor driver images (`sensors/`).
 
-Read the root [`CLAUDE.md`](../CLAUDE.md) first — Safety, the 16 Architecture Invariants and "What NOT to Do" are binding here and are **not** repeated below.
+Read the root [`CLAUDE.md`](../CLAUDE.md) first — Safety, the 16 Architecture Invariants and "What NOT to Do" are binding here and are **not** repeated below. Invariants and rules that belong to one package are stated in full in that package's codemap, section **Binding rules** (fusion_graph, mowgli_behavior, mowgli_bringup, mowgli_coverage, mowgli_hardware, mowgli_map, mowgli_nav2_plugins) — read it before changing the package.
 
 ## Read next
 

@@ -4,6 +4,12 @@
 > Index generated 2026-09-03 at f21729e9; regenerate when files are added/removed.
 > Loaded on demand from `ros2/CLAUDE.md`.
 
+## Binding rules
+
+**Also binding here** (stated in another codemap):
+
+- [LiDAR-ignore corridors — `costmap_scan_filter_node` applies them](mowgli_map.md#no-corridor)
+
 ## Where to look
 | Task | Start here |
 |------|------------|
