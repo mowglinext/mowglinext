@@ -92,6 +92,10 @@ Do NOT use the upstream `opennav_coverage` server. The repo carries it as a git 
 
 Do NOT build headland ring paths on the BT side (the old BT-side `buildHeadlandRingPath()` helper is gone) — the coverage server owns headland traversal (`generateHeadlandSwaths()` ring segments in `planBoustrophedon`).
 
+**Also binding here** (stated in another codemap):
+
+- [Dock body placement — `coverage_server` reads `dock_body` from `transit_geometry`](mowgli_map.md#no-dock-body)
+
 ## Where to look
 
 | Task | Start here |

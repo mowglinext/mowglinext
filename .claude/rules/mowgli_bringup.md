@@ -16,3 +16,7 @@ Also binding here, stated in another codemap:
 - [Invariant 5 — obstacle handling and the `keepout_filter` costmap order](../../docs/claude/codemaps/mowgli_nav2_plugins.md#inv-5)
 - [Invariant 8 — Nav2 base + overlay params, controller slots](../../docs/claude/codemaps/mowgli_nav2_plugins.md#inv-8)
 - [No RPP or MPPI for coverage](../../docs/claude/codemaps/mowgli_nav2_plugins.md#no-rpp-mppi-coverage)
+- [No `use_footprint_clearance: false` line model](../../docs/claude/codemaps/mowgli_nav2_plugins.md#no-line-model)
+- [FTC obstacle detection reads the local costmap only](../../docs/claude/codemaps/mowgli_nav2_plugins.md#no-global-detection)
+- [No `StoppedGoalChecker` for coverage](../../docs/claude/codemaps/mowgli_nav2_plugins.md#no-stopped-checker)
+- [Dock body placement — `robot_config_util.dock_body_extents`, `dock_no_pivot_distance_m`](../../docs/claude/codemaps/mowgli_map.md#no-dock-body)

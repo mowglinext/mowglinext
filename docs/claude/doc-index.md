@@ -54,7 +54,7 @@ Always-on (read first, not on demand):
 | [`CLAUDE.md`](../../CLAUDE.md) | **Authoritative.** Router, working conventions, Safety, monorepo layout, the 16 Architecture Invariants (cross-cutting ones in full, area ones by number), What NOT to Do. Everything else defers to it. |
 | `codemaps/*.md` § Binding rules | **Authoritative** for the area invariants and rules the root `CLAUDE.md` lists by number — each is stated there once, in full. |
 | [`.claude/rules/ros2.md`](../../.claude/rules/ros2.md) | ROS2 node/QoS/topic-naming/launch/testing/ARM conventions for this stack. |
-| [`AGENTS.md`](../../AGENTS.md) | Repo-local agent rules: `clang-format` cleanliness for `ros2/` C++, non-root build/tool notes. |
+| [`AGENTS.md`](../../AGENTS.md) | Repo-local agent rules: `clang-format` cleanliness for `ros2/` C++, non-root build/tool notes, submodule reports, hardware evidence (`HARDWARE_REQUIRED` / `HARDWARE_PENDING`). Imported into the root `CLAUDE.md`. |
 
 On-demand reference material (`docs/claude/`):
 

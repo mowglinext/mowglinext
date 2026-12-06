@@ -28,6 +28,10 @@ Do NOT leave `controller_server.odom_topic` unset — Nav2 defaults it to `"odom
 - [Invariant 5 — obstacle handling and the `keepout_filter` costmap order](mowgli_nav2_plugins.md#inv-5)
 - [Invariant 8 — Nav2 base + overlay params, controller slots](mowgli_nav2_plugins.md#inv-8)
 - [No RPP or MPPI for coverage](mowgli_nav2_plugins.md#no-rpp-mppi-coverage)
+- [No `use_footprint_clearance: false` line model](mowgli_nav2_plugins.md#no-line-model)
+- [FTC obstacle detection reads the local costmap only](mowgli_nav2_plugins.md#no-global-detection)
+- [No `StoppedGoalChecker` for coverage](mowgli_nav2_plugins.md#no-stopped-checker)
+- [Dock body placement — `robot_config_util.dock_body_extents`, `dock_no_pivot_distance_m`](mowgli_map.md#no-dock-body)
 
 ## Where to look
 

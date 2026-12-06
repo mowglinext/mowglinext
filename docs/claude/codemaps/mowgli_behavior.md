@@ -56,6 +56,7 @@ Do NOT use opennav_docking UndockRobot — use Nav2 BackUp behavior (isDocked() 
 
 - [Invariant 16 — dig detection, the dig skip zone in `FollowStrip`, `DigObstructionGuard`](mowgli_hardware.md#inv-16)
 - [Dig detector and dig recovery rules](mowgli_hardware.md#no-dig)
+- [Dock body placement — `main_tree.xml` `BackOutOfStation`, `DockRobot` staging](mowgli_map.md#no-dock-body)
 
 ## Where to look
 | Task | Start here |

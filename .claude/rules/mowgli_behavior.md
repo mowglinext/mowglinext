@@ -16,3 +16,4 @@ Also binding here, stated in another codemap:
 
 - [Invariant 16 — dig detection, the dig skip zone in `FollowStrip`, `DigObstructionGuard`](../../docs/claude/codemaps/mowgli_hardware.md#inv-16)
 - [Dig detector and dig recovery rules](../../docs/claude/codemaps/mowgli_hardware.md#no-dig)
+- [Dock body placement — `main_tree.xml` `BackOutOfStation`, `DockRobot` staging](../../docs/claude/codemaps/mowgli_map.md#no-dock-body)
