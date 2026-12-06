@@ -95,7 +95,7 @@ Two more piles of test files exist but **never execute**: the 62 CTest suites in
 
 Only what the repo actually ships — the devcontainer (`.devcontainer/`), `ros2/Makefile`, and `ros2/scripts/`.
 
-**Workspace layout:** the devcontainer bind-mounts the repo at `/ros2_ws/src/mowglinext` and `ros2/scripts/sync_workspace_packages.sh` symlinks the intended package roots into `/ros2_ws/src` (so nested `package.xml` files from the monorepo and submodules do not leak into colcon discovery). `build.sh`/`test.sh` hardcode `WORKSPACE=/ros2_ws`, so **they only work inside the devcontainer**.
+**Workspace layout:** the devcontainer bind-mounts the repo at `/ros2_ws/src/mowglinext` and `ros2/scripts/sync_workspace_packages.sh` symlinks the intended package roots into `/ros2_ws/src` (so nested `package.xml` files from the monorepo and submodules do not leak into colcon discovery). `build.sh`/`test.sh` default to `WORKSPACE=/ros2_ws` (override with `WORKSPACE_ROOT`), so **out of the box they only work inside the devcontainer**.
 
 ```bash
 # --- Build (devcontainer) ---
@@ -113,11 +113,8 @@ PACKAGES="mowgli_map" PACKAGES_MODE=select ./scripts/build.sh
 
 ```bash
 # --- Test ---
-# `make test` -> ./scripts/test.sh is BROKEN at this SHA: test.sh:52 reads
-# ${PACKAGES} under `set -u` (test.sh:18) and never defaults it the way
-# build.sh:27 does, so it dies with "PACKAGES: unbound variable".
-# Two working forms:
-PACKAGES="" ./scripts/test.sh                      # whole workspace
+# `make test` -> ./scripts/test.sh (PACKAGES defaults to empty = whole workspace)
+make test                                          # whole workspace
 PACKAGES="mowgli_behavior" ./scripts/test.sh       # one package
 
 # Or drive colcon directly (this is what CI does):
@@ -202,7 +199,7 @@ Grounded in the workflows, in the order things fail:
 3. **Touched the COBS wire** (`mowgli_protocol.h`, `ll_datatypes.hpp`)? Bump `MOWGLI_PROTOCOL_VERSION` **and** its host mirror `kMowgliProtocolVersion`, then `python3 firmware/scripts/protocol_version_guard.py --check`. Otherwise `protocol-version-drift.yml` fails.
 4. **Touched `mowgli_robot.yaml`?** `python3 ros2/scripts/check_config_drift.py`. `ros2-ci.yml` → `config-drift` fails on a structural field defined in both files with divergent values, a key added to the installed file with no template default, **or** a sparse-file key padded with a value equal to its template default (Invariant 15).
 5. **Touched C++?** Format the changed lines with clang-format **18**: `git-clang-format-18 --binary clang-format-18 --style=file:ros2/.clang-format --diff $(git merge-base origin/main HEAD) -- ros2/src`. `format-check` fails otherwise. Do not `--no-verify` past the pre-push hook with a non-18 clang-format installed — it amends a formatting commit CI will then disagree with.
-6. **Touched `ros2/**` or `tools/motor/**`?** The whole workspace must build and `colcon test` must pass — that is the required check. Run it locally first (`PACKAGES="" ./scripts/test.sh`, or `colcon test --return-code-on-test-failure`).
+6. **Touched `ros2/**` or `tools/motor/**`?** The whole workspace must build and `colcon test` must pass — that is the required check. Run it locally first (`cd ros2 && make test`, or `colcon test --return-code-on-test-failure`).
 7. **Touched `gui/web/**`?** `cd gui/web && npx tsc --noEmit && yarn lint && yarn test` — all three run in `gui-ci.yml` and any one of them fails the job. Zero eslint **errors** is the gate.
 8. **Touched Go under `gui/pkg/**`?** `cd gui && go test ./...` — gated by `gui-ci.yml` → `go-tests`. Run `gofmt` locally too.
 9. **Touched `install/**`?** `bash install/test_mowglinext.sh` and `for t in install/tests/test_*.sh; do bash "$t"; done` — ungated. (`ros2-ci.yml` watches only `install/config/mowgli/**`, and only for the config-drift job.)
