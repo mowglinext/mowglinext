@@ -12,6 +12,40 @@ Garden extents include dock geometry and preserve resolution within `max_grid_ce
 Map edits publish an empty keepout mask until the settled raster is ready; the latched
 `~/planning_grid_error` reports allocation refusal. See [Garden global costmap](../../GARDEN_GLOBAL_COSTMAP.md).
 
+## Binding rules
+
+> These rules moved here from the root [`CLAUDE.md`](../../../CLAUDE.md), which lists them by number; they bind every change to this area. Change a rule here, in this one place.
+
+<a id="inv-14"></a>
+### Invariant 14 — grid_map → OccupancyGrid convention
+
+**Coverage grid_map → OccupancyGrid convention** — easy to get wrong. `grid_map::GridMap::getSize()(0)` = cells along X, `getSize()(1)` = cells along Y. grid_map iterates with `r=0 → X_max` (decreasing) and `c=0 → Y_max` (decreasing). `nav_msgs/OccupancyGrid` has `width = X_cells`, `height = Y_cells`, row-major with `data[y_row * width + x_col]`, where `col=0 ↔ origin.x` (X_min) and `row=0 ↔ origin.y` (Y_min). To convert a grid_map cell `(r, c)` to an OccupancyGrid index: `og_col = nx - 1 - r`, `og_row = ny - 1 - c`, `flat_idx = og_row * nx + og_col`. ALWAYS set `mask.info.width = nx` and `mask.info.height = ny` — swapping produces a 90°-rotated mask, which silently marks valid interior polygon cells as lethal and breaks Smac planning with "Start occupied" errors. The reference implementation is the `og_cell` lambda in `MapServerNode::publish_keepout_mask()` (`mowgli_map/src/costmap_filters.cpp`); `test_map_replace.cpp` pins the same mapping.
+
+<a id="no-dock-body"></a>
+### Dock body placement and dock/undock exemptions
+
+Do NOT put the dock body back on the lawn behind the dock pose. The robot docks nose-first, so the station is on the +x side of `dock_pose`: `rebuild_dock_polygons` spans `-dock_body_rear_m` to `length - rear` (`robot_config_util.dock_body_extents`, derived from the chassis). Until 2026-11 it spanned `[-0.80, 0]`, which protected open grass and left the real station free to transit and coverage (operator report 2026-11-03, a plan drawn straight under the station). It is one ring with three consumers: the keepout mask (lethal + body band), the transit planner and `coverage_server` (`dock_body` in `/map_server_node/transit_geometry`). Do NOT add it to `get_mowing_area`'s `obstacles`: the GUI's map save writes those back to `areas.dat` and the fleet map push hands them to other robots. **It must never block a dock or an undock**: BackUp and docking_server read only the LOCAL costmap; the planner lets a start in the zone leave; and for the one start it must refuse (facing the head, too close to pivot, e.g. a contact without charge, #515) `DockRobot` sends `navigate_to_staging_pose=false` and `main_tree.xml`'s `BackOutOfStation` reverses (`RobotIsAtDockStation`, `dock_no_pivot_distance_m` ≥ the planner's limit, derived in `robot_config_util`). Other fleet members' stations (`peer_dock` rings, `/fleet/peer_docks`) obey the same rule through `peer_dock_rings.hpp`: overlapping our dock or corridor = ignored, margin reaching the corridor = object only. Do NOT make them stricter than that.
+
+<a id="no-sim-polygon"></a>
+### No sim test polygon in `map_server.yaml`
+
+Do NOT reintroduce the hardcoded sim test polygon into `ros2/src/mowgli_map/config/map_server.yaml`. A non-empty default makes a fresh real-robot install try to mow a phantom polygon at the GPS datum the moment `COMMAND_START` fires. The sim injects its polygon via `sim_full_system.launch.py` parameter override.
+
+<a id="no-corridor"></a>
+### LiDAR-ignore corridors: the two rules
+
+LiDAR-ignore corridors (operator-drawn lines, `mowgli_map` `LidarIgnoreCorridorEntry`, filter stage 3 of `costmap_scan_filter_node`) are the ONE map primitive that can make `collision_monitor` blind. Which of TWO rules applies to a beam endpoint is decided ONLY by the true recorded-area polygon (`/mowgli/recorded_area_polygons`, `RecordedAreaPolygonArray.msg`, republished by `map_server_node` on every area-list change and consumed by `costmap_scan_filter_node::point_in_any_area`) — **never** by which side of the drawn LINE it falls on, so a sloppily-drawn line can never blind a beam that is genuinely still inside a recorded area:
+
+- **Inside** a recorded (working or navigation) area: dropped when within `width_m` of the line (`point_within_corridor`) — `width_m` honoured IN FULL, not halved.
+- **Outside** every recorded area: dropped whenever it falls alongside the line's own span (`point_projects_onto_corridor`, perpendicular-foot test, `t ∈ [0,1]`) — at ANY perpendicular distance, no width limit at all, because nothing out there is ever reachable by the robot, so a distance bound would protect nothing.
+
+Both rules drop the beam on BOTH `/scan_costmap` and `/scan_collision`. That is a deliberate operator choice for boundary-side hedges/grasses (see `wiki/LiDAR-Ignore-Lines.md`) — do NOT extend it to anything automatic (no auto-generated corridors, no default lines), do NOT drop either fail-safe (a stale `/odometry/filtered_map` pose, or an empty/not-yet-received recorded-area list, both mean nothing gets suppressed rather than a guess), do NOT remove the server-side `width_m` clamp (0.05-1.2 m — it still bounds the AREA-side rule; the far-side rule has no width knob to clamp), do NOT let `~/clear_map` clear corridors (the GUI's map save is `clear_map` + `add_area` per area, which then wipes every line on each save; they have their own `~/clear_lidar_ignore_corridors`), do NOT re-halve `width_m` back into a symmetric band, and do NOT give the far-side rule a distance/width limit of its own — both would reopen the exact "the operator has to mentally guess a number for the side that was never load-bearing" problem this two-rule split exists to remove. The corridor list AND the recorded-area-polygon broadcast are both map-frame metres anchored to the datum, so `migrate_areas_datum` must re-project both like an area polygon (it does — see the two `publish_lidar_ignore_corridors`/`publish_recorded_area_polygons` call sites in `area_manager.cpp`). `point_in_any_area` uses each area's OUTER ring only (obstacle holes are not subtracted) — a known, accepted simplification.
+
+**Also binding here** (stated in another codemap):
+
+- [Invariant 16 — dig proposals are inert until the operator accepts them](mowgli_hardware.md#inv-16)
+- [Dig detector and dig recovery rules](mowgli_hardware.md#no-dig)
+
 ## Where to look
 
 Transit geometry snapshots and dock/obstacle rings are published by
