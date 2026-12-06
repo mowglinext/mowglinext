@@ -51,7 +51,7 @@ Always-on (read first, not on demand):
 
 | Doc | What it is |
 |-----|-----------|
-| [`CLAUDE.md`](../../CLAUDE.md) | **Authoritative.** Safety, monorepo layout, the 16 Architecture Invariants, What NOT to Do. Everything else defers to it. |
+| [`CLAUDE.md`](../../CLAUDE.md) | **Authoritative.** Router, working conventions, Safety, monorepo layout, the 16 Architecture Invariants, What NOT to Do. Everything else defers to it; the full text of each invariant and rule lives in [`architecture-invariants.md`](architecture-invariants.md). |
 | [`.claude/rules/ros2.md`](../../.claude/rules/ros2.md) | ROS2 node/QoS/topic-naming/launch/testing/ARM conventions for this stack. |
 | [`AGENTS.md`](../../AGENTS.md) | Repo-local agent rules: `clang-format` cleanliness for `ros2/` C++, non-root build/tool notes. |
 
@@ -59,6 +59,7 @@ On-demand reference material (`docs/claude/`):
 
 | Doc | Read it when… |
 |-----|---------------|
+| [`architecture-invariants.md`](architecture-invariants.md) | Changing code a root invariant or "What NOT to Do" rule covers — the full rule text moved out of the root `CLAUDE.md`, with the field failures behind each rule and the tests that pin it. **Authoritative** together with the root summaries. |
 | [`high-level-api.md`](high-level-api.md) | Touching `HighLevelControl.srv` / `HighLevelStatus.msg`, BT states, area recording, stop-hold/pause, manual mowing, or the GUI scheduler + IrriSense soil gate. |
 | [`ros2-specifics.md`](ros2-specifics.md) | Working on the localizer, TF chain, navigation, coverage, GPS fusion, IMU calibration, or Nav2 tuning — the detail behind the invariants. |
 | [`ros-interfaces.md`](ros-interfaces.md) | Looking up a topic, service, action, twist_mux lane or TF frame — every endpoint the stack creates, fully resolved, with the `node · file:line` that creates it. **Generated** at f21729e9; regenerate rather than hand-patch. |

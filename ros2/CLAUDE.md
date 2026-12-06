@@ -2,12 +2,13 @@
 
 `ros2/` holds every ROS2 node, launch file, param default and unit test on the robot, plus the workspace tooling (`Makefile`, `scripts/`, `Dockerfile`) that links, builds, images and exercises them. It does **not** own STM32 behaviour (`firmware/` — see [`../firmware/CLAUDE.md`](../firmware/CLAUDE.md)), the operator UI or the settings write-path (`gui/` — [`../gui/CLAUDE.md`](../gui/CLAUDE.md)), container/compose orchestration and the installed config seed (`install/`, `docker/`), or the sensor driver images (`sensors/`).
 
-Read the root [`CLAUDE.md`](../CLAUDE.md) first — Safety, the 16 Architecture Invariants and "What NOT to Do" are binding here and are **not** repeated below.
+Read the root [`CLAUDE.md`](../CLAUDE.md) first — Safety, the 16 Architecture Invariants and "What NOT to Do" are binding here and are **not** repeated below; their full text is in [`docs/claude/architecture-invariants.md`](../docs/claude/architecture-invariants.md).
 
 ## Read next
 
 | File | Read it when… |
 |------|---------------|
+| [`docs/claude/architecture-invariants.md`](../docs/claude/architecture-invariants.md) | Changing code a root invariant or "What NOT to Do" rule covers — full rule text, the failures behind it, the tests that pin it |
 | [`docs/claude/codemaps/fusion_graph.md`](../docs/claude/codemaps/fusion_graph.md) | Touching the GTSAM localizer: factors, GPS gates, LiDAR map anchor, persistence, TF publication |
 | [`docs/claude/codemaps/mowgli_behavior.md`](../docs/claude/codemaps/mowgli_behavior.md) | BT nodes, `main_tree.xml`, guards, coverage resume, docking/undocking, `HighLevelControl` handling |
 | [`docs/claude/codemaps/mowgli_bringup.md`](../docs/claude/codemaps/mowgli_bringup.md) | Launch files, the `mowgli_robot.yaml` template, Nav2 base+overlay params, twist_mux, URDF |
