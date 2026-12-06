@@ -58,7 +58,7 @@ One index per source area: the area's **Binding rules** (where it has any), a "W
 | [`docs/claude/session-monitoring.md`](docs/claude/session-monitoring.md) | Running a mowing/tuning test — record the JSONL session timeline in parallel |
 | [`docs/claude/contributing.md`](docs/claude/contributing.md) | Code style, commit conventions, git/branch workflow, recommended skills/agents |
 
-Also: [`.claude/rules/ros2.md`](.claude/rules/ros2.md) — ROS2 node/QoS/launch/testing/safety conventions. [`AGENTS.md`](AGENTS.md) — formatting and non-root build rules for any code agent.
+Also: [`.claude/rules/ros2.md`](.claude/rules/ros2.md) — ROS2 node/QoS/launch/testing/safety conventions, loaded when you touch `ros2/`. The other files in [`.claude/rules/`](.claude/rules/) load when you touch a package that has **Binding rules** and point to them. [`AGENTS.md`](AGENTS.md) — formatting, non-root build, submodule-report and hardware-evidence rules for every code agent, imported at the end of this file.
 
 ## Working in this repo
 
@@ -140,3 +140,9 @@ Invariants that every task can touch are stated in full here. The others are sta
 - [`mowgli_hardware`](docs/claude/codemaps/mowgli_hardware.md#binding-rules): [Dig detector: references, measurement and map side-effects](docs/claude/codemaps/mowgli_hardware.md#no-dig)
 - [`mowgli_map`](docs/claude/codemaps/mowgli_map.md#binding-rules): [Dock body placement and dock/undock exemptions](docs/claude/codemaps/mowgli_map.md#no-dock-body) · [No sim test polygon in `map_server.yaml`](docs/claude/codemaps/mowgli_map.md#no-sim-polygon) · [LiDAR-ignore corridors: the two rules](docs/claude/codemaps/mowgli_map.md#no-corridor)
 - [`mowgli_nav2_plugins`](docs/claude/codemaps/mowgli_nav2_plugins.md#binding-rules): [No `use_footprint_clearance: false` line model](docs/claude/codemaps/mowgli_nav2_plugins.md#no-line-model) · [FTC obstacle detection reads the local costmap only](docs/claude/codemaps/mowgli_nav2_plugins.md#no-global-detection) · [Turn fallback and contour bypass are the only sanctioned widenings](docs/claude/codemaps/mowgli_nav2_plugins.md#no-wider-fallback) · [No RPP or MPPI for coverage](docs/claude/codemaps/mowgli_nav2_plugins.md#no-rpp-mppi-coverage) · [No `StoppedGoalChecker` for coverage](docs/claude/codemaps/mowgli_nav2_plugins.md#no-stopped-checker)
+
+## Rules for every code agent
+
+Shared with every code agent through [`AGENTS.md`](AGENTS.md), imported here:
+
+@AGENTS.md
