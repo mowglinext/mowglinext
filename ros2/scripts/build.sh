@@ -31,9 +31,9 @@ SYNC_WORKSPACE_SCRIPT="${SCRIPT_DIR}/sync_workspace_packages.sh"
 
 cd "${WORKSPACE}"
 
-# shellcheck source=/opt/ros/kilted/setup.bash
+# shellcheck source=/opt/ros/lyrical/setup.bash
 set +u
-source /opt/ros/${ROS_DISTRO:-kilted}/setup.bash
+source /opt/ros/${ROS_DISTRO:-lyrical}/setup.bash
 set -u
 
 mapfile -t BUILD_PATHS < <("${SYNC_WORKSPACE_SCRIPT}" --print-base-paths)

@@ -87,7 +87,7 @@ target_link_libraries(${PROJECT_NAME}_core Fields2Cover::Fields2Cover)
 # dependencies of the binary being loaded, so spell out the v3 lib dir to keep
 # the loader v3-aware when resolving Fields2Cover.
 set_target_properties(${PROJECT_NAME}_core PROPERTIES
-  INSTALL_RPATH "/opt/fields2cover-300/lib:/opt/ros/kilted/lib:/opt/ros/kilted/lib/x86_64-linux-gnu:/opt/ros/kilted/opt/ortools_vendor/lib:${CMAKE_INSTALL_PREFIX}/../mowgli_interfaces/lib"
+  INSTALL_RPATH "/opt/fields2cover-300/lib:/opt/ros/lyrical/lib:/opt/ros/lyrical/lib/x86_64-linux-gnu:/opt/ros/lyrical/opt/ortools_vendor/lib:${CMAKE_INSTALL_PREFIX}/../mowgli_interfaces/lib"
   INSTALL_RPATH_USE_LINK_PATH FALSE
 )
 
@@ -106,7 +106,7 @@ ament_auto_depend_on_packages(${PROJECT_NAME}
 # both out here. The first $ORIGIN/.. hop is from
 # install/mowgli_coverage/lib/mowgli_coverage/ → install/mowgli_coverage/lib/.
 set_target_properties(${PROJECT_NAME} PROPERTIES
-  INSTALL_RPATH "$ORIGIN/..:/opt/fields2cover-300/lib:/opt/ros/kilted/lib:/opt/ros/kilted/lib/x86_64-linux-gnu:/opt/ros/kilted/opt/ortools_vendor/lib"
+  INSTALL_RPATH "$ORIGIN/..:/opt/fields2cover-300/lib:/opt/ros/lyrical/lib:/opt/ros/lyrical/lib/x86_64-linux-gnu:/opt/ros/lyrical/opt/ortools_vendor/lib"
   INSTALL_RPATH_USE_LINK_PATH FALSE
 )
 
