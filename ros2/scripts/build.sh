@@ -22,7 +22,7 @@
 # =============================================================================
 set -euo pipefail
 
-WORKSPACE=/ros2_ws
+WORKSPACE="${WORKSPACE_ROOT:-/ros2_ws}"
 BUILD_TYPE="${BUILD_TYPE:-Release}"
 PACKAGES="${PACKAGES:-}"
 PARALLEL_WORKERS=$(nproc)
@@ -36,7 +36,15 @@ set +u
 source /opt/ros/${ROS_DISTRO:-lyrical}/setup.bash
 set -u
 
-mapfile -t BUILD_PATHS < <("${SYNC_WORKSPACE_SCRIPT}" --print-base-paths)
+if ! build_paths_output="$(WORKSPACE_ROOT="${WORKSPACE}" "${SYNC_WORKSPACE_SCRIPT}" --print-base-paths)"; then
+    echo "ERROR: Failed to sync ROS2 package roots." >&2
+    exit 1
+fi
+
+BUILD_PATHS=()
+if [ -n "${build_paths_output}" ]; then
+    mapfile -t BUILD_PATHS <<< "${build_paths_output}"
+fi
 
 if [ "${#BUILD_PATHS[@]}" -eq 0 ]; then
     echo "ERROR: No ROS2 package roots were linked into ${WORKSPACE}/src." >&2
@@ -65,6 +73,7 @@ if [ -n "${PACKAGES}" ]; then
                 --base-paths "${BUILD_PATHS[@]}" \
                 --packages-up-to ${PACKAGES} \
                 --cmake-args -DCMAKE_BUILD_TYPE="${BUILD_TYPE}" \
+                -DCMAKE_CXX_STANDARD=20 -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
                 --parallel-workers "${PARALLEL_WORKERS}" \
                 --symlink-install \
                 --event-handlers console_cohesion+
@@ -75,6 +84,7 @@ if [ -n "${PACKAGES}" ]; then
                 --base-paths "${BUILD_PATHS[@]}" \
                 --packages-select ${PACKAGES} \
                 --cmake-args -DCMAKE_BUILD_TYPE="${BUILD_TYPE}" \
+                -DCMAKE_CXX_STANDARD=20 -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
                 --parallel-workers "${PARALLEL_WORKERS}" \
                 --symlink-install \
                 --event-handlers console_cohesion+
@@ -88,6 +98,7 @@ else
     colcon build \
         --base-paths "${BUILD_PATHS[@]}" \
         --cmake-args -DCMAKE_BUILD_TYPE="${BUILD_TYPE}" \
+        -DCMAKE_CXX_STANDARD=20 -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
         --parallel-workers "${PARALLEL_WORKERS}" \
         --symlink-install \
         --event-handlers console_cohesion+

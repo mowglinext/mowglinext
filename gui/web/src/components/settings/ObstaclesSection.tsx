@@ -1,3 +1,6 @@
+import {DIG_SENSITIVITY_LEVELS, normalizeDigSensitivity, type DigSensitivity} from "./digSensitivity";
+export type {DigSensitivity} from "./digSensitivity";
+import {NumberWithAddon} from '../inputs/NumberWithAddon';
 import React from "react";
 import { Alert, Card, Col, Form, InputNumber, Row, Segmented, Switch, Typography } from "antd";
 import { useTranslation } from "react-i18next";
@@ -25,8 +28,8 @@ export const normalizeDigSensitivity = (raw: unknown): DigSensitivity => {
 };
 
 type Props = {
-    values: Record<string, any>;
-    onChange: (key: string, value: any) => void;
+    values: SettingsValues;
+    onChange: (key: string, value: string | number | boolean | null) => void;
     isOverridden?: (key: string) => boolean;
     hasDefault?: (key: string) => boolean;
     onReset?: (key: string) => void;
@@ -129,7 +132,7 @@ export const ObstaclesSection: React.FC<Props> = ({
                                     value={values.obstacle_inflation_radius}
                                     onChange={(v) => onChange("obstacle_inflation_radius", v)}
                                     min={0.58} max={1.5} step={0.05} precision={2}
-                                    style={{ width: "100%" }} addonAfter="m"
+                                    style={{ width: "100%" }} after="m"
                                 />
                             </Form.Item>
                         </Col>
@@ -142,7 +145,7 @@ export const ObstaclesSection: React.FC<Props> = ({
                                     value={values.max_obstacle_avoidance_distance}
                                     onChange={(v) => onChange("max_obstacle_avoidance_distance", v)}
                                     min={0.5} max={10} step={0.5} precision={1}
-                                    style={{ width: "100%" }} addonAfter="m"
+                                    style={{ width: "100%" }} after="m"
                                 />
                             </Form.Item>
                         </Col>
@@ -160,7 +163,7 @@ export const ObstaclesSection: React.FC<Props> = ({
                                     value={values.obstacle_margin}
                                     onChange={(v) => onChange("obstacle_margin", v)}
                                     min={0} max={1} step={0.05} precision={2}
-                                    style={{ width: "100%" }} addonAfter="m"
+                                    style={{ width: "100%" }} after="m"
                                 />
                             </Form.Item>
                             {isBelowFloor && (
@@ -186,7 +189,7 @@ export const ObstaclesSection: React.FC<Props> = ({
                                     value={values.obstacle_clearance_margin}
                                     onChange={(v) => onChange("obstacle_clearance_margin", v)}
                                     min={0} max={0.5} step={0.05} precision={2}
-                                    style={{ width: "100%" }} addonAfter="m"
+                                    style={{ width: "100%" }} after="m"
                                 />
                             </Form.Item>
                         </Col>
@@ -199,7 +202,7 @@ export const ObstaclesSection: React.FC<Props> = ({
                                     value={values.obstacle_detection_range_m}
                                     onChange={(v) => onChange("obstacle_detection_range_m", v)}
                                     min={0.2} max={5} step={0.1} precision={2}
-                                    style={{ width: "100%" }} addonAfter="m"
+                                    style={{ width: "100%" }} after="m"
                                 />
                             </Form.Item>
                         </Col>
@@ -212,7 +215,7 @@ export const ObstaclesSection: React.FC<Props> = ({
                                     value={values.obstacle_wait_timeout_s}
                                     onChange={(v) => onChange("obstacle_wait_timeout_s", v)}
                                     min={0.5} max={60} step={0.5} precision={1}
-                                    style={{ width: "100%" }} addonAfter="s"
+                                    style={{ width: "100%" }} after="s"
                                 />
                             </Form.Item>
                         </Col>

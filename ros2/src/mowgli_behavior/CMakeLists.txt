@@ -18,6 +18,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # ---------------------------------------------------------------------------
 
 find_package(ament_cmake REQUIRED)
+find_package(Boost REQUIRED)
+include_directories(SYSTEM ${Boost_INCLUDE_DIRS})
 find_package(ament_index_cpp REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rclcpp_action REQUIRED)
@@ -28,11 +30,19 @@ find_package(tf2_geometry_msgs REQUIRED)
 find_package(nav2_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
+find_package(map_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(action_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(std_srvs REQUIRED)
 find_package(mowgli_interfaces REQUIRED)
+find_package(mowgli_nav2_plugins REQUIRED)
+find_package(visualization_msgs REQUIRED)
+# Use only the exported pure geometry headers, without linking the Nav2 plugin DSO.
+include_directories(SYSTEM ${mowgli_nav2_plugins_INCLUDE_DIRS})
+find_package(mowgli_localization REQUIRED)
+find_library(NAVSAT_STATUS_ASSOCIATION_LIBRARY navsat_status_association
+  PATHS "${mowgli_localization_DIR}/../../../lib" NO_DEFAULT_PATH REQUIRED)
 find_package(rcl_interfaces REQUIRED)
 
 
@@ -60,6 +70,7 @@ add_executable(behavior_tree_node
 target_include_directories(behavior_tree_node PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include>
+  ${mowgli_localization_INCLUDE_DIRS}
 )
 
 target_link_libraries(behavior_tree_node

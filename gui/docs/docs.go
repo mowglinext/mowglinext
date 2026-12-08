@@ -842,6 +842,233 @@ const docTemplate = `{
                 "responses": {}
             }
         },
+        "/notifications/settings": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "notifications"
+                ],
+                "summary": "notification settings",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/api.NotificationSettingsResponse"
+                        }
+                    }
+                }
+            },
+            "put": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "notifications"
+                ],
+                "summary": "update notification settings",
+                "parameters": [
+                    {
+                        "description": "partial settings",
+                        "name": "settings",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/api.NotificationSettingsUpdate"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/api.NotificationSettingsResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/api.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/notifications/status": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "notifications"
+                ],
+                "summary": "notification delivery status",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/providers.NotifyDeliveryStatus"
+                        }
+                    }
+                }
+            }
+        },
+        "/notifications/test": {
+            "post": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "notifications"
+                ],
+                "summary": "send a test notification",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/api.OkResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/api.ErrorResponse"
+                        }
+                    },
+                    "502": {
+                        "description": "Bad Gateway",
+                        "schema": {
+                            "$ref": "#/definitions/api.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/remote-access/apply": {
+            "post": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "remote-access"
+                ],
+                "summary": "Retry applying remote access settings",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/api.OkResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/remote-access/logout": {
+            "post": {
+                "description": "the node key is discarded; the sidecar restarts and logs in again (interactively or with the stored auth key)",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "remote-access"
+                ],
+                "summary": "Log the robot out of the tailnet",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/api.OkResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/api.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/remote-access/settings": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "remote-access"
+                ],
+                "summary": "Remote access settings",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/api.RemoteAccessSettingsResponse"
+                        }
+                    }
+                }
+            },
+            "put": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "remote-access"
+                ],
+                "summary": "update remote access settings",
+                "parameters": [
+                    {
+                        "description": "partial settings",
+                        "name": "settings",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/api.RemoteAccessSettingsUpdate"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/api.RemoteAccessSettingsResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/api.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/remote-access/status": {
+            "get": {
+                "description": "container phase, tailscaled login state, login URL while waiting, reachable URLs once connected",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "remote-access"
+                ],
+                "summary": "Remote access status",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/providers.RemoteAccessStatus"
+                        }
+                    }
+                }
+            }
+        },
         "/schedules": {
             "get": {
                 "description": "list all mowing schedules",
@@ -1058,6 +1285,26 @@ const docTemplate = `{
                         "description": "Internal Server Error",
                         "schema": {
                             "$ref": "#/definitions/api.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/settings/hardware-backend": {
+            "get": {
+                "description": "HARDWARE_BACKEND from the runtime env (default mowgli)",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "settings"
+                ],
+                "summary": "returns the active hardware backend",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/api.HardwareBackendResponse"
                         }
                     }
                 }
@@ -1713,6 +1960,17 @@ const docTemplate = `{
                 }
             }
         },
+        "api.FleetCoordinationResponse": {
+            "type": "object",
+            "properties": {
+                "settings": {
+                    "$ref": "#/definitions/providers.CoordinatorSettings"
+                },
+                "status": {
+                    "$ref": "#/definitions/providers.CoordinatorStatus"
+                }
+            }
+        },
         "api.GetConfigResponse": {
             "type": "object",
             "properties": {
@@ -2032,6 +2290,69 @@ const docTemplate = `{
                 }
             }
         },
+        "api.ROSHealth": {
+            "type": "object",
+            "properties": {
+                "ready": {
+                    "type": "boolean"
+                },
+                "transport": {
+                    "$ref": "#/definitions/foxglove.TransportHealth"
+                }
+            }
+        },
+        "api.RemoteAccessSettingsResponse": {
+            "type": "object",
+            "properties": {
+                "authKeyMasked": {
+                    "type": "string"
+                },
+                "authKeySet": {
+                    "type": "boolean"
+                },
+                "containerName": {
+                    "type": "string"
+                },
+                "defaultImage": {
+                    "type": "string"
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "hostname": {
+                    "type": "string"
+                },
+                "image": {
+                    "type": "string"
+                },
+                "serveHttps": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "api.RemoteAccessSettingsUpdate": {
+            "type": "object",
+            "properties": {
+                "authKey": {
+                    "type": "string"
+                },
+                "clearAuthKey": {
+                    "type": "boolean"
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "hostname": {
+                    "type": "string"
+                },
+                "image": {
+                    "type": "string"
+                },
+                "serveHttps": {
+                    "type": "boolean"
+                }
+            }
+        },
         "api.Schedule": {
             "type": "object",
             "properties": {
@@ -2286,6 +2607,9 @@ const docTemplate = `{
                 "is_navigation_area": {
                     "type": "boolean"
                 },
+                "mow_angle_deg": {
+                    "type": "number"
+                },
                 "name": {
                     "type": "string"
                 },
@@ -2300,6 +2624,44 @@ const docTemplate = `{
                     "items": {
                         "$ref": "#/definitions/geometry.Polygon"
                     }
+                },
+                "proposed_obstacle_info": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/mowgli.MapObstacleInfo"
+                    }
+                },
+                "proposed_obstacles": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/geometry.Polygon"
+                    }
+                },
+                "ring_direction": {
+                    "type": "integer"
+                },
+                "start_x": {
+                    "type": "number"
+                },
+                "start_y": {
+                    "type": "number"
+                }
+            }
+        },
+        "mowgli.MapObstacleInfo": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "integer"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "pending": {
+                    "type": "boolean"
+                },
+                "source": {
+                    "type": "integer"
                 }
             }
         },

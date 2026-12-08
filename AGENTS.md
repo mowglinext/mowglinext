@@ -11,9 +11,22 @@ These files are the maintained map of the tree — read the relevant one before 
 - [`docs/claude/doc-index.md`](docs/claude/doc-index.md) — which document is authoritative and which is a historical record.
 - [`docs/claude/codemaps/`](docs/claude/codemaps/) (per-package file maps), [`ros-interfaces.md`](docs/claude/ros-interfaces.md) (every topic/service/action/TF), [`parameters.md`](docs/claude/parameters.md) (every config key and its default), [`testing-ci.md`](docs/claude/testing-ci.md) (every test and the CI job that gates it).
 
+Repository ownership and agent reports
+
+Each repository owns its code, documentation, tests, audits, logs, and validation reports.
+
+Before working in ros2/src/external/<submodule>/, read and follow that submodule's AGENTS.md, including its required reporting and artifact locations.
+
+Never store submodule-specific reports or evidence in MowgliNext. Follow the paths defined by the submodule's own agent instructions.
+
+MowgliNext retains only its own reports and cross-repository integration summaries, referencing submodule evidence instead of duplicating it.
+
+Keep temporary logs, build outputs, and intermediate artifacts outside version control. Do not generate large evidence archives unless explicitly requested.
+
 ## ROS2 formatting
 
 - Any change under `ros2/` that touches C++ source or headers (`.cpp`, `.hpp`, `.h`) must be `clang-format` clean before finishing.
+- **`ros2/` is the whole scope — do not apply this to C++ elsewhere.** `sensors/gps/mowgli_gnss_bridge` is C++ that `ros2/scripts/format.sh` has never walked (its `find` starts at `ros2/src/`), so it follows ament's uncrustify profile instead and its `CMakeLists.txt` keeps that linter enabled. Running clang-format there restyles ~180 lines and then fails CI. See [`sensors/CLAUDE.md`](sensors/CLAUDE.md).
 - Use **clang-format 18** and the repository style file. CI installs `clang-format-18`, `ros2/scripts/format.sh` expects major 18 (it only *warns* on a mismatch) and `ros2/.pre-commit-config.yaml` pins `v18.1.8` — any other major reformats lines CI never asked about, and the opt-in `.githooks/pre-push` hook will amend them into a `chore: auto-format C++ files` commit.
 
 ```bash

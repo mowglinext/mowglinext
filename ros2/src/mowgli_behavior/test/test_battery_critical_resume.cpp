@@ -172,6 +172,12 @@ protected:
     factory.registerNodeType<IsResumeUndockAllowed>("IsResumeUndockAllowed");
     factory.registerNodeType<EndSession>("EndSession");
     factory.registerNodeType<ClearCommand>("ClearCommand");
+    factory.registerNodeType<SetGotoOutcome>("SetGotoOutcome");
+
+    // Default to "charger active, current already tapered" so tests that only
+    // care about battery_percent don't also have to think about the new gate.
+    ctx->latest_power.charger_enabled = true;
+    ctx->latest_power.charge_current = 0.0f;
 
     // Default to "charger active, current already tapered" so tests that only
     // care about battery_percent don't also have to think about the new gate.

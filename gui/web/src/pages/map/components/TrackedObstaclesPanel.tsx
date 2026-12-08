@@ -74,7 +74,7 @@ export const TrackedObstaclesPanel = ({obstacles, obstacleAreaIndex, areaNames, 
         }
         const areaLabel = areaNames[areaIdx] ?? t('mapAreasList.unnamedArea', {index: areaIdx + 1});
 
-        modal.confirm({
+        void modal.confirm({
             title: t('mapTrackedObstacles.confirmTitleWithId', {id}),
             content: (
                 <div>
@@ -97,16 +97,17 @@ export const TrackedObstaclesPanel = ({obstacles, obstacleAreaIndex, areaNames, 
                         obstacle_id: id,
                         polygon: obs.polygon ?? {points: []},
                     });
-                    if ((res as any).error) throw new Error((res as any).error.error);
+                    if (res.error) throw new Error(res.error.error);
                     notification.success({message: t('mapTrackedObstacles.promotedSuccess', {area: areaLabel})});
-                } catch (e: any) {
+                } catch (error: unknown) {
                     notification.error({
                         message: t('mapTrackedObstacles.promoteFailed'),
-                        description: e.message,
+                        description: requestErrorMessage(error) ?? t('mapTrackedObstacles.promoteFailed'),
                     });
+                    throw error;
                 }
             },
-        });
+        }).then(() => undefined, () => undefined);
     };
 
     return (

@@ -1,3 +1,4 @@
+import {NumberWithAddon} from '../inputs/NumberWithAddon';
 import React from "react";
 import { Card, Col, Collapse, Form, InputNumber, Row, Space, Switch, Typography } from "antd";
 import { HomeOutlined } from "@ant-design/icons";
@@ -5,12 +6,13 @@ import { useTranslation } from "react-i18next";
 import { useThemeMode } from "../../theme/ThemeContext.tsx";
 import { SettingFieldLabel } from "./SettingFieldLabel.tsx";
 import { DockCalibrationCard } from "./DockCalibrationCard.tsx";
+import type {SettingsValues} from "../../types/settings.generated";
 
 const { Text, Paragraph } = Typography;
 
 type Props = {
-    values: Record<string, any>;
-    onChange: (key: string, value: any) => void;
+    values: SettingsValues;
+    onChange: (key: string, value: number | boolean | null) => void;
     isOverridden?: (key: string) => boolean;
     hasDefault?: (key: string) => boolean;
     onReset?: (key: string) => void;
@@ -52,7 +54,7 @@ export const DockingSection: React.FC<Props> = ({ values, onChange, isOverridden
                                         value={values.undock_distance}
                                         onChange={(v) => onChange("undock_distance", v)}
                                         min={0.5} max={3.0} step={0.1} precision={2}
-                                        style={{ width: "100%" }} addonAfter="m"
+                                        style={{ width: "100%" }} after="m"
                                     />
                                 </Form.Item>
                             </Col>
@@ -62,7 +64,7 @@ export const DockingSection: React.FC<Props> = ({ values, onChange, isOverridden
                                         value={values.undock_speed}
                                         onChange={(v) => onChange("undock_speed", v)}
                                         min={0.05} max={0.3} step={0.05} precision={2}
-                                        style={{ width: "100%" }} addonAfter="m/s"
+                                        style={{ width: "100%" }} after="m/s"
                                     />
                                 </Form.Item>
                             </Col>
@@ -72,7 +74,7 @@ export const DockingSection: React.FC<Props> = ({ values, onChange, isOverridden
                                         value={values.dock_approach_distance}
                                         onChange={(v) => onChange("dock_approach_distance", v)}
                                         min={0.5} max={3.0} step={0.1} precision={2}
-                                        style={{ width: "100%" }} addonAfter="m"
+                                        style={{ width: "100%" }} after="m"
                                     />
                                 </Form.Item>
                             </Col>
@@ -116,7 +118,7 @@ export const DockingSection: React.FC<Props> = ({ values, onChange, isOverridden
                                                         value={values.dock_charging_threshold}
                                                         onChange={(v) => onChange("dock_charging_threshold", v)}
                                                         min={0.05} max={1.0} step={0.05} precision={2}
-                                                        style={{ width: "100%" }} addonAfter="A"
+                                                        style={{ width: "100%" }} after="A"
                                                     />
                                                 </Form.Item>
                                             </Col>
@@ -126,7 +128,7 @@ export const DockingSection: React.FC<Props> = ({ values, onChange, isOverridden
                                                         value={values.dock_approach_overshoot}
                                                         onChange={(v) => onChange("dock_approach_overshoot", v)}
                                                         min={0} max={0.3} step={0.01} precision={2}
-                                                        style={{ width: "100%" }} addonAfter="m"
+                                                        style={{ width: "100%" }} after="m"
                                                     />
                                                 </Form.Item>
                                             </Col>
@@ -136,7 +138,7 @@ export const DockingSection: React.FC<Props> = ({ values, onChange, isOverridden
                                                         value={values.dock_pose_yaw_sigma_rad}
                                                         onChange={(v) => onChange("dock_pose_yaw_sigma_rad", v)}
                                                         min={0.005} max={0.5} step={0.005} precision={3}
-                                                        style={{ width: "100%" }} addonAfter="rad"
+                                                        style={{ width: "100%" }} after="rad"
                                                     />
                                                 </Form.Item>
                                             </Col>

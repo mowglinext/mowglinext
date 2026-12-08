@@ -4,6 +4,7 @@ package mowgli
 import (
 	"github.com/mowglinext/mowglinext/pkg/msgs/geometry"
 	"github.com/mowglinext/mowglinext/pkg/msgs/nav"
+	"github.com/mowglinext/mowglinext/pkg/msgs/sensor"
 )
 
 // AbsolutePose matches mowgli_interfaces/msg/AbsolutePose.

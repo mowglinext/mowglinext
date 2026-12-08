@@ -1,3 +1,4 @@
+import {motorDisplayValue} from '../utils/motorTelemetry';
 import {useState} from "react";
 import type {ReactNode} from "react";
 import {useTranslation} from "react-i18next";
@@ -17,14 +18,15 @@ export interface AnatomyInputs {
   motorTempC: number;
   escTempC: number;
   gpsLabel: string;
-  gpsOk: boolean;
+  gpsOk: boolean | undefined;
   imuYawDeg: number;
-  imuOk: boolean;
+  imuOk: boolean | undefined;
   /** undefined = no live scan-freshness signal available → shown as "unknown". */
   lidarOk?: boolean;
+  lidarDisabled?: boolean;
   wheelLeftRpm: number;
   wheelRightRpm: number;
-  bladeOn: boolean;
+  bladeOn?: boolean;
   rain: boolean;
   dockCharging: boolean;
 }
@@ -39,8 +41,8 @@ interface PartInfo {
   tone: PartTone;
 }
 
-function boolTone(ok: boolean): PartTone {
-  return ok ? 'ok' : 'warn';
+function boolTone(ok: boolean | undefined): PartTone {
+  return ok === undefined ? 'unknown' : ok ? 'ok' : 'warn';
 }
 
 function partInfo(part: Part, inputs: AnatomyInputs, t: TFunction): PartInfo {
@@ -51,6 +53,7 @@ function partInfo(part: Part, inputs: AnatomyInputs, t: TFunction): PartInfo {
       return {label: t('robotAnatomy.imuYawTitle'), value: inputs.imuOk ? inputs.imuYawDeg.toFixed(0) : t('robotAnatomy.noData'), tone: boolTone(inputs.imuOk)};
     case 'lidar':
       // Without a live scan-freshness signal we refuse to fake "streaming".
+      if (inputs.lidarDisabled) return {label: 'LiDAR', value: t('diagnosticHealth.level.not_applicable'), tone: 'unknown'};
       return inputs.lidarOk === undefined
         ? {label: 'LiDAR', value: t('robotAnatomy.unknown'), tone: 'unknown'}
         : {label: 'LiDAR', value: inputs.lidarOk ? t('robotAnatomy.streaming') : t('robotAnatomy.noScan'), tone: boolTone(inputs.lidarOk)};
@@ -61,7 +64,7 @@ function partInfo(part: Part, inputs: AnatomyInputs, t: TFunction): PartInfo {
         tone: boolTone(inputs.batteryPct > 20),
       };
     case 'blade':
-      return {label: t('robotAnatomy.blade'), value: inputs.bladeOn ? t('robotAnatomy.spinning') : t('robotAnatomy.off'), tone: boolTone(!inputs.bladeOn)};
+      return {label: t('robotAnatomy.blade'), value: inputs.bladeOn === undefined ? t('robotAnatomy.noData') : inputs.bladeOn ? t('robotAnatomy.spinning') : t('robotAnatomy.off'), tone: inputs.bladeOn === undefined ? 'unknown' : boolTone(!inputs.bladeOn)};
     case 'wheelL':
       return {label: `${t('robotAnatomy.leftWheel')} (rpm)`, value: inputs.wheelLeftRpm.toFixed(0), tone: 'ok'};
     case 'wheelR':

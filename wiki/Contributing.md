@@ -16,7 +16,7 @@ some checks.
 
 ### Option A: GitHub Codespaces (recommended)
 
-Click **Code → Codespaces → Create codespace** on the [repo page](https://github.com/mowglinext/mowglinext) (pick `dev`). You get a full ROS2 Kilted environment with Nav2, GTSAM, and all dev tools — ready in minutes, no local setup.
+Click **Code → Codespaces → Create codespace** on the [repo page](https://github.com/mowglinext/mowglinext) (pick `dev`). You get a full ROS2 Lyrical environment with Nav2, GTSAM, and all dev tools — ready in minutes, no local setup.
 
 The Codespace image does **not** ship Webots or Fields2Cover 3.0.0, so the simulator and `mowgli_coverage` cannot be run or built there. Use Option C for simulation.
 
@@ -89,6 +89,8 @@ the E2E test validates, and
 [`docs/claude/testing-ci.md`](https://github.com/mowglinext/mowglinext/blob/main/docs/claude/testing-ci.md)
 for the full per-area checklist (including the code-generation steps you owe after editing a `.msg`
 or `.srv`, and the COBS protocol-version bump).
+
+When a change affects how the robot drives, localizes or navigates, record the real-mower run with the session monitor and attach the analysis to the PR or issue. See [Diagnostics and Session Monitoring](Diagnostics-and-Session-Monitoring).
 
 ## What CI Checks
 

@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "gtest/gtest.h"
+#include "mowgli_localization/scan_ground_filter.hpp"
 #include "sensor_msgs/msg/laser_scan.hpp"
 
 // Expose the static helpers without dragging in rclcpp at link time.
@@ -40,73 +41,15 @@ sensor_msgs::msg::LaserScan filter_scan_for_test(const sensor_msgs::msg::LaserSc
   return out;
 }
 
-struct Vec3ForTest
+// The ground filter itself is the production code (scan_ground_filter.hpp),
+// not a mirror: these aliases keep the historical test names.
+using Vec3ForTest = Vec3;
+using GroundFilterConfigForTest = GroundFilterConfig;
+inline void apply_ground_filter_for_test(sensor_msgs::msg::LaserScan& io,
+                                         const GroundFilterConfigForTest& cfg,
+                                         const std::optional<Vec3ForTest>& up_in_imu)
 {
-  double x{0.0};
-  double y{0.0};
-  double z{1.0};
-};
-
-struct GroundFilterConfigForTest
-{
-  bool enabled{false};
-  double min_obstacle_z_m{0.08};
-  double max_obstacle_z_m{1.5};
-  double lidar_height_m{0.22};
-  double lidar_mount_yaw{0.0};
-  int min_ground_run{8};
-};
-
-// Mirror of the production apply_ground_filter (costmap_scan_filter_node.cpp):
-// two-pass classify + run-length-gated ground strip. Kept in lockstep with the
-// node so this test guards the deployed behaviour.
-void apply_ground_filter_for_test(sensor_msgs::msg::LaserScan& io,
-                                  const GroundFilterConfigForTest& cfg,
-                                  const std::optional<Vec3ForTest>& up_in_imu)
-{
-  if (!cfg.enabled || !up_in_imu.has_value())
-    return;
-  const auto& u = *up_in_imu;
-  const float min_z = static_cast<float>(cfg.min_obstacle_z_m);
-  const float max_z = static_cast<float>(cfg.max_obstacle_z_m);
-  const float inf = std::numeric_limits<float>::infinity();
-  const double a0 = io.angle_min;
-  const double da = io.angle_increment;
-  const size_t n = io.ranges.size();
-  std::vector<uint8_t> klass(n, 0);  // 0=keep, 1=ground (low), 2=overhead (high)
-  for (size_t i = 0; i < n; ++i)
-  {
-    const float r = io.ranges[i];
-    if (!std::isfinite(r))
-      continue;
-    const double psi = a0 + da * static_cast<double>(i) + cfg.lidar_mount_yaw;
-    const double z_dir = u.x * std::cos(psi) + u.y * std::sin(psi);
-    const float return_z = static_cast<float>(cfg.lidar_height_m + r * z_dir);
-    if (return_z > max_z)
-      klass[i] = 2;
-    else if (return_z < min_z)
-      klass[i] = 1;
-  }
-  const int min_run = std::max(1, cfg.min_ground_run);
-  for (size_t i = 0; i < n; ++i)
-  {
-    if (klass[i] == 2)
-    {
-      io.ranges[i] = inf;
-      continue;
-    }
-    if (klass[i] != 1)
-      continue;
-    size_t j = i;
-    while (j < n && klass[j] == 1)
-      ++j;
-    if (static_cast<int>(j - i) >= min_run)
-    {
-      for (size_t k = i; k < j; ++k)
-        io.ranges[k] = inf;
-    }
-    i = j - 1;
-  }
+  apply_ground_filter(io, cfg, up_in_imu);
 }
 
 /// Build the up-in-IMU vector for a robot pitched `pitch_rad` (positive

@@ -1,0 +1,63 @@
+{
+  "component_compatibility": {
+    "mowgli-ros2": "ros-stack-1",
+    "mowglinext-gui": "ros-gui-1",
+    "gps": "gnss-contract-1",
+    "lidar-ldlidar": "scan-contract-1",
+    "lidar-rplidar": "scan-contract-1",
+    "lidar-stl27l": "scan-contract-1",
+    "openmower": "hardware-bridge-1"
+  },
+  "gui_compatibility": "ros-gui-1",
+  "components": [
+    {
+      "name": "mowgli-ros2",
+      "type": "built",
+      "context": ".",
+      "file": "ros2/Dockerfile",
+      "target": "runtime"
+    },
+    {
+      "name": "mowglinext-gui",
+      "type": "built",
+      "context": "gui",
+      "file": "gui/Dockerfile",
+      "target": ""
+    },
+    {
+      "name": "gps",
+      "type": "external",
+      "image": "ghcr.io/pepeuch/universal-gnss-ros2-lyrical",
+      "version": "v0.7.4-rc6",
+      "digest": "sha256:f9dc255b3ff6f7495c4210e990aa136b32a0fe3481f9da830ac4298519e08ea8"
+    },
+    {
+      "name": "lidar-ldlidar",
+      "type": "built",
+      "context": "sensors/lidar-ldlidar",
+      "file": "sensors/lidar-ldlidar/Dockerfile",
+      "target": ""
+    },
+    {
+      "name": "lidar-rplidar",
+      "type": "built",
+      "context": "sensors/lidar-rplidar",
+      "file": "sensors/lidar-rplidar/Dockerfile",
+      "target": ""
+    },
+    {
+      "name": "lidar-stl27l",
+      "type": "built",
+      "context": "sensors/lidar-stl27l",
+      "file": "sensors/lidar-stl27l/Dockerfile",
+      "target": ""
+    },
+    {
+      "name": "openmower",
+      "type": "built",
+      "context": ".",
+      "file": "sensors/openmower/Dockerfile",
+      "target": ""
+    }
+  ]
+}

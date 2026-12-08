@@ -23,9 +23,9 @@
 | Why Nav2 waits at startup / bond settings | `scripts/wait_for_tf.py` (gate on `map→odom`, 120 s) via `navigation.launch.py` L987–1034; `bond_timeout` 10 s / `bond_heartbeat_period` 0.5 s L1005–1012 |
 | No-LiDAR global costmap "never current" | `scripts/empty_static_map_pub.py` (`/no_lidar_static_map`, transient_local) launched `navigation.launch.py` L1040–1046; consumed by `nav2_params_no_lidar.yaml` L35–40, L48–53 |
 | BT operator params (speeds, undock, LocalizationGuard, battery, start-pose escape) | `full_system.launch.py` L216–354 (every `robot_params.get(...)` there is an injection) |
-| Hardware bridge wiring (serial, PID push, dig detector, remaps) | `mowgli.launch.py` L184–268; static `config/hardware_bridge.yaml` (dig detector L44–103) |
-| GUI/Foxglove bridge + manual-mow relay | `full_system.launch.py` L557–583 (foxglove :8765, GNSS-internal topic whitelist L66–68); `scripts/cmd_vel_ws_relay.py` (ws :8766 → `/cmd_vel_teleop`) |
-| fusion_graph launch args from this package | `navigation.launch.py` L1074–1092 (`use_magnetometer`, lidar-gated `use_scan_matching`/`use_loop_closure`, `primary_mode`, `tf_publish_lead_s`, `node_period_s`); first-boot loop-closure gate L150–154 |
+| Hardware bridge wiring (serial, final command slew, PID push, dig detector, remaps) | `mowgli.launch.py` L184–268; static `config/hardware_bridge.yaml` |
+| GUI/Foxglove bridge + manual-mow relay | `full_system.launch.py` includes `foxglove_bridge.launch.py` (foxglove :8765, shared GNSS-internal topic whitelist); `scripts/cmd_vel_ws_relay.py` (ws :8766 → `/cmd_vel_teleop`) |
+| fusion_graph launch args from this package | `navigation.launch.py`: `use_magnetometer`, LiDAR-gated `use_lidar_map_anchor` / `lidar_anchor_shadow_mode`, `primary_mode`, `tf_publish_lead_s`, `node_period_s` |
 | Simulation stack | `launch/sim_full_system.launch.py` (Webots include L141–153, sim TF/cadence overrides L182–183, injected 9×6 m test polygon L219–231, sim helper nodes L297–505) |
 | LED ring launch gate + params | `full_system.launch.py` L97–100, L147–151, L668–707; template L721–739 |
 | TF sole-ownership guard (Inv 2) | `test/test_tf_ownership.py` `EXPECTED_TF_BROADCASTER_FILES` L52–57 |
@@ -44,19 +44,21 @@
 | `launch/mowgli.launch.py` | 298 | Tier-1 hardware: robot_state_publisher (xacro args from robot config), hardware_bridge, twist_mux |
 | `launch/nav2_navigation_launch.py` | 358 | Vendored nav2_bringup `navigation_launch.py` (Jazzy) minus route_server, plus `docking_server` + `coverage_server` |
 | `launch/sim_full_system.launch.py` | 535 | Webots full stack (sim_time=true), sim helpers, own twist_mux/navsat/map_server |
-| `launch/foxglove_bridge.launch.py` | 93 | Standalone foxglove_bridge (1 MB send buffer) — NOT included by `full_system` |
+| `launch/foxglove_bridge.launch.py` | 129 | Shared foxglove_bridge (1 MB send buffer, 2 s respawn), included by `full_system`; 2 production threads, automatic selection standalone |
 | **`config/`** | | |
 | `config/mowgli_robot.yaml` | 739 | TEMPLATE of every robot-param default (Invariant 15); installed sparse twin is `install/config/mowgli/mowgli_robot.yaml` |
+| `config/backends/<backend>.yaml` | — | per-`HARDWARE_BACKEND` DEFAULT overrides (only `openmower.yaml` today), layered template ← backend ← installed by `robot_config_util.load_robot_config`; never adds keys (`test_robot_config_util.py`); mirrored into the GUI by `gui/cmd/gen-backend-defaults` |
 | `config/nav2_params_base.yaml` | ~1.2k | Shared Nav2 base: bt_navigator, controller_server (FollowPath RPP / FollowCoveragePath FTC / goal+progress checkers), planner, smoother, behavior_server, costmaps, docking_server, collision_monitor I/O, coverage_server |
 | `config/nav2_params_lidar.yaml` | 284 | Overlay: `/scan_costmap` obstacle layers, `/scan_collision` collision_monitor polygons, `FollowPath.use_collision_detection: true` |
 | `config/nav2_params_no_lidar.yaml` | 80 | Overlay: `/no_lidar_static_map` static layers, FTC obstacle flags off, monitor pass-through, planner `costmap_update_timeout: 5.0` |
 | `config/twist_mux.yaml` | 53 | 5 lanes, `use_stamped: true`, deliberately no `locks:` |
-| `config/hardware_bridge.yaml` | 103 | Serial/baud/rates, `imu_cal_samples: 1000`, dig-detector `dig_*` (Invariant 16) |
+| `config/hardware_bridge.yaml` | 158 | Serial/baud/rates, final `cmd_vel_*_{accel,decel}_limit`, `imu_cal_samples: 1000`, dig-detector `dig_*` (Invariant 16) |
 | `config/foxglove_bridge.yaml` | 11 | Foxglove params + GNSS-internal whitelist — **not referenced by any launch file** |
 | **`scripts/`** (installed to `lib/mowgli_bringup/`) | | |
 | `scripts/wait_for_tf.py` | 70 | `--parent map --child odom --timeout 120`; exit 0 when TF resolvable, 1 on timeout |
 | `scripts/empty_static_map_pub.py` | 61 | Latched empty `OccupancyGrid` on `/no_lidar_static_map` (params `size_m` 200, `resolution` 0.5, `frame_id` map) |
 | `scripts/cmd_vel_ws_relay.py` | 121 | WebSocket 127.0.0.1:8766 JSON → `/cmd_vel_teleop` (`TwistStamped`, clamps ±2.0 m/s / ±5.0 rad/s) |
+| `scripts/fleet_peer_obstacles.py` | 158 | Fleet coordination (commit `4bc36b74`, 2026-09-15): subs `/fleet/peers` + `/fleet/docked_peers` + `/odometry/filtered_map` + `/map_server_node/docking_pose`, publishes `/fleet/peer_obstacles` consumed by both Nav2 costmap variants as an obstacle source; a charging peer beside our dock is left out while we undock/dock (`classify_docked_peer`, side-by-side docks, 2026-10-28); launched unconditionally from `full_system.launch.py` |
 | **`urdf/`** | | |
 | `urdf/mowgli.urdf.xacro` | 408 | Frames + visuals only (no sim plugins): base_footprint→base_link→wheels/casters/blade/imu/gps/lidar; all dims are xacro args |
 | **`test/`** | | |
@@ -65,6 +67,10 @@
 | `test/test_launch_injection.py` | 262 | AST guards: `num_headland_passes` unclamped, `mowing_enabled` → hardware_bridge only, `dock_max_retries`/`dock_use_charger_detection` → docking_server |
 | `test/test_tf_ownership.py` | 100 | Only fusion_graph + wheel_odometry construct `TransformBroadcaster`; `wheel_odometry.yaml publish_tf: false`; no launch file sets `publish_tf` |
 | `test/test_gnss_launch_config.py` | 61 | `full_system` declares no `use_universal_gnss`, includes no `universal_gnss.launch.py`, passes no legacy `gnss_backend`/`gps_protocol` params |
+| `test/test_fleet_peer_obstacles.py` | 63 | Guards `fleet_peer_obstacles.py`'s footprint/cloud helpers and the docked-neighbour exception (incl. the 2026-10-28 bag poses) |
+| `test/test_drive_pid_defaults.py` | 167 | Drive PID/yaw-tuning template defaults |
+| `test/test_fusion_graph_launch_types.py` | 146 | `fusion_graph.launch.py` param type/coercion guards |
+| `test/test_gnss_sidecar_launcher.py` | 178 | Guards the Universal GNSS sidecar inline launcher (`docker-compose.gps.yml`'s Python `command:` block) reads `mowgli_robot.yaml` correctly |
 | `test/test_urdf_xacro.py` | 49 | `chassis_mass_kg` reaches base_link inertial; `blade_joint` is fixed base_link→blade_link |
 | `test/test_nodes_startup.launch.py` | 257 | launch_test: 5 nodes stay alive 5 s, `/wheel_odom` `/diagnostics` `/mowgli_behavior_node/high_level_status` advertised, map_server/BT services present, exit 0 |
 | `test/test_navsat_status_universal.launch.py` | 138 | launch_test: `navsat_to_absolute_pose_node` publishes `/gps/absolute_pose` + `/gps/pose_cov`, never `/gps/status` |
@@ -95,7 +101,7 @@
 | `localization_monitor_node`, `calibrate_imu_yaw_node` | mowgli_localization | `full_system.launch.py` L471, L485 | calibrate node gets `undock_*` + 9 `dock_calib_*` keys |
 | `diagnostics_node` | mowgli_monitoring | `full_system.launch.py` L520; sim L238 | `lidar_enabled` = `use_lidar` (bool) |
 | `mqtt_bridge_node` | mowgli_monitoring | `full_system.launch.py` L539 | `enable_mqtt` |
-| `foxglove_bridge` | foxglove_bridge | `full_system.launch.py` L557; sim L256 | `enable_foxglove`; port `foxglove_port`; capabilities incl. `parameters`/`parametersSubscribe` |
+| `foxglove_bridge` | foxglove_bridge | `full_system.launch.py` includes `foxglove_bridge.launch.py`; sim L256 | `enable_foxglove`; port `foxglove_port`; capabilities incl. `parameters`/`parametersSubscribe` |
 | `led_ring_node` | mowgli_leds | `full_system.launch.py` L668 | `led_enabled`; 12 `led_*` keys from template |
 | `cmd_vel_ws_relay` | mowgli_bringup/`cmd_vel_ws_relay.py` | `full_system.launch.py` L598 | always |
 | `fake_hardware_bridge`, `sim_navsat_rtk_fix`, `sim_wheel_slip`, `sim_imu_noise`, `sim_actuation` | mowgli_simulation | `sim_full_system.launch.py` L297–505 | sim only; Webots via `mowgli_simulation/launch/webots_minimal.launch.py` |
@@ -112,7 +118,7 @@
 | | `led_enabled` | `mowgli_robot.yaml.led_enabled` | led_ring_node |
 | `navigation` | `use_lidar` | as above (re-resolved, warning deduped) | overlay pick (`nav2_params_lidar` vs `_no_lidar`), scan_deskew/costmap_scan_filter, empty_static_map_pub, AND-gate on the two scan flags |
 | | `use_magnetometer` | `mowgli_robot.yaml.use_magnetometer` | mag_yaw_publisher gate + fusion_graph arg |
-| | `use_scan_matching` / `use_loop_closure` | template `true`/`true`; loop-closure forced `false` when `/ros2_ws/maps/fusion_graph.graph` absent | fusion_graph args, each `lidar_gated()` |
+| | `use_lidar_map_anchor` / `lidar_anchor_shadow_mode` | template `true` / `false`; both LiDAR-gated | fusion_graph scan-to-map outage fallback and calibration mode |
 | | `use_gps_dock_detection` | `mowgli_robot.yaml.use_gps_dock_detection` (`true`) | gps_dock_detection node + `simple_charging_dock.use_external_detection_pose` and zeroed `external_detection_*` (L712–729) |
 | | `cog_stationary_seed_rate_hz` | `2.0` | `cog_to_imu.stationary_seed_rate_hz` |
 | | `fusion_graph_tf_lead_s` | `0.05` (sim passes `0.1`) | fusion_graph `tf_publish_lead_s` (both TF legs) |
@@ -120,7 +126,7 @@
 | `mowgli` | `use_sim_time`, `serial_port` | `false`, `/dev/mowgli` | RSP/bridge/mux |
 | `nav2_navigation_launch` | `namespace`, `use_sim_time`, `params_file`, `autostart`, `use_composition`, `container_name`, `use_respawn`, `log_level` | `''`, `false`, `nav2_params_base.yaml` (vestigial), `true`, `False`, `nav2_container`, `False`, `info` | `navigation.launch.py` always passes `params_file` (merged temp yaml) + `use_composition: False` |
 | `sim_full_system` | `world` / `use_rviz` / `headless` / `use_lidar` / `mode` | `mowgli_garden.wbt` / `false` / `true` (**ignored**) / `true` / `realtime` | Webots world; `headless` is a Gazebo-era shim; `use_lidar` NOT read from yaml here |
-| `foxglove_bridge` | `port` / `send_buffer_limit` | `8765` / `1000000` | standalone bridge only |
+| `foxglove_bridge` | `port` / `send_buffer_limit` / `num_threads` | `8765` / `1000000` / `0` (automatic) | shared bridge; full-system forwards `foxglove_port` and `num_threads=2` |
 
 ### Topics wired by this package
 
@@ -130,7 +136,7 @@
 | `/cmd_vel_docking` | TwistStamped | docking_server remap (`nav2_navigation_launch.py` L229) → lane prio 15; bypasses collision_monitor |
 | `/cmd_vel_teleop` | TwistStamped | `cmd_vel_ws_relay.py` (GUI manual mow) → lane prio 20 |
 | `/cmd_vel_tuning`, `/cmd_vel_emergency` | TwistStamped | lanes prio 30 / 100 (timeouts 0.5 / 0.2 s) |
-| `/cmd_vel` | TwistStamped | twist_mux out → `hardware_bridge` `~/cmd_vel` (sim: Webots diff drive) |
+| `/cmd_vel` → `/hardware_bridge/cmd_vel_applied` | TwistStamped | twist_mux out → hardware_bridge common slew limiter → encoded STM32 command diagnostic (sim consumes `/cmd_vel` directly) |
 | `/imu/data`, `/imu/mag_raw`, `/wheel_odom`, `/wheel_ticks`, `/hardware_bridge/{emergency,power,status}`, `/gnss/heading`, `/battery_state` | sensor/status | hardware_bridge remaps (`mowgli.launch.py` L257–267; `/battery_state` absolute, = docking `battery_topic`) |
 | `/scan` → `/scan_deskewed` → `/scan_costmap` / `/scan_collision` | LaserScan | scan_deskew → costmap_scan_filter; costmaps read `/scan_costmap` (lidar overlay L27, L95), collision_monitor reads `/scan_collision` (L273) |
 | `/no_lidar_static_map` | OccupancyGrid (transient_local) | empty_static_map_pub → no-LiDAR static_layers |
@@ -153,15 +159,16 @@ All injection is READ ONCE at launch (container restart required); exceptions: `
 | `chassis_length/width/height/mass_kg`, `chassis_center_x`, `wheel_radius/width/track`, `wheel_x_offset`, `caster_*`, `blade_radius`, `lidar_x/y/z/yaw`, `imu_x/y/z/yaw` (no `imu_roll`/`imu_pitch` template key — launch defaults them to 0.0), `gps_x/y/z` (L24–36, L190–219) | xacro args | `mowgli.launch.py` L93–164 |
 | `chassis_length/width/center_x` | Nav2 `footprint` (+0.05 m margin) | `navigation.launch.py` L304–317, L973–974 |
 | `dock_pose_x/y/yaw`, `imu_yaw`, `wheel_track`, `ticks_per_meter`, `wheel_pid_kp/ki/kd/integral_limit/pwm_per_mps`, `imu_cal_*`, `lift_recovery_mode`, `lift_blade_resume_delay_sec`, `mowing_enabled`, `yaw_kp/ki`, `yaw_trim_limit_mps`, `yaw_loop_enabled`, `yaw_gyro_sign` | hardware_bridge params | `mowgli.launch.py` L200–253 |
-| `tick_rate`, `bt_debug_logging`, `undock_speed/distance`, `idle_nav2_suspend`, `transit_speed`, `mowing_speed`, `mow_angle_deg`, `area_simplification_tolerance`, `area_record_rate_hz`, `loc_gnss_*`, `loc_sigma_*`, `start_blocked_escape_*`, `battery_*` | behavior_tree_node params | `full_system.launch.py` L226–352 |
-| `dock_pose_*`, `dock_body_length_m/width_m`, `chassis_width`, `max_obstacle_avoidance_distance`, `obstacle_margin` (clamp 0–1), `lethal_outside_areas`, `enforce_boundary_margin_m`, `tool_width`, `datum_lat/lon` | map_server_node params | `full_system.launch.py` L380–434 |
-| `datum_lat/lon` | navsat_to_absolute_pose + cog_to_imu | `full_system.launch.py` L460–463; `navigation.launch.py` L1121–1122 |
+| `tick_rate`, `bt_debug_logging`, `undock_speed/distance`, `idle_nav2_suspend`, `transit_speed`, `mowing_speed`, `mow_angle_deg`, `area_simplification_tolerance`, `area_record_rate_hz`, `goto_timeout_sec`, `loc_gnss_*`, `loc_sigma_*`, `start_blocked_escape_*`, `battery_*` | behavior_tree_node params | `full_system.launch.py` L226–352 |
+| `dock_pose_*`, `dock_body_length_m/width_m`, `chassis_width`, `max_obstacle_avoidance_distance`, `keepout_obstacle_margin` (DERIVED: `robot_config_util.keepout_obstacle_margin`, not a yaml key), `lethal_outside_areas`, `enforce_boundary_margin_m`, `boundary_inner_margin_m`, `dock_inner_margin_exempt_radius_m`, `tool_width`, `datum_lat/lon` | map_server_node params | `full_system.launch.py` L380–434 |
+| `datum_lat/lon` | navsat_to_absolute_pose + cog_to_imu + mqtt_bridge_node (labels `<prefix>/area_boundary`) | `full_system.launch.py` L460–463; `navigation.launch.py` L1121–1122 |
 | `undock_*`, `dock_calib_*` (9 keys) | calibrate_imu_yaw_node | `full_system.launch.py` L492–513 |
 | `led_*` (12 keys) | led_ring_node | `full_system.launch.py` L679–704 |
 | `transit_speed` | `FollowPath.desired_linear_vel` | `navigation.launch.py` L745 |
 | `mowing_speed`, `turn_speed_ratio` | `FollowCoveragePath.speed_fast`, `.speed_slow` (= `derive_turn_speed`), raises `.max_cmd_vel_speed` if needed | L755–781 |
+| `blade_load_slowdown_enabled`, `blade_load_rpm_full`, `blade_load_rpm_min`, `blade_load_min_speed_ratio` [0.1,1] (= `derive_blade_load_params`; empty ramp → disabled + WARN) | `FollowCoveragePath.blade_load_*` | after `speed_slow` |
 | `max_obstacle_avoidance_distance` [0.5,10], `obstacle_detection_range_m` [0.2,5]→poses/0.05 (≥4), `obstacle_clearance_margin` [0,0.5], `obstacle_wait_timeout_s` [0.5,60], `obstacle_reverse_enabled`, `obstacle_reverse_max_dist_m` [0,1], `obstacle_reverse_speed_mps` [0,0.3] | `FollowCoveragePath.max_lateral_deviation`, `.obstacle_lookahead`, `.obstacle_clearance_margin`, `.obstacle_wait_timeout_s`, `.obstacle_reverse_*` | L811–848 |
-| `obstacle_inflation_radius` [0.58,1.5] | `local_costmap.inflation_layer.inflation_radius` ONLY (global 0.20 pinned) | L855–860 |
+| `obstacle_inflation_radius` (setting default 0.58; effective floor defaults to the live chassis circumscribed radius, or uses `local_inflation_inscribed_radius` when enabled; cap 1.50) | `local_costmap.inflation_layer.inflation_radius` ONLY (the GLOBAL radius is derived separately: `global_inflation_radius` = circumscribed + one cell, 0.677 m) | L925–960 |
 | `obstacle_slowdown_ratio` [0.05,1] | `collision_monitor.PolygonSlow.slowdown_ratio` (LiDAR merge only) | L864–868 |
 | `xy_goal_tolerance`, `yaw_goal_tolerance` | `stopped_goal_checker.*` | L877–879 |
 | `coverage_xy_tolerance` (floored at FTC `max_goal_distance_error` 0.50) | `coverage_goal_checker.xy_goal_tolerance` | L880–905 |
@@ -172,7 +179,7 @@ All injection is READ ONCE at launch (container restart required); exceptions: `
 | `enable_mag_cal`, `mag_calibration_path`, `declination_deg`, `min_horizontal_uT`, `mag_yaw_variance` | cog_to_imu (`mag_calibration_path`) / mag_yaw_publisher (`yaw_variance`; its `calibration_path` is the hardcoded L1155 path, NOT the template key) | L1129–1130, L1167–1170 |
 | `lidar_z`, `lidar_yaw`, `imu_yaw` | `costmap_scan_filter.lidar_height_m`, `.lidar_mount_yaw` | L302–303, L1234–1235 |
 
-Static (non-template) defaults that matter: `controller_server.odom_topic: /wheel_odom` (base L77); `controller_frequency: 10` (L83); FTC block L338–546 (`max_goal_distance_error: 0.50` L410, `forward_only: true` L420, `use_footprint_clearance: false` L450, `require_clear_exit: true` L468, `ignore_obstacles_outside_zone: true` L508); RPP lookahead L293–296; `behavior_server.max_rotational_vel: 1.0` / `rotational_acc_lim: 2.0` (L643, L650); global costmap 70×70 m @0.08 (L715, L741–742), `keepout_filter` enabled (L782–785); local 12×12 m @0.05 (L812, L821–822); `docking_server.controller.*` L901–1023; `collision_monitor.source_timeout: 1.5` (L1116); hardware_bridge `dig_*` (`hardware_bridge.yaml` L44–103).
+Static (non-template) defaults that matter: `controller_server.odom_topic: /wheel_odom` (base L77); `controller_frequency: 10` (L83); FTC block L338–546 (`max_goal_distance_error: 0.50` L410, `forward_only: true` L420, `use_footprint_clearance: false` L450, `require_clear_exit: true` L468); RPP lookahead L293–296; `behavior_server.max_rotational_vel: 1.0` / `rotational_acc_lim: 2.0` (L643, L650); global costmap 70×70 m @0.08 (L715, L741–742), `keepout_filter` enabled (L782–785); local 12×12 m @0.05 (L812, L821–822); `docking_server.controller.*` L901–1023; `collision_monitor.source_timeout: 1.5` (L1116); hardware_bridge final command slew and `dig_*` (`hardware_bridge.yaml`).
 
 ### TF frames
 URDF (`urdf/mowgli.urdf.xacro`): `base_footprint` →(z=`wheel_radius`, L142–146) `base_link` → `left/right_wheel_link` (continuous, L199–206), `front_left/right_caster_link` (L250–256), `blade_link` (fixed, at `chassis_center_x`, L293–298), `imu_link` (rpy = `imu_roll/pitch/yaw`, L327–332), `gps_link` (L361–365), `lidar_link` (yaw = `lidar_yaw`, L394–399). `gps_link→gps` identity alias from `navigation.launch.py` L1055. `map→odom` and `odom→base_footprint` come from `fusion_graph_node` (Invariant 2; pinned by `test_tf_ownership.py`). Nav2: global frame `map`, local/behavior/docking frame `odom`, robot frame `base_footprint` everywhere.
@@ -217,11 +224,11 @@ Deployment entry points: `install/compose/docker-compose.base.yml` L42–44 `ros
 
 - `navigation.launch.py` evaluates `_inject_dock_pose_and_speeds` for BOTH overlays at description time (L956–957) and writes temp files under `mowgli_nav2_*.yaml`; the `use_lidar` substitution only picks which temp file feeds `RewrittenYaml` (L958–981). Values that need the YAML parser (lists, deep keys) go in the injector; `RewrittenYaml` handles only scalars (`use_sim_time`, `footprint`, BT XML paths, L968–974).
 - Do NOT rebind `coverage_xy_tolerance` inside the nested injector — it becomes function-local and the launch crashes with `UnboundLocalError` (L891–896, guarded by `test_nav2_params.py` L180).
-- Template keys with NO template default: `lidar_enabled` (deliberate, L146–172 of `robot_config_util.py`), `connector_turn_radius` (fallback 0.18 only in `navigation.launch.py` L403) and `fusion_graph_node_period_s` (fallback 0.04, L139) — the GUI cannot "reset" the last two, and `check_config_drift.py` flags installed structural keys with no template default.
+- Template keys with NO template default: `lidar_enabled` (deliberate, L146–172 of `robot_config_util.py`), `connector_turn_radius` (fallback 0.20 only in `navigation.launch.py` L403) and `fusion_graph_node_period_s` (fallback 0.04, L139) — the GUI cannot "reset" the last two, and `check_config_drift.py` flags installed structural keys with no template default.
 - Injected but NOT declared by the target node: `map_server_node.chassis_safety_inset` (`full_system.launch.py` L395–398; no `chassis_safety_inset` in `ros2/src/mowgli_map`), `hardware_bridge.imu_yaw` (`mowgli.launch.py` L203; node comment L622 says URDF-only). Both are inert.
-- Declared by a node but NOT injected from the template: hardware_bridge `max_mps`, `max_charge_voltage/current`, `*_emergency_ms` (template L49–63; node declares them at `hardware_bridge_node.cpp` L379–392; absent from `mowgli.launch.py` L194–254); behavior_tree_node `rain_mode`, `rain_delay_minutes`, `rain_debounce_sec` (template L508–510; node defaults `behavior_tree_node.cpp` L877–891 — `rain_debounce_sec` default 0.0 vs template 10.0). Editing these template keys changes nothing on the robot until an injection is added.
-- Orphan template keys with no consumer anywhere in `ros2/src`: `gps_wait_after_undock_sec`, `gps_timeout_sec` (L274–275), `path_spacing` (L400, informational), `ticks_per_revolution` (L187). `dock_pose_yaw_sigma_rad` is read by `navigation.launch.py` L574 but injected nowhere there — `fusion_graph.launch.py` reads it itself (its L154).
-- `config/foxglove_bridge.yaml` is dead: both `full_system.launch.py` L563–582 and `foxglove_bridge.launch.py` inline their params. The whitelist regex lives in `full_system.launch.py` L66–68.
+- `rain_mode`, `rain_delay_minutes`, `rain_debounce_sec` (template L508–510) ARE now injected into `behavior_tree_node` from the merged robot config by `full_system.launch.py:335–337` (commit `e77ed83f`, 2026-09-24, "#758") — editing them in the template/GUI does change the running robot. `rain_debounce_sec` resolves to the template's 10.0, not the node's compiled default of 0.0 (`behavior_tree_node.cpp` L891).
+- Orphan template keys with no consumer anywhere in `ros2/src`: `gps_wait_after_undock_sec`, `gps_timeout_sec`. (`path_spacing` and `ticks_per_revolution` were the other two and were DELETED from the template on 2026-09-05; `path_spacing` survives in the GUI schema only, allow-listed in `schema_template_parity_test.go`.) `dock_pose_yaw_sigma_rad` is read by `navigation.launch.py` L574 but injected nowhere there — `fusion_graph.launch.py` reads it itself (its L154).
+- `config/foxglove_bridge.yaml` is dead: `foxglove_bridge.launch.py` defines the shared parameters and whitelist inline; `full_system.launch.py` includes that definition.
 - `hardware_bridge.yaml`, `twist_mux.yaml` are loaded from the PACKAGE share dir (`mowgli.launch.py` L185–187, L271), never from `/ros2_ws/config/`; the copies in `install/config/mowgli/` differ and are not read. Only `mowgli_robot.yaml` is read from `/ros2_ws/config` (`robot_config_util.py` L31).
 - `test_nav2_params.py` L579–600 forbids `min_turning_radius` in the STATIC `coverage_server` block, yet `navigation.launch.py` L944 injects it at launch — keep it out of the yaml, inject only.
 - `num_headland_passes` is a three-way sentinel (<0 none, 0 auto, >0 forced); any `max/min/abs` on its path breaks NONE (`test_launch_injection.py` L134).
@@ -237,3 +244,5 @@ Deployment entry points: `install/compose/docker-compose.base.yml` L42–44 `ros
 - `launch/nav2_navigation_launch.py` — vendored from `nav2_bringup/launch/navigation_launch.py` (Apache-2.0, Intel), edited only to drop `route_server` and add `docking_server`/`coverage_server`.
 - `/tmp/mowgli_nav2_*.yaml` — temp files written by `navigation.launch.py` `_inject_dock_pose_and_speeds` at every launch; never commit or edit.
 - `/ros2_ws/config/mowgli_robot.yaml` (runtime) is written back by `calibrate_imu_yaw_node`, `map_server_node` (`/set_docking_point`), and the GUI (`gui/pkg/api/drive_tuning.go`) via line-splice — the committed seed is `install/config/mowgli/mowgli_robot.yaml`, not this package.
+
+Blade placement uses `chassis_center_x + blade_x_offset`, `blade_y_offset`; both offsets default to zero and are forwarded from the template by `mowgli.launch.py`. `test_urdf_xacro.py` covers the legacy centre, right-offset cutting tool and independence from wheel X.

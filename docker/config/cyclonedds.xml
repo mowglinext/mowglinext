@@ -24,7 +24,10 @@
       <MaxAutoParticipantIndex>700</MaxAutoParticipantIndex>
       <!-- Multicast is disabled above, so seed unicast discovery on lo. -->
       <Peers>
-        <Peer Address="localhost"/>
+        <!-- Keep the main Cyclone DDS unicast peer from being pruned after a
+             missed startup discovery burst. Without multicast it might never
+             be rediscovered. MAVROS uses its own older-compatible profile. -->
+        <Peer Address="localhost" PruneDelay="inf"/>
       </Peers>
     </Discovery>
   </Domain>

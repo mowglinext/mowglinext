@@ -1,6 +1,6 @@
 import {liveAreaLabel} from "../utils/areaLabel.ts";
 import type {ReactNode} from "react";
-import {useMemo} from "react";
+import {useMemo, useRef, useState} from "react";
 import {App, Button} from "antd";
 import {motion} from "framer-motion";
 import {useNavigate} from "react-router-dom";
@@ -23,7 +23,7 @@ import {useMowProgress} from "../hooks/useMowProgress.ts";
 import {useFusionOdom} from "../hooks/useFusionOdom.ts";
 import {rasterizeMowProgress} from "../utils/mowProgress.ts";
 import {useMowerAction} from "../components/MowerActions.tsx";
-import {computeBatteryPercent} from "../utils/battery.ts";
+import {computeBatteryPercent, hasBatteryReading} from "../utils/battery.ts";
 import {deriveGpsStatus} from "../utils/gpsStatus.ts";
 import {deriveIsMoving} from "../utils/mowerMotion.ts";
 import {deriveChargeHold} from "../utils/chargeHold.ts";
@@ -40,6 +40,13 @@ import {DigEscalationBanner} from "../components/dashboard/DigEscalationBanner.t
 import {isCoverageScanPaused} from "../components/dashboard/scanPaused.ts";
 import {WeatherChip} from "../concept/components/WeatherChip.tsx";
 import {useWeather} from "../hooks/useWeather.ts";
+import {useHardwareBackend} from "../hooks/useHardwareBackend.ts";
+import {
+  formatMavrosBoardIdentity,
+  formatMavrosFirmwareVersion,
+  mavrosAutopilotName,
+  useMavrosInfo,
+} from "../hooks/useMavrosInfo.ts";
 import {NoiseTexture} from "../concept/components/NoiseTexture.tsx";
 import {staggerParent, riseFade, popIn, springSnap} from "../concept/motion.ts";
 
@@ -51,26 +58,28 @@ import {staggerParent, riseFade, popIn, springSnap} from "../concept/motion.ts";
  * provides the side-rail + header chrome.
  */
 
-function useMowerData() {
+function useMowerData(backend?: string) {
   const {t} = useTranslation();
   const {highLevelStatus} = useHighLevelStatus();
   const coverageSession = useCoverageSession();
   const power = usePower();
   const status = useStatus();
+  const blade = useBladeTelemetry(backend);
   const gnss = useGnssStatus();
   const emergency = useEmergency();
   const {settings} = useSettings();
   const areaMap = useMowingMap();
 
   const isCharging = highLevelStatus.is_charging ?? status.is_charging ?? false;
-  const isEmergency = highLevelStatus.emergency ?? emergency.active_emergency ?? false;
+  const isEmergency = hasEmergency(emergency, highLevelStatus);
+  const commandEmergency = highLevelStatus.emergency ?? emergency.active_emergency ?? false;
   const batteryPercent = computeBatteryPercent(
     highLevelStatus.battery_percent, power.v_battery, settings,
   );
   const gpsStatus = deriveGpsStatus(gnss);
 
-  const stateName = highLevelStatus.state_name ?? (
-    isEmergency ? "EMERGENCY" : isCharging ? "CHARGING" : "IDLE_DOCKED"
+  const stateName = isEmergency ? "EMERGENCY" : highLevelStatus.state_name ?? (
+    isCharging ? "CHARGING" : ""
   );
 
   // Motion is derived from the NUMERIC high-level state, which status_nodes.cpp
@@ -84,21 +93,33 @@ function useMowerData() {
 
   return {
     state: stateName,
+    statusKnown: (highLevelStatus.state !== undefined && highLevelStatus.state !== 0) || isEmergency || isCharging,
+    emergencyKnown: emergencyIsKnown(emergency, highLevelStatus),
+    clearanceUnverified: emergencyClearanceUnverified(emergency, highLevelStatus),
     battery: batteryPercent,
+    batteryKnown: (hasBatteryReading(power.v_battery) && Number.isFinite(batteryPercent)),
     charging: isCharging,
+    // The charging/contact bit is also true on a full docked mower. The BT's
+    // IDLE_DOCKED name can follow a failed return, so it is not dock evidence.
+    docked: power.charger_enabled ?? status.is_charging ?? highLevelStatus.is_charging,
+    settings,
     emergency: isEmergency,
+    commandEmergency,
+    commandState: highLevelStatus.state_name ?? (commandEmergency ? "EMERGENCY" : isCharging ? "CHARGING" : "IDLE_DOCKED"),
     gps: gpsStatus.percent,
     gpsLabel: gpsStatus.label,
-    vBattery: power.v_battery ?? 0,
+    vBattery: power.v_battery ?? NaN,
     // Battery charge current (shown while docked/charging) vs. blade motor
     // current (shown on the Blades tile) are DIFFERENT signals — keep them
     // separate so the Blades tile doesn't read the charger.
-    current: power.charge_current ?? 0,
-    bladeCurrent: status.mower_esc_current ?? 0,
-    rpm: status.mower_motor_rpm ?? 0,
-    escTemp: status.mower_esc_temperature ?? 0,
-    motorTemp: status.mower_motor_temperature ?? 0,
+    current: typeof power.charge_current === "number" && Number.isFinite(power.charge_current)
+      ? power.charge_current : undefined,
+    bladeCurrent: blade.current,
+    rpm: blade.rpm,
+    escTemp: blade.escTemp,
+    motorTemp: blade.motorTemp,
     rain: status.rain_detected ?? false,
+    rainKnown: status.rain_detected !== undefined,
     isMoving,
     scanPaused,
     toolWidth: (settings?.tool_width as number | undefined) ?? 0.18,
@@ -119,12 +140,17 @@ function useMowerData() {
 }
 
 export const MowgliNextPage = () => {
+  const asyncHandler = useAsyncHandler();
+  const actionInFlight = useRef(false);
+  const [actionPending, setActionPending] = useState(false);
   const {t} = useTranslation();
   const isMobile = useIsMobile();
   const navigate = useNavigate();
   const {modal, notification} = App.useApp();
   const mowerAction = useMowerAction();
-  const data = useMowerData();
+  const hardware = useHardwareBackend();
+  const data = useMowerData(hardware.loading ? undefined : hardware.backend);
+  const mavros = useMavrosInfo(!hardware.loading && hardware.backend === "mavros");
   const {snapshot} = useDiagnosticsSnapshot();
   const map = useMowingMap();
   const odom = useFusionOdom();
@@ -132,8 +158,7 @@ export const MowgliNextPage = () => {
   const coverage = snapshot?.coverage ?? [];
   // Show the area the robot is ACTUALLY mowing, not always area 0 — otherwise
   // the progress bar / ETA report area 0's grid while it mows area 2.
-  const activeArea = coverage.find(c => c.area_index === (data.currentAreaIndex ?? 0))
-    ?? coverage.find(c => c.area_index === 0);
+  const activeArea = coverage.find(c => c.area_index === data.currentAreaIndex);
   const todayMowedM2 = activeArea ? activeArea.mowed_cells : 0;
   const totalArea = activeArea ? activeArea.total_cells : 0;
   const coveragePct = totalArea > 0 ? todayMowedM2 / totalArea : 0;
@@ -187,8 +212,8 @@ export const MowgliNextPage = () => {
     ? (Math.atan2(2 * (ori.w * ori.z + ori.x * ori.y),
                   1 - 2 * (ori.y * ori.y + ori.z * ori.z)) * 180) / Math.PI
     : 0;
-  const robotNormalised = (pose && bbox)
-    ? {...norm(pose.x ?? 0, pose.y ?? 0), heading: robotYawDeg}
+  const robotNormalised = (pose && Number.isFinite(pose.x) && Number.isFinite(pose.y) && bbox)
+    ? {...norm(pose.x, pose.y), heading: robotYawDeg}
     : undefined;
   const dockNormalised = dock && bbox ? norm(dock.x, dock.y) : undefined;
 
@@ -211,8 +236,8 @@ export const MowgliNextPage = () => {
     : null;
 
   const phase: "idle" | "playing" | "returning" | "alert" =
-    data.emergency ? "alert" :
-    data.state === "RETURNING_HOME" ? "returning" :
+    data.commandEmergency ? "alert" :
+    data.activity === "returning" ? "returning" :
     data.isMoving ? "playing" : "idle";
   const chargeHold: ChargeHold | undefined = deriveChargeHold(
     data.state, data.battery, data.batteryManualResumePercent, data.batteryLowPercent,
@@ -221,20 +246,19 @@ export const MowgliNextPage = () => {
 
   // ── ETA estimate ──
   //
-  // remaining_cells × cell_size² = remaining m². Mowing rate = tool_width
-  // × forward_speed [m²/s]. Use live linear velocity when available, else
-  // fall back to the nominal cruise speed.
-  const cellResolutionM = 0.05;            // map_server publishes the grid at 5 cm
+  // A rough cutting-only estimate for the exact current area's summary.
+  // No nominal speed/width fallback: missing measurements cannot establish ETA.
+  // The summary API counts the map server's fixed 5 cm cells.
   const remainingCells = Math.max(0, totalArea - todayMowedM2);
-  const remainingM2 = remainingCells * cellResolutionM * cellResolutionM;
+  const remainingM2 = remainingCells * 0.05 * 0.05;
   const toolWidthM = data.toolWidth;
-  const liveVel = Math.abs(odom?.twist?.twist?.linear?.x ?? 0);
-  const nominalSpeed = 0.35;               // typical OpenMower cruise
-  const speedMs = liveVel > 0.05 ? liveVel : nominalSpeed;
-  const rateM2PerSec = toolWidthM * speedMs;
-  const remainingMin = data.isMoving && rateM2PerSec > 0 && remainingCells > 0
-    ? Math.max(1, Math.round(remainingM2 / rateM2PerSec / 60))
+  const speedMs = odom?.twist?.twist?.linear?.x;
+  const remainingMin = data.activity === "mowing" && data.isMoving && !data.scanPaused && !data.emergency
+    && typeof toolWidthM === "number" && Number.isFinite(toolWidthM) && toolWidthM > 0
+    && typeof speedMs === "number" && Number.isFinite(speedMs) && speedMs > 0.05 && remainingCells > 0
+    ? Math.max(1, Math.round(remainingM2 / (toolWidthM * speedMs) / 60))
     : 0;
+  const activityLabel = data.activity ? t(`mowgliNextPage.activity.${data.activity}`) : undefined;
 
   // Headline mirrors the subline's branch order: SCAN_PAUSED gets the operator
   // explanation first while the mission remains active; otherwise a moving mower
@@ -260,10 +284,8 @@ export const MowgliNextPage = () => {
           background: 'var(--grad-primary, linear-gradient(135deg, #7CFFB2, #2BAA66))',
           WebkitBackgroundClip: 'text', backgroundClip: 'text',
           WebkitTextFillColor: 'transparent', color: 'transparent',
-        }}>{t('mowgliNextPage.headlinePercent', {value: Math.round(data.battery)})}</span></>
-      : data.emergency
-        ? <span style={{color: 'var(--rose, #FF6B7A)'}}>{t('mowgliNextPage.emergencyStop')}</span>
-        : <>{t('mowgliNextPage.headlineIdlePrefix')}<em style={{fontStyle: 'italic', color: 'var(--lime, #7CFFB2)'}}>{t('mowgliNextPage.headlineIdleEmphasis')}</em>{t('mowgliNextPage.headlineIdleSuffix')}</>;
+        }}>{(data.batteryKnown ? t('mowgliNextPage.headlinePercent', {value: Math.round(data.battery)}) : '—')}</span></>
+      : <>{t('mowgliNextPage.headlineIdlePrefix')}<em style={{fontStyle: 'italic', color: 'var(--lime, #7CFFB2)'}}>{t('mowgliNextPage.headlineIdleEmphasis')}</em>{t('mowgliNextPage.headlineIdleSuffix')}</>;
 
   const subline = data.scanPaused
     ? t('mowgliNextPage.sublineScanPaused')
@@ -294,13 +316,27 @@ export const MowgliNextPage = () => {
     });
   };
 
-  // mowerAction() returns a fn that THROWS on service error. ActionCluster
-  // invokes these from a plain onClick, so a rejection would be swallowed with
-  // zero feedback — a robot that "won't start" would look like a hardware
-  // fault. Wrap each so failures surface a notification.
-  const withFeedback = (fn: () => Promise<unknown>) => async () => {
+  // One lock for every normal Home command, including a banner flow that
+  // awaits operator acknowledgement and multiple service responses.
+  const runCommand = async (fn: () => Promise<unknown>) => {
+    // The ref also blocks a second click before React commits disabled controls.
+    // Emergency stop uses its independent confirmation/request path above.
+    if (actionInFlight.current) return;
+    actionInFlight.current = true;
+    setActionPending(true);
     try {
       await fn();
+    } finally {
+      actionInFlight.current = false;
+      setActionPending(false);
+    }
+  };
+
+  // ActionCluster uses plain onClick callbacks. The banner keeps its own
+  // AsyncButton error feedback while sharing runCommand's pending lifetime.
+  const withFeedback = (fn: () => Promise<unknown>) => async () => {
+    try {
+      await runCommand(fn);
     } catch (e: unknown) {
       notification.error({
         message: t('mowgliNextPage.actionFailed'),
@@ -384,7 +420,7 @@ export const MowgliNextPage = () => {
             </motion.div>
             <motion.div variants={riseFade}><LiveMapCard polygons={polygons} progress={progress} robot={robotNormalised} dock={dockNormalised} coverage={coveragePct} onViewMap={() => navigate("/map")}/></motion.div>
             <motion.div variants={riseFade}><TilesRow data={data}/></motion.div>
-            <motion.div variants={riseFade}><HealthCard data={data}/></motion.div>
+            <motion.div variants={riseFade}><HealthCard data={data} hardware={hardware} mavros={mavros}/></motion.div>
           </div>
         ) : (
           <div style={{display: 'grid', gridTemplateColumns: '1.2fr 1fr', gap: 22, alignItems: 'start'}}>
@@ -398,7 +434,7 @@ export const MowgliNextPage = () => {
                   large
                 />
               </motion.div>
-              <motion.div variants={riseFade}><HealthCard data={data}/></motion.div>
+              <motion.div variants={riseFade}><HealthCard data={data} hardware={hardware} mavros={mavros}/></motion.div>
             </div>
             <div style={{display: 'flex', flexDirection: 'column', gap: 18}}>
               <motion.div variants={riseFade}><LiveMapCard polygons={polygons} progress={progress} robot={robotNormalised} dock={dockNormalised} coverage={coveragePct} height={300} onViewMap={() => navigate("/map")}/></motion.div>
@@ -469,7 +505,7 @@ function HeroCard({
             </p>
           </div>
           <BatteryRing
-            percent={data.battery}
+            percent={data.batteryKnown ? data.battery : undefined}
             size={large ? 156 : 124}
             thickness={large ? 11 : 9}
             charging={data.charging}
@@ -478,7 +514,7 @@ function HeroCard({
               fontSize: large ? 38 : 30, fontWeight: 400, lineHeight: 1,
               color: 'var(--ink, #ECFFF4)', letterSpacing: '-0.02em',
             }}>
-              {Math.round(data.battery)}
+              {data.batteryKnown ? Math.round(data.battery) : "—"}
             </div>
             <div style={{
               fontSize: 10, color: 'rgba(236,255,244,0.42)',
@@ -506,7 +542,7 @@ function HeroCard({
                   fontSize: 11, color: 'rgba(236,255,244,0.42)',
                   letterSpacing: '0.08em', textTransform: 'uppercase', fontWeight: 600,
                 }}>
-                  {t('mowgliNextPage.coverageToday', {pct})}
+                  {t('mowgliNextPage.coverageProgress', {pct})}
                 </span>
                 <span style={{fontSize: 12, color: 'rgba(236,255,244,0.66)', fontWeight: 600, fontFamily: '"Space Grotesk", monospace'}}>
                   {mowedM2.toFixed(0)}<span style={{color: 'rgba(236,255,244,0.42)'}}> / {totalM2.toFixed(0)} m²</span>
@@ -555,7 +591,7 @@ function LiveMapCard({polygons, progress, robot, dock, coverage, height = 220, o
             fontSize: 18, fontWeight: 400, marginTop: 2,
             color: 'var(--ink, #ECFFF4)', letterSpacing: '-0.01em',
           }}>
-            {t('mowgliNextPage.livePath')}
+            {!robot ? t('liveMapMini.positionUnknown') : !progress ? t('liveMapMini.coverageUnavailable') : t('mowgliNextPage.livePath')}
           </div>
         </div>
         <button onClick={onViewMap} style={{
@@ -605,13 +641,13 @@ function TilesRow({data}: {data: ReturnType<typeof useMowerData>}) {
       <StatTile label={t('mowgliNextPage.blades')} value={data.rpm > 0 ? Math.round(data.rpm).toString() : t('mowgliNextPage.bladesOff')}
                 unit={data.rpm > 0 ? 'rpm' : ''} hint={<>{data.bladeCurrent.toFixed(1)} A · <BladeDirectionDisplay compact/></>}
                 accent="amber" icon={<Sparkles size={14}/>}/>
-      <StatTile label={t('mowgliNextPage.motor')} value={data.motorTemp.toFixed(0)} unit="°c"
-                hint={`ESC ${data.escTemp.toFixed(0)} °C`}
+      <StatTile label={t('mowgliNextPage.motor')} value={motorDisplayValue(data.motorTemp)} unit="°c"
+                hint={`ESC ${motorDisplayValue(data.escTemp)} °C`}
                 accent={data.motorTemp > 55 ? "amber" : "lime"}
                 icon={<Thermometer size={14}/>}/>
-      <StatTile label={t('mowgliNextPage.rain')} value={data.rain ? t('mowgliNextPage.rainDetected') : t('mowgliNextPage.dry')} unit=""
-                hint={data.rain ? t('mowgliNextPage.mowingPaused') : t('mowgliNextPage.goodConditions')}
-                accent={data.rain ? "amber" : "lime"}
+      <StatTile label={t('mowgliNextPage.rain')} value={!data.rainKnown ? '—' : data.rain ? t('mowgliNextPage.rainDetected') : t('mowgliNextPage.dry')} unit=""
+                hint={!data.rainKnown ? t('telemetry.statusUnknown') : data.rain ? t('mowgliNextPage.mowingPaused') : t('mowgliNextPage.goodConditions')}
+                accent={!data.rainKnown ? "cyan" : data.rain ? "amber" : "lime"}
                 icon={<Droplets size={14}/>}/>
     </div>
   );
@@ -671,26 +707,38 @@ function StatTile({label, value, unit, hint, accent, icon}: StatTileProps) {
   );
 }
 
-type HealthRow = {k: string; ok: boolean; note: string; action?: ReactNode};
+type HealthRow = {id: string; k: string; ok: boolean; note: string; action?: ReactNode};
 
-function HealthCard({data}: {data: ReturnType<typeof useMowerData>}) {
+type DashboardHardware = ReturnType<typeof useHardwareBackend>;
+type DashboardMavros = ReturnType<typeof useMavrosInfo>;
+
+export function HealthCard({data, hardware, mavros}: {
+  data: ReturnType<typeof useMowerData>;
+  hardware: DashboardHardware;
+  mavros: DashboardMavros;
+}) {
+  const asyncHandler = useAsyncHandler();
   const {t} = useTranslation();
   const navigate = useNavigate();
   const weather = useWeather();
   const rows: HealthRow[] = [
-    {k: t('mowgliNextPage.gpsSignal'),         ok: data.gps > 0,           note: data.gpsLabel},
-    {k: data.rain ? t('mowgliNextPage.rainDetectedRow') : t('mowgliNextPage.noRain'),
-                              ok: !data.rain,             note: data.rain ? t('mowgliNextPage.mowingPausedShort') : t('mowgliNextPage.conditionsOk')},
-    {k: data.emergency ? t('mowgliNextPage.alertActive') : t('mowgliNextPage.noAlerts'),
-                              ok: !data.emergency,        note: data.emergency ? t('mowgliNextPage.toRearm') : t('mowgliNextPage.allClear')},
-    {k: t('mowgliNextPage.motorTemp', {temp: data.motorTemp.toFixed(0)}),
-                              ok: data.motorTemp < 55,    note: data.motorTemp >= 55 ? t('mowgliNextPage.runningHot') : t('mowgliNextPage.nominal')},
+    {id: 'gnss', k: t('mowgliNextPage.gpsSignal'),         ok: data.gps > 0,           note: data.gpsLabel},
+    {id: 'rain', k: data.rain ? t('mowgliNextPage.rainDetectedRow') : data.rainKnown ? t('mowgliNextPage.noRain') : t('telemetry.statusUnknown'),
+                              ok: data.rainKnown && !data.rain, note: data.rain ? t('mowgliNextPage.mowingPausedShort') : data.rainKnown ? '' : t('telemetry.statusUnknown')},
+    {id: 'emergency', k: data.clearanceUnverified ? t('telemetry.emergencyClearanceUnverified') : data.emergency ? t('mowgliNextPage.alertActive') : data.emergencyKnown ? t('mowgliNextPage.noAlerts') : t('telemetry.statusUnknown'),
+                              ok: data.emergencyKnown && !data.emergency, note: data.emergency ? t('mowgliNextPage.toRearm') : data.emergencyKnown ? '' : t('telemetry.statusUnknown')},
+    ...(Number.isFinite(data.motorTemp) ? [{id: 'motor-temperature', k: t('mowgliNextPage.motorTemp', {temp: motorDisplayValue(data.motorTemp)}),
+                              ok: data.motorTemp < 55,    note: data.motorTemp >= 55 ? t('mowgliNextPage.runningHot') : t('mowgliNextPage.nominal')}] : []),
   ];
+  // STM32 firmware compatibility belongs exclusively to the native Mowgli
+  // backend. MAVROS leaves those Status fields unset/false, which must never
+  // be interpreted as an incompatible autopilot firmware.
   // Firmware compatibility row — only shown once the bridge has reported a
   // verdict (firmwareCompatible !== null). When incompatible, it reads red and
   // tells the operator to reflash; mowing is blocked by PreFlightCheck.
-  if (data.firmwareCompatible !== null) {
+  if (!hardware.loading && hardware.backend === "mowgli" && data.firmwareCompatible !== null) {
     rows.push({
+      id: 'firmware',
       k: data.firmwareCompatible
         ? t('mowgliNextPage.firmwareOk')
         : t('mowgliNextPage.firmwareIncompatible'),
@@ -711,8 +759,29 @@ function HealthCard({data}: {data: ReturnType<typeof useMowerData>}) {
       ),
     });
   }
+  if (!hardware.loading && hardware.backend === "mavros") {
+    const provider = mavrosAutopilotName(mavros.vehicle?.autopilot);
+    const firmware = formatMavrosFirmwareVersion(mavros.vehicle);
+    const board = formatMavrosBoardIdentity(mavros.vehicle);
+    rows.push({
+      id: 'fcu-connection',
+      k: mavros.state.connected
+        ? t('mowgliNextPage.mavrosFcuConnected')
+        : t('mowgliNextPage.mavrosFcuDisconnected'),
+      ok: mavros.state.connected === true,
+      note: [provider, firmware].filter(Boolean).join(' · ') || t('mowgliNextPage.mavrosWaitingInfo'),
+    });
+    if (board) {
+      rows.push({
+        id: 'fcu-board',
+        k: t('mowgliNextPage.mavrosAutopilotBoard'),
+        ok: mavros.state.connected === true,
+        note: board,
+      });
+    }
+  }
   return (
-    <GlassCard padding={20}>
+    <GlassCard padding={20} className="health-card">
       <div style={{
         display: 'flex', alignItems: 'center', justifyContent: 'space-between',
         marginBottom: 14,
@@ -727,22 +796,25 @@ function HealthCard({data}: {data: ReturnType<typeof useMowerData>}) {
           <WeatherChip condition={weather.condition} tempC={weather.temp_c} rainSoon={weather.is_raining}/>
         )}
       </div>
-      <div style={{display: 'flex', flexDirection: 'column', gap: 10}}>
-        {rows.map(r => (
-          <div key={r.k} style={{display: 'flex', alignItems: 'center', gap: 12}}>
-            <span style={{
-              width: 8, height: 8, borderRadius: 4,
-              background: r.ok ? 'var(--lime, #7CFFB2)' : 'var(--rose, #FF6B7A)',
-              boxShadow: r.ok ? '0 0 8px rgba(124,255,178,0.4)' : '0 0 8px rgba(255,107,122,0.4)',
-              flexShrink: 0,
-            }}/>
-            <div style={{flex: 1, minWidth: 0}}>
-              <div style={{fontSize: 13, fontWeight: 600, color: 'var(--ink, #ECFFF4)'}}>{r.k}</div>
-              <div style={{fontSize: 11, color: 'rgba(236,255,244,0.42)'}}>{r.note}</div>
+      <div className="health-card-body">
+        <div style={{display: 'flex', flexDirection: 'column', gap: 10}}>
+          {rows.map(r => (
+            <div key={r.id} style={{display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap'}}>
+              <span style={{
+                width: 8, height: 8, borderRadius: 4,
+                background: r.ok ? 'var(--lime, #7CFFB2)' : 'var(--rose, #FF6B7A)',
+                boxShadow: r.ok ? '0 0 8px rgba(124,255,178,0.4)' : '0 0 8px rgba(255,107,122,0.4)',
+                flexShrink: 0,
+              }}/>
+              <div style={{flex: '1 1 90px', minWidth: 0}}>
+                <div style={{fontSize: 13, fontWeight: 600, color: 'var(--ink, #ECFFF4)'}}>{r.k}</div>
+                <div style={{fontSize: 11, color: 'rgba(236,255,244,0.42)'}}>{r.note}</div>
+              </div>
+              {r.action && <div style={{flexShrink: 0}}>{r.action}</div>}
             </div>
-            {r.action && <div style={{flexShrink: 0}}>{r.action}</div>}
-          </div>
-        ))}
+          ))}
+        </div>
+        <StatusMowerIllustration settings={data.settings} docked={data.docked}/>
       </div>
       <Button type="link" onClick={() => navigate('/settings?section=updates')} style={{paddingLeft: 0, marginTop: 10}}>
         {t('updates.title')}

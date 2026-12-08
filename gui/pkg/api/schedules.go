@@ -9,8 +9,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mowglinext/mowglinext/pkg/types"
 	"github.com/gin-gonic/gin"
+	"github.com/mowglinext/mowglinext/pkg/providers"
+	"github.com/mowglinext/mowglinext/pkg/types"
 )
 
 type Schedule struct {
@@ -144,13 +145,6 @@ func updateSchedule(dbProvider types.IDBProvider) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		id := c.Param("id")
 
-		// Verify schedule exists
-		existing, err := getSchedule(dbProvider, id)
-		if err != nil {
-			c.JSON(http.StatusNotFound, ErrorResponse{Error: "schedule not found"})
-			return
-		}
-
 		var sched Schedule
 		if err := c.BindJSON(&sched); err != nil {
 			c.JSON(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
@@ -174,6 +168,8 @@ func updateSchedule(dbProvider types.IDBProvider) gin.HandlerFunc {
 		}
 		notifyScheduleChanged()
 
+		notifyScheduleChanged()
+
 		c.JSON(http.StatusOK, sched)
 	}
 }
@@ -191,7 +187,7 @@ func updateSchedule(dbProvider types.IDBProvider) gin.HandlerFunc {
 func deleteSchedule(dbProvider types.IDBProvider) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		id := c.Param("id")
-		if err := dbProvider.Delete(scheduleKeyPrefix + id); err != nil {
+		if err := deleteScheduleRecord(dbProvider, id); err != nil {
 			c.JSON(http.StatusInternalServerError, ErrorResponse{Error: err.Error()})
 			return
 		}

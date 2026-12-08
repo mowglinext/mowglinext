@@ -28,6 +28,8 @@
 #include <string>
 #include <vector>
 
+#include <geometry_msgs/msg/twist_stamped.hpp>
+
 #include "behaviortree_cpp/behavior_tree.h"
 #include "behaviortree_cpp/bt_factory.h"
 #include "geometry_msgs/msg/pose_stamped.hpp"
@@ -300,6 +302,14 @@ public:
   FollowStrip(const std::string& name, const BT::NodeConfig& config)
       : BT::StatefulActionNode(name, config)
   {
+    // Subscribe to the global costmap when the tree is built (stack start),
+    // not at the first strip: in delta mode a late subscriber gets the latched
+    // FIRST full grid and none of the deltas published before it subscribed.
+    std::shared_ptr<BTContext> ctx;
+    if (config.blackboard && config.blackboard->get("context", ctx) && ctx && ctx->node)
+    {
+      ensureCostmapSubscriptions(ctx);
+    }
   }
 
   static BT::PortsList providedPorts()
@@ -326,6 +336,7 @@ public:
   void onHalted() override;
 
 private:
+  friend struct FollowStripOutcomeTestAccess;
   void setBladeEnabled(bool enabled);
   bool bladeReadyForDispatch(const std::shared_ptr<BTContext>& ctx);
   void beginBladeReadyWait(const std::shared_ptr<BTContext>& ctx);
@@ -560,7 +571,11 @@ private:
   // (transient_local) subscription; updated on the node's single MutuallyExclusive
   // callback group so it is serialized against the BT tick (no extra mutex — see
   // bt_context.hpp). Null until the first costmap arrives → detour falls back.
+  // The global costmap publishes in delta mode: the full grid arrives on
+  // connect / resize only, later changes on costmap_updates, applied to this
+  // copy (mowgli_nav2_plugins/occupancy_grid_update.hpp).
   rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr costmap_sub_;
+  rclcpp::Subscription<map_msgs::msg::OccupancyGridUpdate>::SharedPtr costmap_update_sub_;
   nav_msgs::msg::OccupancyGrid::SharedPtr latest_costmap_;
 
   // --- Coverage controller rejoin (FTC turn fallback) ------------------------
@@ -803,6 +818,7 @@ public:
   void onHalted() override;
 
 private:
+  friend struct FollowStripOutcomeTestAccess;
   rclcpp_action::Client<Nav2Navigate>::SharedPtr nav_client_;
   std::shared_future<NavGoalHandle::SharedPtr> nav_future_;
   NavGoalHandle::SharedPtr nav_handle_;
@@ -850,6 +866,11 @@ private:
   /// (mowglinext#637 phase 2, coverage_nodes.cpp) — otherwise it falls
   /// through to a real probe, which reconciles it in processResponse.
   BT::NodeStatus advanceAndProbe();
+
+  /// No dispatchable area remains: record whether that is a clean completion and end the scan
+  /// (FAILURE) — unless the completion is stale (BTContext::start_awaiting_dispatch), in which
+  /// case the recorded progress is discarded and the scan starts over.
+  BT::NodeStatus finishExhaustedScan(BTContext& ctx);
 
   // Existence probe: GetMowingArea(index).success is false once index passes
   // the last defined area. Area completion is tracked in-memory via the

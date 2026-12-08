@@ -23,15 +23,38 @@ jobs:
   # firmware (what CI builds / what prebuilt binaries ship) and the GUI-rendered
   # firmware can never silently drift apart on a safety value.
   defaults-parity:
-    name: board_defaults single-source guard
+    name: Board defaults, blade reversal, sensor recovery and runtime parameters
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.11'
       - name: Check board.h/template consume board_defaults.h
         run: python3 firmware/scripts/board_defaults_parity.py
+
+      - name: Test blade direction and stopped reversal on both board variants
+        run: python3 firmware/scripts/test_blade_reverse.py
+
+      - name: Test external IMU and onboard tilt sensor recovery
+        run: |
+          python3 firmware/scripts/test_soft_i2c_recovery.py
+          python3 firmware/scripts/test_onboard_i2c_recovery.py
+
+      - name: Test runtime parameters and their flash persistence
+        run: python3 firmware/scripts/test_fw_params.py
+
+      - name: Test F401 USB recovery and stale command isolation
+        run: python3 firmware/scripts/test_usb_recovery.py
+
+      - name: Test odometry acquisition time through USB send-gate drops
+        run: python3 firmware/scripts/test_odometry_time.py
+
+      - name: Test charger state machine
+        run: python3 firmware/scripts/test_charger.py
+
+      - name: Validate published firmware permutations and release builds
+        run: python3 firmware/scripts/test_package_release.py
 
   build:
     runs-on: ubuntu-latest
@@ -40,6 +63,9 @@ jobs:
         environment:
           - Yardforce500
           - Yardforce500B
+          - BiltemaRM1000
+          - BiltemaRM1000_MPU6050_Yaw180
+          - Yardforce500_COASTDOWN_VALIDATION
     steps:
       - uses: actions/checkout@v6
 
@@ -50,7 +76,7 @@ jobs:
           restore-keys: |
             pio-${{ matrix.environment }}-
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.11'
 
@@ -59,6 +85,23 @@ jobs:
 
       - name: Build firmware (${{ matrix.environment }})
         run: pio run -e ${{ matrix.environment }}
+        working-directory: firmware/stm32/ros_usbnode
+
+  test:
+    name: Firmware safety unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+
+      - name: Install PlatformIO
+        run: pip install platformio
+
+      - name: Run native firmware unit tests
+        run: pio test -e native -e native_rm1000_yaw180
         working-directory: firmware/stm32/ros_usbnode
 
   # ─── Publish prebuilt binaries on a version tag ────────────────────────────
@@ -71,7 +114,10 @@ jobs:
   release:
     name: Publish prebuilt firmware
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    # A tag is a safety publication: do not attach flashable binaries unless
+    # both board permutations build, the native safety tests pass, and the
+    # committed/template board defaults still share their single source.
+    needs: [defaults-parity, build, test]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -90,7 +136,7 @@ jobs:
           restore-keys: |
             pio-release-
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.11'
 
@@ -102,6 +148,7 @@ jobs:
         run: |
           pio run -e Yardforce500
           pio run -e Yardforce500B
+          pio run -e BiltemaRM1000
 
       - name: Package binaries + manifest
         env:
@@ -115,7 +162,7 @@ jobs:
             --out-dir dist
 
       - name: Attach to GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             dist/*.bin

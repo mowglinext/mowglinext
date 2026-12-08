@@ -114,6 +114,10 @@ type Client struct {
 
 	connected atomic.Bool
 	done      chan struct{}
+	startOnce sync.Once
+	closeOnce sync.Once
+	stopped   chan struct{}
+	heartbeat atomic.Pointer[connectionHeartbeat]
 
 	reconnectDelay time.Duration
 	maxReconnect   time.Duration
@@ -177,11 +181,13 @@ func NewClient(url string) *Client {
 		pendingParam:   make(map[string]chan []Parameter),
 		advertised:     make(map[string]uint32),
 		done:           make(chan struct{}),
+		stopped:        make(chan struct{}),
 		reconnectDelay: defaultReconnectDelay,
 		maxReconnect:   maxReconnectDelay,
 		writeTimeout:   defaultWriteTimeout,
 		dialer: websocket.Dialer{
-			Subprotocols: []string{"foxglove.sdk.v1"},
+			Subprotocols:     []string{"foxglove.sdk.v1"},
+			HandshakeTimeout: 10 * time.Second,
 		},
 	}
 }
@@ -195,33 +201,36 @@ func (c *Client) Connected() bool {
 // Connect starts the reconnect loop. It never returns an error — callers can
 // watch Connected() for state changes.
 func (c *Client) Connect(ctx context.Context) error {
-	conn, _, err := c.dialer.DialContext(ctx, c.url, nil)
-	if err != nil {
-		logrus.WithError(err).WithField("url", c.url).
-			Warn("foxglove: initial dial failed, will keep retrying")
-		go c.reconnectLoop(ctx)
-		return nil
-	}
-
-	c.connMu.Lock()
-	c.conn = conn
-	c.connMu.Unlock()
-	c.connected.Store(true)
-
-	logrus.WithField("url", c.url).Info("foxglove: connected")
-
-	go c.readPump()
-	go c.reconnectLoop(ctx)
-
+	c.startOnce.Do(func() {
+		runCtx, cancel := context.WithCancel(ctx)
+		// Close must also cancel an in-progress handshake, including the first dial.
+		go func() {
+			select {
+			case <-c.done:
+				cancel()
+			case <-runCtx.Done():
+			}
+		}()
+		conn, _, err := c.dialer.DialContext(runCtx, c.url, nil)
+		if err != nil {
+			logrus.WithError(err).WithField("url", c.url).
+				Warn("foxglove: initial dial failed, will keep retrying")
+		} else if !c.installConnection(runCtx, conn) {
+			conn = nil
+		}
+		go func() {
+			defer cancel()
+			defer close(c.stopped)
+			c.reconnectLoop(runCtx, conn)
+		}()
+	})
 	return nil
 }
 
 // Close shuts down the connection and stops all background goroutines.
 func (c *Client) Close() error {
-	select {
-	case <-c.done:
-		return nil
-	default:
+	var err error
+	c.closeOnce.Do(func() {
 		close(c.done)
 	}
 
@@ -412,7 +421,10 @@ func (c *Client) Publish(topic string, msg interface{}, schemaName ...string) er
 // ctx is cancelled. The request is JSON-marshalled, then CDR-encoded using the
 // service's request schema. The CDR response is deserialized back to JSON.
 func (c *Client) CallService(ctx context.Context, service string, args interface{}, serviceType ...string) (json.RawMessage, error) {
-	if !c.connected.Load() {
+	c.connMu.Lock()
+	conn := c.conn
+	c.connMu.Unlock()
+	if conn == nil || !c.connected.Load() {
 		return nil, fmt.Errorf("foxglove: CallService %s: not connected", service)
 	}
 
@@ -559,18 +571,26 @@ func (c *Client) readPump() {
 			return
 		default:
 		}
-
+		now := time.Now()
+		heartbeat.lastPong.Store(&now)
+		return conn.SetReadDeadline(now.Add(c.pongTimeout))
+	})
+	go func() {
+		defer close(probeStopped)
+		c.probeConnection(ctx, conn, stop)
+	}()
+	for {
 		msgType, data, err := conn.ReadMessage()
 		if err != nil {
-			select {
-			case <-c.done:
-				return
-			default:
-				logrus.WithError(err).Warn("foxglove: read error, triggering reconnect")
-				return
+			if ctx.Err() == nil {
+				select {
+				case <-c.done:
+				default:
+					logrus.WithError(err).Warn("foxglove: read error, triggering reconnect")
+				}
 			}
+			return
 		}
-
 		switch msgType {
 		case websocket.TextMessage:
 			c.dispatchText(data)
@@ -884,86 +904,93 @@ func (c *Client) handleServiceCallResponse(data []byte) {
 // Reconnect loop
 // ---------------------------------------------------------------------------
 
-func (c *Client) reconnectLoop(ctx context.Context) {
-	delay := c.reconnectDelay
+// installConnection publishes a fully reset transport, unless shutdown won
+// the race with the dial. The reconnect loop is the sole owner of readers.
+func (c *Client) installConnection(ctx context.Context, conn *websocket.Conn) bool {
+	c.connMu.Lock()
+	defer c.connMu.Unlock()
+	select {
+	case <-c.done:
+		_ = conn.Close()
+		return false
+	default:
+	}
+	if ctx.Err() != nil {
+		_ = conn.Close()
+		return false
+	}
+	heartbeat := &connectionHeartbeat{}
+	heartbeat.connected.Store(true)
+	c.conn = conn
+	c.heartbeat.Store(heartbeat)
+	c.connected.Store(true)
+	return true
+}
 
+func (c *Client) resetTransportState() {
+	c.chanMu.Lock()
+	c.channels = make(map[string]*channelState)
+	c.channelsByID = make(map[uint32]*channelState)
+	c.chanMu.Unlock()
+	c.svcDefMu.Lock()
+	c.services = make(map[string]*serviceState)
+	c.servicesByID = make(map[uint32]*serviceState)
+	c.svcDefMu.Unlock()
+	c.advMu.Lock()
+	c.advertised = make(map[string]uint32)
+	c.advMu.Unlock()
+	c.serverCapabilities = nil
+	c.subMu.RLock()
+	c.pendingMu.Lock()
+	for topic, entries := range c.subscribers {
+		if len(entries) > 0 {
+			c.pendingTopics[topic] = true
+		}
+	}
+	c.pendingMu.Unlock()
+	c.subMu.RUnlock()
+}
+
+func (c *Client) reconnectLoop(ctx context.Context, conn *websocket.Conn) {
+	delay := c.reconnectDelay
 	for {
-		for c.connected.Load() {
-			select {
-			case <-c.done:
-				return
-			case <-ctx.Done():
-				return
-			case <-time.After(200 * time.Millisecond):
+		if conn != nil {
+			started := time.Now()
+			heartbeat := c.heartbeat.Load()
+			c.readPump(ctx, conn, heartbeat)
+			// A handshake alone is not recovery. Repeated silent/half-open sockets
+			// retain exponential backoff; reset only after sustained heartbeat evidence.
+			if pong := heartbeat.lastPong.Load(); pong != nil && pong.Sub(started) >= c.pongTimeout {
+				delay = c.reconnectDelay
 			}
 		}
-
+		timer := time.NewTimer(delay)
 		select {
 		case <-c.done:
+			timer.Stop()
 			return
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		default:
+		case <-timer.C:
 		}
-
-		logrus.WithFields(logrus.Fields{
-			"url":   c.url,
-			"delay": delay,
-		}).Info("foxglove: attempting reconnect")
-
-		conn, _, err := c.dialer.DialContext(ctx, c.url, nil)
+		logrus.WithFields(logrus.Fields{"url": c.url, "delay": delay}).Info("foxglove: attempting reconnect")
+		var err error
+		conn, _, err = c.dialer.DialContext(ctx, c.url, nil)
 		if err != nil {
-			logrus.WithError(err).WithField("retry_in", delay).
-				Warn("foxglove: reconnect failed")
-			select {
-			case <-c.done:
+			logrus.WithError(err).Warn("foxglove: reconnect failed")
+		} else {
+			c.resetTransportState()
+			if !c.installConnection(ctx, conn) {
 				return
-			case <-ctx.Done():
-				return
-			case <-time.After(delay):
 			}
+			logrus.WithField("url", c.url).Info("foxglove: reconnected")
+		}
+		if delay < c.maxReconnect {
 			delay *= 2
 			if delay > c.maxReconnect {
 				delay = c.maxReconnect
 			}
-			continue
 		}
-
-		c.connMu.Lock()
-		c.conn = conn
-		c.connMu.Unlock()
-		c.connected.Store(true)
-
-		// Clear stale state — server will re-advertise channels and services.
-		c.chanMu.Lock()
-		c.channels = make(map[string]*channelState)
-		c.channelsByID = make(map[uint32]*channelState)
-		c.chanMu.Unlock()
-
-		c.svcDefMu.Lock()
-		c.services = make(map[string]*serviceState)
-		c.servicesByID = make(map[uint32]*serviceState)
-		c.svcDefMu.Unlock()
-
-		c.advMu.Lock()
-		c.advertised = make(map[string]uint32)
-		c.advMu.Unlock()
-
-		// Mark all currently subscribed topics as pending so they get
-		// re-subscribed when channels are re-advertised.
-		c.subMu.RLock()
-		c.pendingMu.Lock()
-		for topic, entries := range c.subscribers {
-			if len(entries) > 0 {
-				c.pendingTopics[topic] = true
-			}
-		}
-		c.pendingMu.Unlock()
-		c.subMu.RUnlock()
-
-		logrus.WithField("url", c.url).Info("foxglove: reconnected")
-
-		go c.readPump()
-		delay = c.reconnectDelay
 	}
 }

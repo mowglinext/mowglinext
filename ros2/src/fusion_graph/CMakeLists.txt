@@ -45,6 +45,7 @@ add_library(fusion_graph_core
   src/factors.cpp
   src/graph_manager.cpp
   src/graph_manager_node.cpp
+  src/graph_manager_measurements.cpp
   src/graph_manager_rebase.cpp
   src/graph_manager_persistence.cpp
   src/checkpoint_file.cpp
@@ -84,7 +85,7 @@ target_link_libraries(fusion_graph_core PUBLIC
 # Executable: fusion_graph_node
 # ---------------------------------------------------------------------------
 
-add_executable(fusion_graph_node
+add_library(fusion_graph_node_objects OBJECT
   src/fusion_graph_node.cpp
   src/fusion_graph_node_setup_params.cpp
   src/fusion_graph_node_setup_comms.cpp
@@ -96,7 +97,7 @@ add_executable(fusion_graph_node
   src/fusion_graph_node_lidar_anchor.cpp
 )
 
-target_link_libraries(fusion_graph_node
+target_link_libraries(fusion_graph_node_objects PUBLIC
   fusion_graph_core
 )
 target_link_libraries(fusion_graph_node
@@ -222,11 +223,6 @@ if(BUILD_TESTING)
   )
   target_link_libraries(test_pose_extrapolator fusion_graph_core)
 
-  ament_add_gtest(test_map_odom_slew
-    test/test_map_odom_slew.cpp
-  )
-  target_link_libraries(test_map_odom_slew fusion_graph_core)
-
   ament_add_gtest(test_yaw_gates
     test/test_yaw_gates.cpp
   )
@@ -241,6 +237,16 @@ if(BUILD_TESTING)
     test/test_dr_slip_veto.cpp
   )
   target_link_libraries(test_dr_slip_veto fusion_graph_core)
+
+  ament_add_gtest(test_dr_stationary
+    test/test_dr_stationary.cpp
+  )
+  target_link_libraries(test_dr_stationary fusion_graph_core)
+
+  ament_add_gtest(test_graph_corrections
+    test/test_graph_corrections.cpp
+  )
+  target_link_libraries(test_graph_corrections fusion_graph_core)
 
   ament_add_gtest(test_rtk_wrongfix_gate
     test/test_rtk_wrongfix_gate.cpp

@@ -5,6 +5,32 @@
 > authoritative and which is a historical record. Excludes `ros2/src/opennav_coverage/**` and
 > `ros2/src/external/**` (vendored submodules) and `node_modules/`.
 
+## Documents added after index generation
+
+- [Garden global costmap](../GARDEN_GLOBAL_COSTMAP.md) — **current**, contributor: fixed
+  global geometry, edit/readiness synchronization, resource budgets, observation clearing
+  and hardware acceptance procedure.
+- [Transit authorization](../TRANSIT_AUTHORIZATION.md) — **current**, operator/contributor:
+  normal transit polygon authorization, bounded terminal legs, explicit recovery,
+  and required physical acceptance procedure.
+  perf/authorized-transit-planning
+- [Transit planner performance](../TRANSIT_PLANNER_PERFORMANCE.md) — **current**, contributor:
+  optimization evidence, reproducible benchmarks and required Pi 4 validation.
+- [Automatic blackbox](../BLACKBOX.md) — **current**, operator/contributor:
+  passive RAM recorder, triggers, Diagnostics controls, resource/storage limits
+  and target-system validation procedure.
+
+- [Nav2 Lyrical controller review](../NAV2_LYRICAL_CONTROLLER_REVIEW.md) — **current**, contributor:
+  why FTC stays the coverage controller after the Lyrical migration, what Nav2 1.5.1 actually adds
+  (DWPP, TrackingFeedback, AxisGoalChecker, custom_inscribed_radius), what was evaluated and
+  rejected, and the upstream Fields2Cover state (v3.0 branch frozen).
+
+## Update-system documents added after index generation
+
+- [Software updates and recovery](../UPDATES.md) — **current**, operator/contributor: host updater, installer, publication and platform contract.
+- [Remote access (Tailscale sidecar)](../REMOTE_ACCESS.md) — **current**, operator/contributor: optional `mowgli-remote` container owned by the GUI backend, settings keys, reconcile rules, troubleshooting.
+- [Update-system design snapshot](../UPDATE_SYSTEM_PLAN.md) — **historical**, contributor: original design intent; use UPDATES.md for implemented behavior.
+
 ## How to read this index
 
 - **status** — `current` (trust it), `historical` (a dated record of *what was decided/found then*),
@@ -47,7 +73,7 @@ tree at f21729e9; regenerate when files are added or removed rather than hand-pa
 
 | Codemap | Read it when… |
 |---------|---------------|
-| [`fusion_graph.md`](codemaps/fusion_graph.md) | GTSAM iSAM2 localizer: factors, gates, keyframe map, graph persistence, diagnostics. |
+| [`fusion_graph.md`](codemaps/fusion_graph.md) | GTSAM iSAM2 localizer: factors, gates, LiDAR map anchor, graph persistence, diagnostics. |
 | [`mowgli_behavior.md`](codemaps/mowgli_behavior.md) | BehaviorTree.CPP v4 mission executor, guards, mow/home/record/manual/stop branches, coverage-resume state. |
 | [`mowgli_coverage.md`](codemaps/mowgli_coverage.md) | Fields2Cover v3 planner: rings, swaths, connectors, hole-free sub-paths, `plan_coverage` action. |
 | [`mowgli_map.md`](codemaps/mowgli_map.md) | Area polygons, `areas.dat` + datum stamp, keepout mask, `mow_progress`, promoted obstacles, dock pose. |
@@ -68,6 +94,10 @@ tree at f21729e9; regenerate when files are added or removed rather than hand-pa
 
 ## Contributor docs (current)
 
+Migration update (2026-09-14): [ROS2_LYRICAL_MIGRATION.md](../ROS2_LYRICAL_MIGRATION.md)
+is current for the Lyrical APIs, source dependency pins, build targets and acceptance
+procedure. It supersedes Kilted-specific build details in the September 3 codemaps.
+
 | Doc | Audience | What it is |
 |-----|----------|-----------|
 | [`README.md`](../../README.md) | contributor | Project front page: what it does, quick start, monorepo table, doc links, license. |
@@ -86,6 +116,7 @@ tree at f21729e9; regenerate when files are added or removed rather than hand-pa
 | [`ros2/src/mowgli_leds/README.md`](../../ros2/src/mowgli_leds/README.md) | contributor/operator | WS2812 ring: wiring, SPI overlay, display semantics, encoding. Self-flagged **NOT hardware-verified**. |
 | [`tools/motor/README.md`](../../tools/motor/README.md) | contributor/operator | `mowgli_tools` sidecar — the `tune_drive_pid` drive-PID assistant. |
 | [`sensors/README.md`](../../sensors/README.md) | contributor | Supported sensor drivers, the Universal GNSS contract, how to add a sensor. |
+| [`sensors/openmower/README.md`](../../sensors/openmower/README.md) | contributor/operator | The `HARDWARE_BACKEND=openmower` bridge: OpenMower LowLevel + xESC protocols, ports/config keys, host-side wheel loop, **safety model** and known gaps. |
 | [`firmware/README.md`](../../firmware/README.md) | contributor | Firmware tree layout, safety warning (remove blades), supported hardware. |
 | [`TODO-runtime-backups.md`](../../TODO-runtime-backups.md) | maintainer | **Still open**, not historical: `migrate_runtime_paths()` still backs up `.env` + `docker-compose.yaml` on every run and `install/lib/deploy.sh:276` points back at this file. None of its "future improvements" (rotation, `--no-backup`) exist yet. |
 
@@ -94,6 +125,7 @@ tree at f21729e9; regenerate when files are added or removed rather than hand-pa
 | Doc | What it is |
 |-----|-----------|
 | [`docs/FIRST_BOOT.md`](../FIRST_BOOT.md) | The post-install checklist: GUI up → RTK Fixed → IMU cal → yaw cal → dock pose → drive tuning → record area → first mow, plus troubleshooting. |
+| [`docs/MQTT_CONTROL.md`](../MQTT_CONTROL.md) | The `mqtt_bridge_node` topic/JSON/command contract — the stable surface for external integrations (Home Assistant, mobile apps), as opposed to the GUI's internal `:4006` REST/WS API or its separate embedded MQTT broker. |
 | [`wiki/User-Guide.md`](../../wiki/User-Guide.md) | Operator walkthrough of the live GUI, built from a real-robot session (also synced to the wiki). |
 | [`docker/README.md`](../../docker/README.md) | Manual (non-installer) Docker Compose deployment: hardware requirements, quick start, config reference, container architecture. **Partially stale** — still documents SLAM Toolbox, `slam_mode`, `slam_toolbox.yaml`, which were removed (see stale claims below). |
 | [`docker/config/mowgli/README.md`](../../docker/config/mowgli/README.md) | What the read-only `/ros2_ws/config/` bind mount is, which files are git-ignored, how parameter override works. |
@@ -123,16 +155,21 @@ tree at f21729e9; regenerate when files are added or removed rather than hand-pa
 | [`FAQ.md`](../../wiki/FAQ.md) | General / deployment / navigation / development Q&A. | **stale localizer + sim answers** — see historical table |
 | [`Simulation.md`](../../wiki/Simulation.md) | Operator-facing sim guide — still Gazebo-era. | superseded — see historical table |
 
+Current firmware feature reference: [`BLADE-REVERSE.md`](../../firmware/stm32/ros_usbnode/BLADE-REVERSE.md)
+— blade command frames, reversal guard, software tests and the outstanding
+coast-down measurement with a dedicated 500 validation image. Audience: contributor,
+operator and maintainer. Status: current; physical guard acceptance remains pending.
+
 ## Historical / superseded — do NOT treat as current
 
 | Doc | Last touched | Why it is not current | Superseded by |
 |-----|--------------|-----------------------|---------------|
 | [`docs/HANDOFF_FUSION_GRAPH.md`](../HANDOFF_FUSION_GRAPH.md) | 2026-07-03 | Self-declared historical (FR banner): the FusionCore→iSAM2 migration record, kept for git archaeology. CLAUDE.md says the same. | [`wiki/Architecture.md`](../../wiki/Architecture.md) § fusion_graph + [`codemaps/fusion_graph.md`](codemaps/fusion_graph.md) |
 | [`SESSION-2026-04-18.md`](../../SESSION-2026-04-18.md) | 2026-04-18 | Dated field-debug log from the `feat/slam-toolbox-tuned` / `gps_slam_corrector` era. Every component it names (slam_toolbox, the Umeyama corrector) has since been removed. | [`codemaps/fusion_graph.md`](codemaps/fusion_graph.md), CLAUDE.md Invariant 1 |
-| [`docker/logs/mow_sessions/fusion_graph_float_review_2026-06-11.md`](../../docker/logs/mow_sessions/fusion_graph_float_review_2026-06-11.md) | 2026-06-28 | Dated multi-agent review of RTK-Float behaviour, verified against 2026-06 code. Its central blocker ("keyframe/scan-matching disabled in deployed config") no longer holds — `use_keyframe_map: true`, `kf_min_inliers: 16` in `fusion_graph.yaml`. | [`codemaps/fusion_graph.md`](codemaps/fusion_graph.md) |
-| [`docker/logs/mow_sessions/fusion_graph_keyframe_blueprint_2026-06-11.md`](../../docker/logs/mow_sessions/fusion_graph_keyframe_blueprint_2026-06-11.md) | 2026-06-28 | Implementation blueprint for the RTK-anchored keyframe layer — **shipped** (`use_keyframe_map`, `ScanToKeyframe` path live). Its "Phase 2: migrate to IncrementalFixedLagSmoother" is unverified/likely still open. | [`codemaps/fusion_graph.md`](codemaps/fusion_graph.md) |
+| [`docker/logs/mow_sessions/fusion_graph_float_review_2026-06-11.md`](../../docker/logs/mow_sessions/fusion_graph_float_review_2026-06-11.md) | 2026-06-28 | (historical — keyframe anchor removed 2026-09-07, replaced by the Beluga map anchor) Dated multi-agent review of RTK-Float behaviour, verified against 2026-06 code. The scan-to-keyframe path it discusses no longer exists; RTK Float remains GNSS-owned and `use_lidar_map_anchor` is reserved for complete GNSS outages (`fusion_graph_node_lidar_anchor.cpp`). | [`codemaps/fusion_graph.md`](codemaps/fusion_graph.md) |
+| [`docker/logs/mow_sessions/fusion_graph_keyframe_blueprint_2026-06-11.md`](../../docker/logs/mow_sessions/fusion_graph_keyframe_blueprint_2026-06-11.md) | 2026-06-28 | (historical — keyframe anchor removed 2026-09-07, replaced by the Beluga map anchor) Implementation blueprint for the RTK-anchored keyframe layer; it shipped, then was deleted in favour of `use_lidar_map_anchor`. Its "Phase 2: migrate to IncrementalFixedLagSmoother" is unverified/likely still open. | [`codemaps/fusion_graph.md`](codemaps/fusion_graph.md) |
 | [`OBSTACLE_WEDGE_RECOVERY_SPEC.md`](../../OBSTACLE_WEDGE_RECOVERY_SPEC.md) | 2026-07-22 | Spec for a since-shipped effort: Part A's cul-de-sac guard (`obstacle_deviation.hpp` `hasClearExit`) and Part B's "stalled BESIDE an obstacle" gate (`detour_resume.hpp`) both exist, and `obstacle_reverse_enabled: true` in `nav2_params_base.yaml:544`. Its "Deployed state on the robot NOW" section is stale. `use_footprint_clearance` is still `false`, so the Part A footprint item remains open. | [`codemaps/mowgli_nav2_plugins.md`](codemaps/mowgli_nav2_plugins.md), [`codemaps/mowgli_behavior.md`](codemaps/mowgli_behavior.md) |
-| [`SAFETY_REVIEW_2026-07-23.md`](../../SAFETY_REVIEW_2026-07-23.md) | 2026-07-23 | Dated 3-agent safety review against `dev@76a6862c`. Its whole **P0** block shipped (`FootprintApproach` + `PolygonStopNarrow`, `odom_rebase_dist_m: 6.0`, `kf_match_max_divergence_xy_m: 0.10`). P1–P3 shipped only in part — **unverified item by item**. | CLAUDE.md invariants + the nav2/fusion_graph codemaps |
+| [`SAFETY_REVIEW_2026-07-23.md`](../../SAFETY_REVIEW_2026-07-23.md) | 2026-07-23 | Dated 3-agent safety review against `dev@76a6862c`. Its whole **P0** block shipped (`FootprintApproach` + `PolygonStopNarrow`, `odom_rebase_dist_m: 6.0` — set back to 0 in 2026-11, see `fusion_graph.yaml`, `kf_match_max_divergence_xy_m: 0.10`). P1–P3 shipped only in part — **unverified item by item**. | CLAUDE.md invariants + the nav2/fusion_graph codemaps |
 | [`docs/RESEARCH_obstacle_coverage.md`](../RESEARCH_obstacle_coverage.md) | 2026-05-30 | Self-declared "research only — nothing implemented" decision doc. The stack since shipped detour-and-continue (`detour_resume.hpp`), a partial take on its recommended option (b); the full re-query-remaining-region loop is **unverified**. | [`codemaps/mowgli_coverage.md`](codemaps/mowgli_coverage.md), [`codemaps/mowgli_behavior.md`](codemaps/mowgli_behavior.md) |
 | [`docs/gnss_gui_design.md`](../gnss_gui_design.md) | 2026-06-14 | Design doc whose closing § *Backend Gap* ("plan apply and factory reset are not wired yet") is closed: `gui/pkg/api/gnss.go` implements plan / apply / factory-reset / restart against `gnss_config_plan` + `gnss_config_apply`. | [`codemaps/gui_backend.md`](codemaps/gui_backend.md) |
 | [`docs/GNSS_INTEGRATION_AUDIT.md`](../GNSS_INTEGRATION_AUDIT.md) | 2026-06-12 | Self-declared "Archived note" — content removed, link-catcher stub. | Universal GNSS contract in [`sensors/README.md`](../../sensors/README.md) + [`codemaps/deploy.md`](codemaps/deploy.md) |
@@ -156,3 +193,5 @@ tree at f21729e9; regenerate when files are added or removed rather than hand-pa
 | [`firmware/stm32/panel_firmware/README.md`](../../firmware/stm32/panel_firmware/README.md) | vendored | Upstream panel-firmware backup/restore procedure (JP3 SWD header). |
 | [`.github/PULL_REQUEST_TEMPLATE.md`](../../.github/PULL_REQUEST_TEMPLATE.md) | template | Rendered into every PR body; not prose to read. |
 | `docs/index.html`, `docs/style.css`, `docs/install.sh` | hand-authored site | The mowgli.garden landing page + one-line install composer published by `.github/workflows/pages.yml` (guarded by `docs/test_install.sh` + `docs/test_web_composer.sh`) — not Markdown, listed here so `docs/` is not mistaken for a pure Markdown tree. |
+
+Current sensor recovery reference: [I2C-RECOVERY.md](../../firmware/stm32/ros_usbnode/I2C-RECOVERY.md) — external IMU bus clear, onboard tilt sensor recovery, safety gating and hardware acceptance limits.

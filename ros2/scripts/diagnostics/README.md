@@ -18,7 +18,7 @@ Run inside the `mowgli-ros2` container after `docker cp`ing the file:
 ```bash
 docker cp ros2/scripts/diagnostics/<script>.py mowgli-ros2:/tmp/
 docker exec mowgli-ros2 bash -c \
-  'source /opt/ros/kilted/setup.bash && source /ros2_ws/install/setup.bash && \
+  'source /opt/ros/lyrical/setup.bash && source /ros2_ws/install/setup.bash && \
    python3 /tmp/<script>.py [args]'
 ```
 
@@ -41,6 +41,30 @@ docker exec mowgli-ros2 bash -c \
 All motion scripts assume the robot has a clear zone in the commanded
 direction. The rotation script needs ~1.5 m radius; the straight-line
 script needs 5-6 m in front.
+
+## GNSS field-evidence capture (mowglinext#694)
+
+- **`capture_gnss_container_health.sh <session-name> [container-name]`** —
+  runs on the HOST (not via `docker exec` into `mowgli-ros2`), alongside
+  `mow_session_monitor.py` with the SAME session name. Records what the ROS
+  node has no visibility into: the `gps` container's `RestartCount` (sampled
+  once per second, to catch a mid-session recreate) and its raw
+  `docker logs -f` output (the `receiver_node`/`ntrip_node`
+  SIGINT/exit-code/restart lines). Writes
+  `<session>.container-health.jsonl` and `<session>.receiver-logs.txt` in the
+  current directory — cross-reference their timestamps against the monitor's
+  `session_elapsed_sec` to correlate a container restart with what the
+  fused pose/GPS were doing at that moment.
+
+`mow_session_monitor.py` itself additionally records, per sample: `/gps/fix`'s
+header stamp; the full bridged `/gps/status`
+(`mowgli_interfaces/GnssStatus`) including `position_observation_sequence`
+and the RTK/correction-stream fields; the RAW pre-bridge
+`/universal_gnss_receiver/status` (`universal_gnss_msgs/GnssStatus` — has its
+own `latitude_deg`/`longitude_deg`, independent of `/gps/fix`'s NavSatFix, so
+comparing the two localises a freeze to the receiver's solver vs the NavSatFix
+adapter specifically); and the receiver's own `runtime_observations` counter,
+polled once per second via `/universal_gnss_receiver/get_snapshot`.
 
 ## Session-log analyzers
 
@@ -66,7 +90,7 @@ What the monitor records, and how to read it back, is documented in
 # Start monitor in background (writes JSONL)
 SESSION="my-test-$(date +%Y%m%d-%H%M)"
 docker exec -d mowgli-ros2 bash -c \
-  "source /opt/ros/kilted/setup.bash && source /ros2_ws/install/setup.bash && \
+  "source /opt/ros/lyrical/setup.bash && source /ros2_ws/install/setup.bash && \
    timeout -s INT 120 python3 /ros2_ws/scripts/mow_session_monitor.py \
      --session $SESSION --output-dir /ros2_ws/maps --rate 20 > /tmp/mon.log 2>&1"
 sleep 3  # let subscriptions settle
@@ -74,7 +98,7 @@ sleep 3  # let subscriptions settle
 # Run the motion pattern
 docker cp ros2/scripts/diagnostics/forward_5m.py mowgli-ros2:/tmp/
 docker exec mowgli-ros2 bash -c \
-  'source /opt/ros/kilted/setup.bash && source /ros2_ws/install/setup.bash && \
+  'source /opt/ros/lyrical/setup.bash && source /ros2_ws/install/setup.bash && \
    python3 /tmp/forward_5m.py'
 
 # Wait for monitor to finish (auto-stops on timeout) then analyze

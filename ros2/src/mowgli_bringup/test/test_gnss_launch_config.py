@@ -5,6 +5,7 @@ import importlib.util
 from pathlib import Path
 
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch_ros.actions import Node
 
 
 def _load_module(filename: str, module_name: str):

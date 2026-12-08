@@ -1,17 +1,23 @@
+import {NumberWithAddon} from '../inputs/NumberWithAddon';
 import React from "react";
 import { Card, Col, Form, InputNumber, Row, Switch, Typography } from "antd";
 import { AimOutlined, RadarChartOutlined } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
 import { RobotComponentEditor } from "../RobotComponentEditor.tsx";
+import type {PersistedDockPose} from '../../utils/robotEditorContract';
+import type {SettingsValues} from "../../types/settings.generated";
 
 const { Text, Paragraph } = Typography;
 
 type Props = {
-    values: Record<string, any>;
-    onChange: (key: string, value: any) => void;
+    values: SettingsValues;
+    onChange: (key: string, value: number | boolean | null) => void;
+    onDockPosePersisted?: (pose: PersistedDockPose) => void;
+    onDockCaptureStart?: () => boolean;
+    onDockCaptureFinished?: () => void;
 };
 
-export const SensorsSection: React.FC<Props> = ({ values, onChange }) => {
+export const SensorsSection: React.FC<Props> = ({ values, onChange, onDockPosePersisted, onDockCaptureStart, onDockCaptureFinished }) => {
     const { t } = useTranslation();
     const handleLidarToggle = (enabled: boolean) => {
         onChange("lidar_enabled", enabled);
@@ -40,7 +46,7 @@ export const SensorsSection: React.FC<Props> = ({ values, onChange }) => {
             </Card>
 
             {/* Sensor placement visual editor */}
-            <RobotComponentEditor values={values} onChange={onChange} />
+            <RobotComponentEditor values={values} onChange={onChange} onDockPosePersisted={onDockPosePersisted} onDockCaptureStart={onDockCaptureStart} onDockCaptureFinished={onDockCaptureFinished} />
 
             {/* IMU bias calibration (hardware_bridge_node, auto-triggered on dock) */}
             <Card size="small" style={{ marginTop: 16 }} title={
@@ -70,7 +76,7 @@ export const SensorsSection: React.FC<Props> = ({ values, onChange }) => {
                                     value={values.imu_cal_auto_rest_sec}
                                     onChange={(v) => onChange("imu_cal_auto_rest_sec", v)}
                                     min={1} max={120} step={1} precision={0}
-                                    style={{ width: "100%" }} addonAfter="s"
+                                    style={{ width: "100%" }} after="s"
                                 />
                             </Form.Item>
                         </Col>
@@ -80,7 +86,7 @@ export const SensorsSection: React.FC<Props> = ({ values, onChange }) => {
                                     value={values.imu_cal_periodic_recal_sec}
                                     onChange={(v) => onChange("imu_cal_periodic_recal_sec", v)}
                                     min={0} max={3600} step={30} precision={0}
-                                    style={{ width: "100%" }} addonAfter="s"
+                                    style={{ width: "100%" }} after="s"
                                 />
                             </Form.Item>
                         </Col>

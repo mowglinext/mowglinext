@@ -275,6 +275,7 @@ void FusionGraphNode::OnSetPose(geometry_msgs::msg::PoseWithCovarianceStamped::C
   if (!graph_->IsInitialized())
   {
     graph_->Initialize(pose, this->now().seconds());
+    SynchronizeSupportEpoch();
     // Initialize updates latest_ but the map→odom anchor was either
     // never captured or based on a now-stale init pose; force OnTimer
     // to recompute it against the new snap.pose + current dr_*.

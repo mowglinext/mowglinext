@@ -112,6 +112,7 @@ void GraphManager::Reset()
 
 void GraphManager::ResetLocked()
 {
+  InvalidateGnssSupportLocked();
   // Rebuild iSAM2 with the same parameters used in the constructor —
   // GTSAM has no public clear() API.
   gtsam::ISAM2Params p;
@@ -144,6 +145,7 @@ void GraphManager::ResetLocked()
   // this flag before swapping isam_, so clearing it here makes the
   // in-flight worker discard its freshly-built tree instead of
   // overwriting our just-cleared one.
+  ++rebase_generation_;
   rebase_in_progress_ = false;
   rebase_pending_factors_.resize(0);
   rebase_pending_values_.clear();
@@ -366,7 +368,13 @@ fprintf(stderr,
   const uint64_t cutoff = (params_.max_graph_nodes > 0 && next_idx > params_.max_graph_nodes)
                               ? next_idx - params_.max_graph_nodes
                               : 0;
-  auto pin_noise = MakeDiagonal({0.01, 0.01, 0.01});
+  // Same strength as a fresh Initialize(): a persisted pose is last session's
+  // belief, and the robot may have been moved since. At 1 cm / 0.6° the
+  // reload out-voted the very seeds meant to correct it (RTK override 5 mm /
+  // 5°, dock re-anchor 10 cm / 2°), leaving a stale heading for the first
+  // seconds of driving.
+  auto pin_noise =
+      MakeDiagonal({params_.prior_sigma_xy, params_.prior_sigma_xy, params_.prior_sigma_theta});
   gtsam::NonlinearFactorGraph fg;
   gtsam::Values kept_values;
   for (const auto& key_value : loaded_values)
@@ -400,6 +408,8 @@ fprintf(stderr,
       std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
   last_node_time_s_ = std::min(last_t, now_s);
   initialized_ = true;
+  rebased_nodes_ = next_index_;
+  rebased_updates_ = successful_updates_;
 
   // Populate latest_ with the highest-index loaded pose so consumers
   // (LatestSnapshot, OnSetPose's ForceAnchor path, TF publisher) see

@@ -1,31 +1,71 @@
 # GUI
 
+## Installed versions
+
+Open **Settings → Updates** to inspect the software currently installed on the mower.
+The same page is linked from the Home health check, the bottom of the desktop rail,
+and **More → Versions & updates** on mobile.
+
+The page reports the robot, GUI and sensor container image references, source
+revisions, image IDs and repository digests. Each component is built independently;
+different source revisions do not by themselves indicate an incompatible stack.
+Metadata is read from the image used by the container, even if its tag has since moved.
+
+Mainboard firmware version and protocol compatibility come from live hardware status.
+Compatibility means the firmware speaks the robot software's protocol, not that it
+is the newest release. Cached, disconnected and stale readings are distinguished.
+The configured mower model is a setting; a hardware board revision is not reported.
+
+GUI server and browser build identities help detect a browser left open across a
+deployment. **Refresh browser** loads the served web build when their identities differ.
+Unidentified local builds are shown as unknown. **Copy version details** provides an
+inventory for troubleshooting without exporting robot settings or credentials.
+
+The page is read-only. **Refresh versions** refreshes the local inventory.
+**Check now** compares image metadata with Stable releases or Development builds;
+the comparison selector does not change the installed channel. Each installed
+first-party image is compared with its `dev` tag or the latest
+published Stable release tag, using immutable digests. Results show matching,
+different, unavailable or unsupported images. Missing platforms and network
+failures never produce a blanket up-to-date result.
+
+See [update-check behavior](../docs/UPDATE_CHECKS.md) for tag selection and limits.
+
 MowgliNext web interface -- React frontend + Go backend for mower monitoring and control.
 
 ## Access
 
 Default: `http://<mower-ip>:4006`
 
+From outside the home network: Settings → **Remote access** starts an optional Tailscale sidecar (`mowgli-remote`) so the same interface is reachable from any device signed in to your tailnet, as `https://<name>.<tailnet>.ts.net` or `http://<tailnet-ip>:4006`. Nothing is exposed to the public internet, and the interface still has no login of its own — see [`docs/REMOTE_ACCESS.md`](../docs/REMOTE_ACCESS.md).
+
 ## Dashboard
 
-![Dashboard — mowing state](https://raw.githubusercontent.com/mowglinext/mowglinext/dev/docs/screenshots/dashboard-mowing.png)
+![Dashboard — idle on the dock](https://raw.githubusercontent.com/mowglinext/mowglinext/dev/docs/screenshots/dashboard-idle.png)
 
-The dashboard adapts to the mower's current state with a **hero card**. It always carries the active zone, a battery ring, and -- once a map is loaded -- a "coverage today" ribbon with the mowed / total area in m². The headline and the big primary button change with the state:
+The dashboard adapts to the mower's current state with a **hero card**. It carries the active zone, a battery ring, and an area-coverage ribbon with mowed / total m² when a summary for the current area is available. The headline and the big primary button change with the state:
 
 | State | Headline | Primary button |
 |-------|----------|----------------|
-| **Mowing / recording / manual** | Minutes left before the robot heads home (live ETA from the remaining un-mowed cells) | **Pause** -- stop in place (`COMMAND_STOP`); Nav2 stays up so `COMMAND_START` resumes the mission |
-| **Charging** | Battery percentage | **Start mowing** (`COMMAND_START`) |
+| **Mowing** | Approximate cutting time for the current area, when coverage, configured tool width and forward speed are available; otherwise Mowing | **Pause** -- stop in place (`COMMAND_STOP`); Nav2 stays up so `COMMAND_START` resumes the mission |
+| **Returning / transit / recording / manual** | The reported activity, without a mowing ETA | **Pause** (`COMMAND_STOP`) |
+| **Charging with no active mowing session** | Battery percentage | **Start mowing** (`COMMAND_START`) |
+| **Mid-session battery charge hold** | Mowing paused · battery percentage | **Resume now** (`COMMAND_START`), enabled from the displayed manual-resume percentage |
+| **Leaving the dock to resume** | Resuming mowing… | **Pause** (`COMMAND_STOP`) once charging contact ends |
 | **Emergency (latched)** | Emergency stop | **Re-arm** -- asks firmware to clear the latch (it only clears once the physical trigger is released) |
 | **Idle / Docked** | Idle greeting | **Start mowing** (`COMMAND_START`) |
 
-Two secondary buttons flank the primary in every state: an **emergency stop** (behind a confirm dialog -- it latches the firmware emergency) and **Send home** (`COMMAND_HOME`).
+Two secondary buttons normally flank the primary: an **emergency stop** (behind a confirm dialog -- it latches the firmware emergency) and **Send home** (`COMMAND_HOME`). During a charge hold, **Cancel mowing** (`COMMAND_STOP`) replaces Send home. Battery charge holds show one explanation: mowing resumes automatically when charging is complete. The manual-resume availability hint sits below Resume now. A manually docked active session instead asks the operator to take the mower off the dock before resuming and has no Resume now control.
+
+The cutting estimate excludes turns, transit, charging, other areas and the trip home. It is not a mission-completion or dock-arrival prediction. While a normal Home command is awaiting a response, normal controls are disabled and show **Command pending…**. Emergency stop remains available through its existing confirmation dialog; service errors and warnings remain visible.
 
 Next to the hero sit a **live mini-map** (areas, obstacles, the mowed-cell overlay and the robot) and a 2x2 grid of **telemetry tiles**:
 - **GPS** -- quality percentage, RTK status (Fixed/Float/GPS)
 - **Blades** -- RPM + ESC current draw
 - **Motor** -- motor temperature + ESC temperature
-- **Rain** -- detected / dry
+- **Rain** -- detected / dry, or unknown until rain telemetry is available
+
+The mini-map leaves robot position unknown until a measured position is available. Geographic coverage comes only from the progress grid; a summary percentage never paints a guessed part of the lawn.
 
 Battery lives in the hero's ring rather than in a tile. A **Health check** card lists GPS, rain, alerts, motor temperature and firmware compatibility as status rows, with the current weather as a chip in its header; an **IrriSense** banner appears above the hero when the soil is too wet to mow.
 
@@ -45,22 +85,45 @@ On mobile, the dashboard stacks vertically: compact hero card, live mini-map, 2x
 | Page | Description |
 |------|-------------|
 | **Dashboard** | State-adaptive hero + live mini-map + telemetry tiles + health check |
-| **Map** | Mapbox GL map editor -- define mowing areas, navigation zones and obstacles, place the dock (position + heading), OpenMower map import, live robot position, joystick for manual mowing |
+| **Map** | Mapbox GL map editor -- define mowing areas, navigation zones and obstacles, place the dock (position + heading), OpenMower map import, [LiDAR ignore lines](LiDAR-Ignore-Lines) along boundary-side hedges/grasses, live robot position, joystick for manual mowing |
 | **Schedule** | Weekly grid view with color-coded schedule blocks, schedule cards with day toggles and time picker, IrriSense soil chip |
 | **Statistics** | Hero stat cards (distance, hours, completion rate, runs), weekly bar chart, a year-of-mowing heatmap, zone coverage bars, session history table |
-| **Settings** | Grouped configuration editor (Appearance, Hardware, Drive Motor, NTRIP Corrections, GPS & Positioning, Sensors, **Localization**, Mowing, Docking, Battery, Safety, Obstacles, Navigation, Rain, Status LEDs, IrriSense, Advanced) |
+| **Settings** | Grouped configuration editor (Appearance, Hardware, Drive Motor, NTRIP Corrections, GPS & Positioning, Sensors, **Localization**, Mowing, Docking, Battery, Safety, Obstacles, Navigation, Rain, Status LEDs, IrriSense, Remote access, Notifications, Advanced) |
 | **Parameters** | Live ROS2 parameter editor -- read and write running-node parameters without a restart, with a basic/middle/expert tier filter and a confirm step on dangerous keys |
 | **Onboarding** | First-time setup wizard (9 steps: welcome, robot model, firmware, NTRIP, GPS, datum, sensors, calibration, done) |
 | **Diagnostics** | Health hero + alert list, then tabs: System (containers, CPU temp, rosbag, raw `/diagnostics`), Localization (filtered pose, **Fusion Graph (iSAM2)**, heading sources), Robot (behavior tree + coverage, sensors), Calibration (config cross-checks, calibration status) |
 | **Logs** | Live container log viewer -- pick any container on the host (the `mowgli-*` ones carry an app label), tail it with a severity filter |
+| **Fleet** | Multi-robot coordination view -- robot identity, peer discovery, cross-robot commands and shared-map coordination for mowers covering one property (see `docs/MULTI_ROBOT.md`) |
+
+Live parameter writes require a reply from the bridge. If an update is reported as
+**unconfirmed**, the node may already have applied it: refresh the parameter list
+and check the current value before retrying. Bridges that do not reply can no
+longer report a successful write by simply echoing the requested value.
+
+### Unsaved settings
+
+YAML and integration edits remain available when switching Settings sections or
+filtering them with search. The shared Save count includes pending Notifications,
+Remote access and IrriSense changes even when their section is hidden. Save writes
+those drafts; Revert discards them. Typed replacement tokens remain in memory
+across section changes, but still need Apply/Set before Save sends them. Leaving
+Settings asks whether to discard unsaved changes or keep editing. Refreshing or closing the tab uses the browser’s
+unsaved-changes warning; drafts are not stored across a confirmed reload.
+
+In onboarding, a failed configuration save keeps the current step and draft for
+retry. It does not advance to readiness or restart GPS after that failed save.
+
+### Settings: Remote access section
+
+An on/off switch for the Tailscale sidecar, a node name, an optional write-only auth key (interactive login otherwise), an HTTPS-publishing toggle (Tailscale Serve, needs MagicDNS + HTTPS certificates enabled on the tailnet) and the pinned image. Below it a status card polls every 5 s while the section is open: image download → starting → **Login required** with an *Open Tailscale login* button, or **Connected** with the reachable URLs and a *Log out of tailnet* action. The settings live in the GUI database, not in `mowgli_robot.yaml`, and the page's single Save button covers them.
 
 ### Settings: Localization section
 
 The map-frame localizer is **not** selectable: `fusion_graph_node` (GTSAM iSAM2) is the sole, unconditional localizer and owns both `map→odom` and `odom→base_footprint`. The section opens with a note saying so, then gathers the flags that tune what the graph fuses:
 
 - **LiDAR for obstacle avoidance** — a read-only status card: whether `lidar_enabled` is on and what the LiDAR driver's latest `/diagnostics` entry says. The toggle itself lives in *Sensors → lidar_enabled*.
-- **LiDAR scan matching** (`use_scan_matching`) — adds ICP between-factors from `/scan` to the graph.
-- **Loop closure** (`use_loop_closure`) — searches past scans for revisits and adds loop-closure factors.
+- **LiDAR map anchor** (`use_lidar_map_anchor`) — persistent RTK-built tiles and validated XY-only fallback after a complete GNSS outage.
+- **LiDAR anchor shadow mode** (`lidar_anchor_shadow_mode`) — calibration telemetry under RTK-Fixed without adding factors.
 - **Magnetometer yaw** (`use_magnetometer`) — fuses tilt-compensated magnetometer yaw as a unary factor. Off by default — enable only after running mag calibration with motors-off.
 - **Magnetometer calibration & tuning** — `enable_mag_cal` (collect calibration samples) plus `declination_deg`, `min_horizontal_uT` and `mag_yaw_variance`.
 
@@ -73,12 +136,12 @@ The dock pose (`dock_pose_x`, `dock_pose_y`, `dock_pose_yaw`) lives in `mowgli_r
 The Diagnostics page's *Localization* tab always carries a dedicated **Fusion Graph (iSAM2)** card — `fusion_graph_node` is the only map-frame localizer, so there is nothing to gate it on. It shows:
 
 - **Nodes in graph** — `total_nodes` from `/fusion_graph/diagnostics`, with the count of nodes that have a stored scan attached.
-- **Loop closures** — successful loop-closure factors added since boot.
-- **ICP success rate** — `scan_matches_ok / (ok + fail)` over the session.
+- **LiDAR map anchor** — tile/map state, particle-filter calls, candidate verdicts and applied factor count.
+- **LiDAR compute** — filter time and map-build time, useful for checking CPU use.
 - **Pose σ** — `√((cov_xx + cov_yy)/2)` in centimetres, with the yaw σ in degrees underneath. Colour-coded green / amber / red.
-- **ICP keyframes** and **ICP rejects** — keyframe count with its match rate, and the reject breakdown (RMSE / inliers / sanity / divergence).
-- **Attach rate** — the share of received scans that actually became graph factors — and **hand push** (wheels stationary but the gyro disagrees), with the count of GPS fixes rejected as wrong-fix.
-- **Save graph** / **Clear graph** buttons — call the corresponding `~/save_graph` / `~/clear_graph` services on `fusion_graph_node`. Save persists the graph to `/ros2_ws/maps/fusion_graph.{graph,scans,meta}`; Clear wipes iSAM2 and waits for the next pose seed to re-initialize.
+- **LiDAR anchor** tiles — anchor state, applied factors, hit ratio, effective σ floor and shadow p50/p90 (scan-to-scan ICP and loop closures were removed; the anchor only acts after a full GNSS outage).
+- **Hand push** (wheels stationary but the gyro disagrees), with the count of GPS fixes rejected as wrong-fix.
+- **Save graph** / **Clear graph** buttons — call the corresponding `~/save_graph` / `~/clear_graph` services on `fusion_graph_node`. Save persists the graph to `/ros2_ws/maps/fusion_graph.{graph,meta} plus the `.lidartiles/` directory (was {graph,scans,meta}`; Clear wipes iSAM2 and waits for the next pose seed to re-initialize.
 
 The card tags itself *stale* when the last `/fusion_graph/diagnostics` sample is more than 5 s old.
 

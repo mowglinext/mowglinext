@@ -7,8 +7,11 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -76,9 +79,9 @@ nav2::CallbackReturn CoverageServer::on_configure(const rclcpp_lifecycle::State&
   // 1 = clockwise, 2 = counter-clockwise. Read live in planCoverage.
   declare_int("ring_direction", 0);
   // Hard floor on every turn-around / fillet arc in the continuous path: the
-  // robot's minimum MPPI-trackable turning radius (mowgli_robot.yaml). Read live
+  // robot's minimum FTC-trackable turning radius (mowgli_robot.yaml). Read live
   // in planCoverage so it can be field-tuned between plans.
-  declare_double("min_turning_radius", 0.15);
+  declare_double("min_turning_radius", 0.20);
   // Nominal turn-around arc radius for the continuous-path connectors. A forward
   // 180° swath-to-swath reversal at op_width spacing (~0.18 m) cannot avoid a
   // loop (a clean U needs r ≤ op_width/2 ≈ 0.09 m, below the min_turning_radius
@@ -86,29 +89,83 @@ nav2::CallbackReturn CoverageServer::on_configure(const rclcpp_lifecycle::State&
   // nominal radius: at 0.30 m it balloons into a big teardrop that overshoots
   // deep into the headland (the "turning loops" users see with >2 headland
   // passes, where there's room for the big loop); at ~op_width it collapses to a
-  // compact, tight U-turn. Default 0.18 (≈ op_width) for compact turns. Floored
+  // compact, tight U-turn. Default 0.20 matches FTC's controllable radius at
+  // speed_slow=0.16 m/s and max_cmd_vel_ang=0.8 rad/s. Floored
   // at min_turning_radius by buildConnector, so it never goes sub-trackable.
   // TUNING TRADE-OFF: smaller = compact turns but nearer the trackable floor
-  // (a deadband diff-drive may track a 0.30 m arc more smoothly than a 0.18 m
+  // (a deadband diff-drive may track a 0.30 m arc more smoothly than a 0.20 m
   // one); raise toward 0.30 if tight turns induce hesitation. Read live.
-  declare_double("connector_turn_radius", 0.18);
+  declare_double("connector_turn_radius", 0.20);
+  // How many of the num_headland_passes rings a turn-around connector may
+  // CROSS, counted from the mainland edge outward (issue #497): configuring
+  // more headland passes than this leaves the outermost ones a no-turn zone,
+  // so U-turns stay further from the recorded boundary and clear of objects
+  // sitting just past it. <= 0 (default) or >= num_headland_passes: UNLIMITED
+  // — connectors may use the whole apron out to ring 0's centerline, the
+  // pre-#497 behavior. Has no effect with rings disabled. Read live, like the
+  // other connector geometry knobs, so it is field-tunable without a restart.
+  declare_int("connector_max_headland_passes", 0);
   // Extra buffer (m) grown around drawn map-obstacle polygons (holes) before
   // planning — keeps swaths/connectors off root zones the 2D LiDAR cannot see.
   // Injected at launch from mowgli_robot.yaml.obstacle_margin (GUI: Settings →
   // Obstacles); map_server applies the same key to its keepout mask so transit
   // and coverage keep the same distance. Read LIVE per plan.
   declare_double("obstacle_margin", 0.0);
+  // PIVOT JOINS (PivotJoinLimits in coverage_planning.hpp): a row-end join that
+  // fits no forward arc may stay blade-on as a short straight with in-place
+  // pivots instead of splitting into a blade-off Nav2 transit — only where the
+  // disc the chassis sweeps pivoting about base_link (the REAR wheel axis)
+  // stays inside the recorded boundary grown by map_server's non-lethal soft
+  // band and clear of every drawn obstacle. Both injected at launch, DERIVED
+  // from the live chassis (robot_config_util.chassis_circumscribed_radius /
+  // boundary_soft_margin). The 0.0 defaults DISABLE pivot joins: a server that
+  // was never told the chassis size never pivots. Read live per plan.
+  declare_double("pivot_sweep_radius", 0.0);
+  declare_double("boundary_soft_margin", 0.0);
+  // NARROW BOUNDARY TONGUES (removeNarrowBoundaryTongues): dead-end tongues of
+  // the recorded line narrower than the footprint (2 x this) are not planned.
+  // Injected at launch as robot_config_util.chassis_half_width; the 0.0 default
+  // plans the recorded line as drawn. Read live per plan.
+  declare_double("footprint_half_width", 0.0);
 
-  // Action server result timeout. Keep this >= the BT client's per-plan wait
-  // (PlanCoverageArea, 12 s): if the server expires the result first the
-  // client's goal handle is invalidated underneath it. 15 s clears the client.
-  double action_server_result_timeout = declare_double("action_server_result_timeout", 15.0);
-  rcl_action_server_options_t server_options = rcl_action_server_get_default_options();
-  server_options.result_timeout.nanoseconds = RCL_S_TO_NS(action_server_result_timeout);
+  // Lyrical's SimpleActionServer owns the standard ROS action options.
+  // Result retention starts after completion; it is not a planning deadline.
+  // Same snapshot, same ring as the transit planner. An empty array only means a
+  // map edit is in progress (the dock is retained across it): keep the last one.
+  dock_geometry_sub_ = create_subscription<visualization_msgs::msg::MarkerArray>(
+      "/map_server_node/transit_geometry",
+      [this](visualization_msgs::msg::MarkerArray::ConstSharedPtr msg)
+      {
+        if (msg->markers.empty())
+        {
+          return;
+        }
+        std::vector<geometry_msgs::msg::Polygon> next;
+        for (const auto& marker : msg->markers)
+        {
+          if (marker.ns != "dock_body" && marker.ns != "peer_dock")
+          {
+            continue;
+          }
+          geometry_msgs::msg::Polygon polygon;
+          for (const auto& p : marker.points)
+          {
+            geometry_msgs::msg::Point32 point;
+            point.x = static_cast<float>(p.x);
+            point.y = static_cast<float>(p.y);
+            polygon.points.push_back(point);
+          }
+          next.push_back(std::move(polygon));
+        }
+        std::lock_guard<std::mutex> lock(dock_keepouts_mutex_);
+        dock_keepouts_ = std::move(next);
+      },
+      rclcpp::QoS(1).transient_local());
 
   /*action_server_ = std::make_unique<ActionServer>(shared_from_this(),
                                                   "plan_coverage",
                                                   std::bind(&CoverageServer::planCoverage, this),
+                                                  nullptr,
                                                   nullptr,
                                                   std::chrono::milliseconds(500),
                                                   true,
@@ -168,22 +225,11 @@ namespace
 
 constexpr double kSwathStep = 0.10;  // m between poses on a straight swath
 
-// Connector-outcome reporting (issue #499). Share of segment joins resolved by
-// a straight blind connector or a sub-path split, at or above which the summary
-// is logged at WARN instead of INFO. 25 % is a judgement call, not a measured
-// threshold: below it the odd un-fittable join is normal on a concave field,
-// above it the plan is mostly NOT being joined by real turn-around arcs.
-//
-// Expect this to WARN on every plan at the shipped defaults. The first
-// measurement this counter ever produced was ~97 % fallback (1 arc in 32 joins)
-// on a hole-free convex field, and that is the BASELINE, not a regression: the
-// headland apron beyond the swath ends (num_headland_passes * operation_width =
-// 0.32 m) is narrower than the omega turn-around's forward extent (~0.43 m at
-// connector_turn_radius 0.18, swath spacing 0.16), so no radius in the shrink
-// range fits. The WARN is kept rather than tuned away because a swath end that
-// is a straight join with a sharp corner instead of a tangent arc is exactly the
-// lawn-carving defect #499 is about — see ConnectorStats in coverage_planning.hpp.
-constexpr double kConnectorFallbackWarnPct = 25.0;
+// The 2026-09-09 field bag measured 146 fallbacks in 168 joins with the old
+// two-pass apron; 2026-09-21 split 127 of 172 with the ring count on AUTO. With
+// pivot joins a join that fits no arc stays blade-on (a pivot join), so the
+// FALLBACK rate (every non-arc join) can legitimately stay high on a thin apron;
+// the SPLIT rate is what costs transits and is what the severity follows.
 // One format string, two severities — keeps the WARN and INFO variants from
 // drifting apart. A macro rather than a `constexpr const char*` so it expands to
 // a string LITERAL at each RCLCPP_* call site: the logging macros carry a
@@ -196,10 +242,51 @@ constexpr double kConnectorFallbackWarnPct = 25.0;
 // each other forever.
 #define MOWGLI_CONNECTOR_STATS_FMT                                             \
   "PlanCoverage connectors: %zu join(s): %zu turn-around arc, %zu straight "   \
-  "fallback (driven blade-on), %zu split (blade-off transit); fallback rate "  \
-  "%.1f%% at connector_turn_radius=%.2f min_turning_radius=%.2f. A high rate " \
-  "is the headland apron (num_headland_passes x operation_width) being "       \
-  "narrower than the turn-around's forward extent, not the radii"
+  "aligned fallback (blade-on), %zu pivot join (blade-on, in-place pivots), "  \
+  "%zu split (blade-off transit); fallback rate %.1f%%, split rate %.1f%% at " \
+  "connector_turn_radius=%.2f min_turning_radius=%.2f. A high fallback rate "  \
+  "means the available headland/site geometry could not fit the configured "   \
+  "turn-around arcs"
+
+// The pivot limits for one goal: the sweep is tested against the RECORDED geometry (the goal's
+// raw polygons, before the chassis inset / outward expansion and before obstacle_margin) — that
+// is what the soft band and the drawn obstacles are measured from. sweep_radius <= 0 leaves the
+// limits disabled (no recorded geometry is copied then). Shared by planCoverage and the preview,
+// so the ring corners the planner leaves sharp are the same in both.
+PivotJoinLimits makePivotLimits(const mowgli_interfaces::action::PlanCoverage::Goal& goal,
+                                const std::vector<geometry_msgs::msg::Polygon>& keepouts,
+                                double sweep_radius,
+                                double boundary_margin)
+{
+  PivotJoinLimits limits;
+  limits.sweep_radius = std::max(0.0, sweep_radius);
+  limits.boundary_margin = std::max(0.0, boundary_margin);
+  if (limits.sweep_radius <= 0.0)
+  {
+    return limits;
+  }
+  limits.recorded_boundary.reserve(goal.outer_boundary.points.size());
+  for (const auto& p : goal.outer_boundary.points)
+  {
+    limits.recorded_boundary.emplace_back(p.x, p.y);
+  }
+  const auto add_obstacle = [&limits](const geometry_msgs::msg::Polygon& obstacle)
+  {
+    std::vector<std::pair<double, double>> ring;
+    ring.reserve(obstacle.points.size());
+    for (const auto& p : obstacle.points)
+    {
+      ring.emplace_back(p.x, p.y);
+    }
+    if (ring.size() >= 3)
+    {
+      limits.recorded_obstacles.push_back(std::move(ring));
+    }
+  };
+  std::for_each(goal.obstacles.begin(), goal.obstacles.end(), add_obstacle);
+  std::for_each(keepouts.begin(), keepouts.end(), add_obstacle);
+  return limits;
+}
 
 // Build the F2C cell from the goal's outer boundary + obstacle holes.
 // F2C wants closed rings (first == last); the BT passes open rings.
@@ -207,8 +294,11 @@ constexpr double kConnectorFallbackWarnPct = 25.0;
 // so the whole downstream pipeline — headlands, safe_holes, sub-path splits,
 // connectors — keeps that distance from drawn obstacles (root zones the 2D
 // LiDAR cannot see). The outer boundary is untouched (chassis_safety_inset
-// owns that margin).
+// owns that margin), except where a keepout crosses it. `keepouts` are the map's
+// charging stations: they get the same margin and never reach the operator's
+// obstacle list, so a map save cannot persist them.
 f2c::types::Cell buildCellFromGoal(const mowgli_interfaces::action::PlanCoverage::Goal& goal,
+                                   const std::vector<geometry_msgs::msg::Polygon>& keepouts,
                                    double obstacle_margin)
 {
   if (goal.outer_boundary.points.size() < 3)
@@ -229,7 +319,39 @@ f2c::types::Cell buildCellFromGoal(const mowgli_interfaces::action::PlanCoverage
     return dedupClosedRing(ring);
   };
 
-  f2c::types::Cell cell(make_ring(goal.outer_boundary));
+  f2c::types::LinearRing shell = make_ring(goal.outer_boundary);
+  std::vector<f2c::types::LinearRing> keepout_holes;
+  std::vector<f2c::types::LinearRing> grown_keepouts;
+  for (const auto& keepout : keepouts)
+  {
+    if (keepout.points.size() >= 3)
+    {
+      grown_keepouts.push_back(bufferRingOutward(make_ring(keepout), obstacle_margin));
+    }
+  }
+  // Stations side by side overlap once grown, and overlapping holes are not a valid cell.
+  for (const auto& grown : mergeOverlappingRings(grown_keepouts))
+  {
+    auto edited = subtractKeepoutFromField(shell, grown);
+    if (edited.dropped_area > 0.0)
+    {
+      RCLCPP_WARN(rclcpp::get_logger("coverage_server"),
+                  "PlanCoverage: a charging station cuts this area in two; the smaller side "
+                  "(%.1f m²) is not planned. Move the station or split the area.",
+                  edited.dropped_area);
+    }
+    shell = std::move(edited.shell);
+    if (edited.hole)
+    {
+      keepout_holes.push_back(std::move(*edited.hole));
+    }
+  }
+
+  f2c::types::Cell cell(shell);
+  for (const auto& hole : keepout_holes)
+  {
+    cell.addRing(hole);
+  }
   for (const auto& hole : goal.obstacles)
   {
     if (hole.points.size() >= 3)
@@ -307,14 +429,14 @@ void douglasPeucker(const std::vector<std::pair<double, double>>& pts,
 // edge of the simplified perimeter, with a RotationShim pivot at every corner.
 //
 // Why not feed the ring as one path: a closed loop's goal pose == its start
-// pose, so MPPI's GoalCritic thinks it's already arrived and barely drives it
+// pose, so a goal checker can think it has already arrived and barely drive it
 // (field 2026-06-12: cmd_vel≈0, "Failed to make progress"). And this chassis
 // CANNOT steer through a bend at low speed — the deadband kills fine angular
 // corrections (that's why we pivot in place) — so any arc carrying a real bend
 // gets driven STRAIGHT and overshoots the turn ("goes too far without turning",
 // field 2026-06-12). So we Douglas-Peucker the densified ring down to its true
 // corners (tol kDpTol), then emit one STRAIGHT arc per corner-to-corner edge
-// (re-densified to kSwathStep). MPPI only ever tracks a straight line; every
+// (re-densified to kSwathStep). FTC only ever tracks a straight line here; every
 // turn is a clean pivot. The loop is rotated to start at the point nearest the
 // previous segment's end so the hand-over hop is minimal.
 std::vector<nav_msgs::msg::Path> ringToArcs(const std::vector<std::pair<double, double>>& loop,
@@ -369,7 +491,7 @@ std::vector<nav_msgs::msg::Path> ringToArcs(const std::vector<std::pair<double, 
   }
 
   // One straight arc per corner-to-corner edge, densified to kSwathStep with a
-  // constant tangent heading (a pure straight line MPPI tracks cleanly).
+  // constant tangent heading (a pure straight line FTC tracks cleanly).
   for (std::size_t c = 0; c + 1 < corners.size(); ++c)
   {
     const double x0 = corners[c].first, y0 = corners[c].second;
@@ -426,6 +548,46 @@ double pathLength(const nav_msgs::msg::Path& path)
 
 }  // namespace
 
+namespace
+{
+// The operator's start point as a planner hint. A point that is not a finite pair is
+// no hint at all (the planner then starts where it always did) rather than an error.
+std::optional<std::pair<double, double>> startHint(bool has_start_point, double x, double y)
+{
+  if (!has_start_point || !std::isfinite(x) || !std::isfinite(y))
+  {
+    return std::nullopt;
+  }
+  return std::make_pair(x, y);
+}
+}  // namespace
+
+CoverageServer::LivePlanParams CoverageServer::readLivePlanParams()
+{
+  LivePlanParams live;
+  // chassis_safety_inset is how far INSIDE the recorded boundary the outermost
+  // headland ring's centerline sits; negative values are nonsensical (the
+  // on-the-line outward expansion is applied inside planBoustrophedon), so clamp
+  // at 0. See planCoverage for why there is deliberately no robot_width/2 floor.
+  live.effective_inset = std::max(get_parameter("chassis_safety_inset").as_double(), 0.0);
+  live.min_swath_length = get_parameter("min_swath_length").as_double();
+  // Drawn-obstacle margin. The clamp mirrors the launch-injection band so a stray
+  // `ros2 param set` cannot inflate holes past the field.
+  live.obstacle_margin = std::clamp(get_parameter("obstacle_margin").as_double(), 0.0, 1.0);
+  // Robot's minimum trackable turning radius — floors both the ring-corner
+  // fillets inside the planner and the turn-around connectors.
+  live.min_turning_radius = get_parameter("min_turning_radius").as_double();
+  // How many headland passes a turn-around connector may cross (issue #497).
+  live.connector_max_headland_passes =
+      static_cast<int>(get_parameter("connector_max_headland_passes").as_int());
+  // Perimeter/headland travel winding (#335): 0 = planner default, 1 = CW,
+  // 2 = CCW.
+  live.ring_direction = static_cast<int>(get_parameter("ring_direction").as_int());
+  // Dead-end boundary tongues narrower than the footprint are not planned.
+  live.footprint_width = 2.0 * std::max(0.0, get_parameter("footprint_half_width").as_double());
+  return live;
+}
+
 void CoverageServer::planCoverage()
 {
   const auto start_time = now();
@@ -451,12 +613,38 @@ void CoverageServer::planCoverage()
   try
   {
     // Geometry knobs read LIVE so they're `ros2 param set`-tunable between
-    // plans (field iteration without a node restart).
-    const double configured_inset = get_parameter("chassis_safety_inset").as_double();
-    const double min_swath_length = get_parameter("min_swath_length").as_double();
+    // plans (field iteration without a node restart). One shared reader with
+    // previewCoverage, so the GUI's line preview plans with exactly these.
+    // One planner run at a time: a GUI line preview (previewCoverage) and a real
+    // plan never run Fields2Cover/GDAL side by side.
+    const std::lock_guard<std::mutex> plan_lock(plan_mutex_);
+    const LivePlanParams live = readLivePlanParams();
+    const double min_swath_length = live.min_swath_length;
     // Perimeter/headland travel winding (#335): 0 = planner default, 1 = CW,
-    // 2 = CCW. Read live so it is field-tunable per plan.
-    const int ring_direction = static_cast<int>(get_parameter("ring_direction").as_int());
+    // 2 = CCW. Read live so it is field-tunable per plan. A goal may carry its
+    // own winding for ONE area (the behavior tree sets it from the area's
+    // per-area override); a goal that does not — every goal built before the
+    // field existed — plans with the live parameter, exactly as before. An
+    // unknown value is ignored rather than failing the plan or guessing.
+    // Where the route starts, if the operator chose (the outermost ring is then driven
+    // first, from that point). Without one, the planner starts where it always did.
+    const auto start_hint = startHint(goal->has_start_point, goal->start_x, goal->start_y);
+    int ring_direction = live.ring_direction;
+    if (goal->override_ring_direction)
+    {
+      if (goal->ring_direction >= 0 && goal->ring_direction <= 2)
+      {
+        ring_direction = goal->ring_direction;
+      }
+      else
+      {
+        RCLCPP_WARN(get_logger(),
+                    "plan_coverage: ignoring unknown per-area ring_direction %d, using the "
+                    "live parameter (%d)",
+                    goal->ring_direction,
+                    live.ring_direction);
+      }
+    }
     const double mow_angle_rad =
         (goal->mow_angle_deg < 0.0) ? -1.0 : goal->mow_angle_deg * M_PI / 180.0;
 
@@ -475,20 +663,44 @@ void CoverageServer::planCoverage()
     // guarantee holds through U-turns too (a turn no longer bulges op_width/2 past
     // the perimeter ring). Negative values are nonsensical (the on-the-line
     // outward expansion is applied inside planBoustrophedon), so clamp at 0.
-    const double effective_inset = std::max(configured_inset, 0.0);
+    const double effective_inset = live.effective_inset;
 
     // Drawn-obstacle margin, read live like the other geometry knobs. Clamp
     // mirrors the launch-injection band so a stray `ros2 param set` cannot
     // inflate holes past the field.
-    const double obstacle_margin =
-        std::clamp(get_parameter("obstacle_margin").as_double(), 0.0, 1.0);
+    const double obstacle_margin = live.obstacle_margin;
 
-    f2c::types::Cell cell = buildCellFromGoal(*goal, obstacle_margin);
+    // The stations come from map_server's latched snapshot. Planning without them
+    // would drive the blade through one, so a snapshot that never came fails the plan.
+    const auto keepouts = waitForDockKeepouts(kDockGeometryWait);
+    if (!keepouts)
+    {
+      result->success = false;
+      result->message =
+          "no map geometry from map_server yet (map edit in progress, or see its "
+          "~/planning_grid_error): cannot place the charging station";
+      RCLCPP_ERROR(get_logger(), "PlanCoverage: %s", result->message.c_str());
+      action_server_->terminate_current(result);
+      return;
+    }
+
+    f2c::types::Cell cell = buildCellFromGoal(*goal, *keepouts, obstacle_margin);
 
     // Robot's minimum trackable turning radius — floors both the ring-corner
     // fillets inside the planner and the turn-around connectors below. Read
     // live so it stays field-tunable per plan.
-    const double min_turning_radius = get_parameter("min_turning_radius").as_double();
+    const double min_turning_radius = live.min_turning_radius;
+    // How many headland passes a turn-around connector may cross (issue
+    // #497), read live like the other connector geometry knobs.
+    const int connector_max_headland_passes = live.connector_max_headland_passes;
+
+    // Pivot joins and pivot corners: the sweep is tested against the RECORDED geometry. Built
+    // before the plan because the ring stage leaves a corner SHARP where the robot will pivot.
+    const PivotJoinLimits pivot_limits =
+        makePivotLimits(*goal,
+                        *keepouts,
+                        get_parameter("pivot_sweep_radius").as_double(),
+                        get_parameter("boundary_soft_margin").as_double());
 
     const auto t_plan0 = now();
     BoustrophedonPlan plan = planBoustrophedon(cell,
@@ -499,7 +711,12 @@ void CoverageServer::planCoverage()
                                                mow_angle_rad,
                                                min_swath_length,
                                                ring_direction,
-                                               min_turning_radius);
+                                               min_turning_radius,
+                                               goal->perpendicular,
+                                               connector_max_headland_passes,
+                                               start_hint,
+                                               live.footprint_width,
+                                               &pivot_limits);
     const double plan_ms = 1e3 * (now() - t_plan0).seconds();
 
     // Instrumentation (no behaviour change): surface every piece the planner
@@ -574,16 +791,11 @@ void CoverageServer::planCoverage()
       result->segment_types.push_back(PlanCoverage::Result::SEGMENT_SWATH);
     }
 
-    // full_path = ONE CONTINUOUS route. buildContinuousPath connects the rings +
-    // swaths with forward turn-around arcs (looping into the already-mowed
-    // headland side), producing a single CUSP-FREE, in-bounds polyline. MPPI
-    // follows this without the bimodal "dither/spin" it does at sharp ~180°
-    // reversals, and keeps its dynamic obstacle avoidance; the backported
-    // arc-length MPPI fix tracks the arcs cleanly. Re-mowing on the turn loops
-    // is accepted. Cusp-free + in-bounds are GUARANTEED by test_coverage_planning
-    // (CoverageContinuousPath) on the real recorded area. The discrete
-    // result->segments above are kept for the GUI / resume bookkeeping; the BT
-    // drives full_path.
+    // The execution path connects rings and swaths with forward turn-around
+    // arcs that loop into the already-mowed headland. Any join that cannot be
+    // made continuous at the configured radius is split below for a blade-off
+    // Nav2 reorientation. The discrete result->segments above remain available
+    // for GUI display and resume bookkeeping.
     std::vector<std::pair<double, double>> outer;
     outer.reserve(goal->outer_boundary.points.size());
     for (const auto& p : goal->outer_boundary.points)
@@ -599,34 +811,60 @@ void CoverageServer::planCoverage()
     // toward the operator boundary, an excursion that grew with the turn radius
     // while base_link stayed inside (so the map_server soft-boundary monitor never
     // fired). Bound and VERIFY against the clearance ring; fall back to
-    // safe_boundary, then the raw boundary, only if it degenerated.
+    // safe_boundary, then the raw boundary, only if it degenerated. ALWAYS
+    // ring 0 — never moved by connector_max_headland_passes (see
+    // plan.connector_clearance_boundary's field doc).
     const std::vector<std::pair<double, double>>& connector_boundary =
         plan.connector_clearance_boundary.size() >= 3 ? plan.connector_clearance_boundary
         : plan.safe_boundary.size() >= 3              ? plan.safe_boundary
                                                       : outer;
+    // Tighter envelope for MAINLAND SWATH-TO-SWATH U-turns only (issue #497),
+    // populated by planBoustrophedon only when connector_max_headland_passes
+    // actually restricts something. Empty otherwise, in which case
+    // buildContinuousSubPaths falls back to connector_boundary for every
+    // join — see its swath_turn_boundary parameter doc.
+    const std::vector<std::pair<double, double>> no_swath_override;
+    const std::vector<std::pair<double, double>>& swath_turn_boundary =
+        plan.swath_turn_envelope.size() >= 3 ? plan.swath_turn_envelope : no_swath_override;
     // Nominal turn-around arc radius (m), read live. Smaller => compact U-turns
     // instead of big teardrop loops; floored at min_turning_radius by
     // buildConnector. See the connector_turn_radius declaration for the tuning
     // trade-off.
     const double connector_turn_radius = get_parameter("connector_turn_radius").as_double();
+    // Gate on the plan's ACTUAL resolved ring count (plan.n_headland_passes),
+    // not the raw num_headland_passes_ config: in AUTO (num_headland_passes_
+    // == 0) the limit still applies against the DERIVED ring count, and the
+    // old `< num_headland_passes_` comparison never fired there, silently
+    // hiding the no-turn-zone from the log in the AUTO case.
+    if (connector_max_headland_passes > 0 && connector_max_headland_passes < plan.n_headland_passes)
+    {
+      RCLCPP_INFO(get_logger(),
+                  "PlanCoverage: turn-around connectors limited to %d of %d headland pass(es) "
+                  "(issue #497) — the outermost %d ring(s) are a no-turn zone",
+                  connector_max_headland_passes,
+                  plan.n_headland_passes,
+                  plan.n_headland_passes - connector_max_headland_passes);
+    }
     constexpr double kConnectorStep = 0.03;  // connector densify step (m)
-    // Build the plan as one or more HOLE-FREE continuous sub-paths. A single
-    // forward turn-around connector can't route around a large interior hole, so
-    // the path breaks where it would otherwise cross one; the BT drives each
-    // sub-path with MPPI and bridges the gaps with a blade-off Nav2 transit that
-    // routes around the obstacle (issue #333). full_path is their concatenation
-    // (GUI viz); drivable_subpaths is what the BT follows.
+    // Build one or more hole-free, heading-continuous sub-paths. The path breaks
+    // at obstacle crossings and at any zero-radius fallback; the BT bridges each
+    // boundary with a blade-off Nav2 transit. full_path is their concatenation
+    // for GUI visualisation; drivable_subpaths is what the BT follows.
     const auto t_subpaths0 = now();
     // connector_stats is pure visibility (issue #499): it records how each
-    // segment join resolved — a real turn-around arc, a straight blind
-    // connector driven blade-on, or a sub-path split. See ConnectorStats.
+    // segment join resolved — a real turn-around arc, an aligned straight
+    // connector, or a blade-off sub-path split. See ConnectorStats.
     mowgli_coverage::ConnectorStats connector_stats;
     const auto subpaths = buildContinuousSubPaths(plan,
                                                   connector_boundary,
                                                   connector_turn_radius,
                                                   min_turning_radius,
                                                   kConnectorStep,
-                                                  &connector_stats);
+                                                  &connector_stats,
+                                                  swath_turn_boundary,
+                                                  pivot_limits,
+                                                  /*pin_first_subpath=*/start_hint.has_value() &&
+                                                      !plan.rings.empty());
     const double subpaths_ms = 1e3 * (now() - t_subpaths0).seconds();
 
     result->full_path.header = header;
@@ -651,22 +889,22 @@ void CoverageServer::planCoverage()
     // connector excursion is op_width/2 (~0.08 m) or more, well above it.
     constexpr double kBoundarySlackM = 0.05;
     const auto t_verify0 = now();
+    std::size_t pivot_corners = 0;
     for (const auto& sub : subpaths)
     {
       nav_msgs::msg::Path spath;
       spath.header = header;
+      // Pose yaws per the pivot corner contract: a corner's first pose keeps the
+      // incoming heading, its twin carries the outgoing one (pathHeadings).
+      const std::vector<double> yaws = pathHeadings(sub);
       for (std::size_t i = 0; i < sub.size(); ++i)
       {
         const double x = sub[i].first;
         const double y = sub[i].second;
-        double yaw = 0.0;
-        if (i + 1 < sub.size())
+        const double yaw = yaws[i];
+        if (i > 0 && sub[i] == sub[i - 1])
         {
-          yaw = std::atan2(sub[i + 1].second - y, sub[i + 1].first - x);
-        }
-        else if (i > 0)
-        {
-          yaw = std::atan2(y - sub[i - 1].second, x - sub[i - 1].first);
+          ++pivot_corners;
         }
         if (i > 0)
         {
@@ -704,10 +942,14 @@ void CoverageServer::planCoverage()
         }
         // Sub-paths are split so none crosses a hole; a residual pose inside one
         // means even a straight fallback couldn't be avoided (degenerate
-        // geometry) — surface it as the #333 safety residual.
+        // geometry) — surface it as the #333 safety residual. A pose ON the hole
+        // ring is not inside it: with the headland rings off F2C clips the swath
+        // ends exactly there, where ray casting is ambiguous (the 2026-09-21
+        // lawn: 35 false "inside" ends, 0 beyond 1 mm).
+        constexpr double kOnHoleEdgeM = 0.001;
         for (const auto& hole : plan.safe_holes)
         {
-          if (pointInRing(x, y, hole))
+          if (pointInRing(x, y, hole) && distanceToRing(x, y, hole) > kOnHoleEdgeM)
           {
             ++in_hole;
             break;
@@ -740,20 +982,24 @@ void CoverageServer::planCoverage()
     // A/B'ing a radius sees it without turning on debug logging.
     if (connector_stats.attempted > 0)
     {
-      const std::size_t fallbacks = connector_stats.straight_kept + connector_stats.split;
-      const double fallback_pct =
-          100.0 * static_cast<double>(fallbacks) / static_cast<double>(connector_stats.attempted);
+      const double attempted = static_cast<double>(connector_stats.attempted);
+      const std::size_t fallbacks =
+          connector_stats.straight_kept + connector_stats.pivot + connector_stats.split;
+      const double fallback_pct = 100.0 * static_cast<double>(fallbacks) / attempted;
+      const double split_pct = 100.0 * static_cast<double>(connector_stats.split) / attempted;
       // Same text either way; only the severity changes, so a routine plan stays
-      // at INFO and a plan that is mostly straight joins is impossible to miss.
-      if (fallback_pct >= kConnectorFallbackWarnPct)
+      // at INFO and a plan that is mostly blade-off transits is impossible to miss.
+      if (connectorSplitRateWarns(connector_stats))
       {
         RCLCPP_WARN(get_logger(),
                     MOWGLI_CONNECTOR_STATS_FMT,
                     connector_stats.attempted,
                     connector_stats.arc,
                     connector_stats.straight_kept,
+                    connector_stats.pivot,
                     connector_stats.split,
                     fallback_pct,
+                    split_pct,
                     connector_turn_radius,
                     min_turning_radius);
       }
@@ -764,11 +1010,31 @@ void CoverageServer::planCoverage()
                     connector_stats.attempted,
                     connector_stats.arc,
                     connector_stats.straight_kept,
+                    connector_stats.pivot,
                     connector_stats.split,
                     fallback_pct,
+                    split_pct,
                     connector_turn_radius,
                     min_turning_radius);
       }
+    }
+    if (connector_stats.pivot > 0)
+    {
+      RCLCPP_INFO(get_logger(),
+                  "PlanCoverage: %zu pivot join(s) kept blade-on — %zu in-place pivot corner(s) "
+                  "(sweep radius %.3f m within the recorded boundary + %.3f m soft band, clear "
+                  "of %zu drawn obstacle(s))",
+                  connector_stats.pivot,
+                  pivot_corners,
+                  pivot_limits.sweep_radius,
+                  pivot_limits.boundary_margin,
+                  pivot_limits.recorded_obstacles.size());
+    }
+    else if (pivot_limits.sweep_radius <= 0.0 && connector_stats.split > 0)
+    {
+      RCLCPP_INFO(get_logger(),
+                  "PlanCoverage: pivot joins disabled (pivot_sweep_radius not injected) — every "
+                  "join that fits no turn-around arc is split");
     }
     if (result->drivable_subpaths.size() > 1)
     {
@@ -849,6 +1115,210 @@ void CoverageServer::planCoverage()
     result->message = e.what();
     action_server_->terminate_current(result);
   }
+}
+
+void CoverageServer::previewObstacleClearance(
+    const std::shared_ptr<rmw_request_id_s> /*request_header*/,
+    const std::shared_ptr<mowgli_interfaces::srv::PreviewObstacleClearance::Request> request,
+    std::shared_ptr<mowgli_interfaces::srv::PreviewObstacleClearance::Response> response)
+{
+  // Same clamp as planCoverage's live read: a stray `ros2 param set` cannot
+  // make the preview claim a margin bigger than any real plan would ever use.
+  const double obstacle_margin = std::clamp(get_parameter("obstacle_margin").as_double(), 0.0, 1.0);
+  response->obstacle_margin_m = obstacle_margin;
+  response->buffered.reserve(request->obstacles.size());
+
+  for (const auto& obstacle : request->obstacles)
+  {
+    f2c::types::LinearRing ring;
+    for (const auto& p : obstacle.points)
+    {
+      ring.addPoint(f2c::types::Point(p.x, p.y));
+    }
+    // bufferRingOutward is the EXACT function buildCellFromGoal grows every
+    // drawn-obstacle hole with for a real plan — reused here, not
+    // reimplemented, so the preview can never drift from what planning
+    // actually does.
+    const f2c::types::LinearRing grown = bufferRingOutward(dedupClosedRing(ring), obstacle_margin);
+
+    geometry_msgs::msg::Polygon out;
+    out.points.reserve(grown.size());
+    for (std::size_t i = 0; i < grown.size(); ++i)
+    {
+      const auto p = grown.getGeometry(i);
+      geometry_msgs::msg::Point32 pt;
+      pt.x = static_cast<float>(p.getX());
+      pt.y = static_cast<float>(p.getY());
+      out.points.push_back(pt);
+    }
+    response->buffered.push_back(std::move(out));
+  }
+}
+
+void CoverageServer::previewCoverage(
+    const std::shared_ptr<rmw_request_id_s> /*request_header*/,
+    const std::shared_ptr<mowgli_interfaces::srv::PreviewCoverage::Request> request,
+    std::shared_ptr<mowgli_interfaces::srv::PreviewCoverage::Response> response)
+{
+  try
+  {
+    const std::lock_guard<std::mutex> plan_lock(plan_mutex_);
+    const LivePlanParams live = readLivePlanParams();
+
+    // < 0 asks for whatever a real plan would use right now.
+    const int ring_direction =
+        request->ring_direction < 0 ? live.ring_direction : request->ring_direction;
+    if (ring_direction > 2)
+    {
+      response->success = false;
+      response->message =
+          "ring_direction must be 0 (planner default), 1 (clockwise) or 2 (counter-clockwise)";
+      return;
+    }
+
+    // A PlanCoverage goal is only the carrier here: buildCellFromGoal and
+    // planBoustrophedon are the exact calls planCoverage makes, so the preview
+    // cannot drift from what a real plan produces.
+    mowgli_interfaces::action::PlanCoverage::Goal goal;
+    goal.outer_boundary = request->outer_boundary;
+    goal.obstacles = request->obstacles;
+    goal.mow_angle_deg = request->mow_angle_deg;
+    goal.perpendicular = request->perpendicular;
+    const double mow_angle_rad =
+        (goal.mow_angle_deg < 0.0) ? -1.0 : goal.mow_angle_deg * M_PI / 180.0;
+
+    const auto keepouts = dockKeepouts();
+    if (!keepouts)
+    {
+      response->success = false;
+      response->message =
+          "no map geometry from map_server yet (map edit in progress, or see its "
+          "~/planning_grid_error): cannot place the charging station";
+      return;
+    }
+    const f2c::types::Cell cell = buildCellFromGoal(goal, *keepouts, live.obstacle_margin);
+    const PivotJoinLimits preview_pivot_limits =
+        makePivotLimits(goal,
+                        *keepouts,
+                        get_parameter("pivot_sweep_radius").as_double(),
+                        get_parameter("boundary_soft_margin").as_double());
+    const BoustrophedonPlan plan =
+        planBoustrophedon(cell,
+                          operation_width_,
+                          default_headland_width_,
+                          num_headland_passes_,
+                          live.effective_inset,
+                          mow_angle_rad,
+                          live.min_swath_length,
+                          ring_direction,
+                          live.min_turning_radius,
+                          goal.perpendicular,
+                          live.connector_max_headland_passes,
+                          startHint(request->has_start_point, request->start_x, request->start_y),
+                          live.footprint_width,
+                          &preview_pivot_limits);
+
+    if (plan.rings.empty() && plan.swaths.empty())
+    {
+      response->success = false;
+      response->message = "field too small after insets (chassis_safety_inset=" +
+                          std::to_string(live.effective_inset) + "m)";
+      return;
+    }
+
+    const CoveragePreview preview = summarisePlanForPreview(plan);
+    auto to_polygon = [](const std::vector<std::pair<double, double>>& pts)
+    {
+      geometry_msgs::msg::Polygon polygon;
+      polygon.points.reserve(pts.size());
+      for (const auto& pt : pts)
+      {
+        geometry_msgs::msg::Point32 p;
+        p.x = static_cast<float>(pt.first);
+        p.y = static_cast<float>(pt.second);
+        polygon.points.push_back(p);
+      }
+      return polygon;
+    };
+    response->rings.reserve(preview.rings.size());
+    for (const auto& ring : preview.rings)
+    {
+      response->rings.push_back(to_polygon(ring));
+    }
+    response->swaths.reserve(preview.swaths.size());
+    for (const auto& swath : preview.swaths)
+    {
+      response->swaths.push_back(to_polygon({swath.first, swath.second}));
+    }
+    response->mow_angle_deg = preview.swath_angle_deg;
+    response->headland_passes = preview.headland_passes;
+    response->ring_direction = ring_direction;
+    response->planned_fraction = preview.planned_fraction;
+    response->field_area_m2 = preview.field_area_m2;
+    response->dropped_pieces = static_cast<uint32_t>(preview.dropped_pieces);
+    // Where the route really starts: the outermost ring's first point, which is the
+    // operator's start point snapped onto that ring. With the rings off there is no
+    // ring to start on, so the hint does nothing and the route starts at the first swath.
+    response->start_adjustable = !plan.rings.empty();
+    if (!plan.rings.empty() && !plan.rings.front().empty())
+    {
+      response->start_x = plan.rings.front().front().first;
+      response->start_y = plan.rings.front().front().second;
+    }
+    else if (!plan.swaths.empty())
+    {
+      response->start_x = plan.swaths.front().first.first;
+      response->start_y = plan.swaths.front().first.second;
+    }
+    response->success = true;
+  }
+  catch (const std::exception& e)
+  {
+    RCLCPP_WARN(get_logger(), "preview_coverage: %s", e.what());
+    response->success = false;
+    response->message = e.what();
+  }
+}
+
+void CoverageServer::correctRecordedObstacle(
+    const std::shared_ptr<rmw_request_id_s> /*request_header*/,
+    const std::shared_ptr<mowgli_interfaces::srv::CorrectRecordedObstacle::Request> request,
+    std::shared_ptr<mowgli_interfaces::srv::CorrectRecordedObstacle::Response> response)
+{
+  // Raw physical half-width ONLY — no +0.05 m footprint margin, no
+  // obstacle_margin. Those are planning clearances; this corrects a
+  // RECORDING for where the chassis edge actually was, so adding either
+  // would erode past the true physical surface the operator traced.
+  const double half_width = robot_width_ / 2.0;
+
+  f2c::types::LinearRing ring;
+  for (const auto& p : request->polygon.points)
+  {
+    ring.addPoint(f2c::types::Point(p.x, p.y));
+  }
+  const f2c::types::LinearRing corrected = erodeRingInward(dedupClosedRing(ring), half_width);
+
+  if (corrected.size() < 3)
+  {
+    response->success = false;
+    response->message = "Obstacle collapsed once corrected for the chassis half-width (" +
+                        std::to_string(half_width) +
+                        " m) — it was recorded too small/thin to exist once the extra "
+                        "recording margin is removed. Re-record it, driving a wider loop.";
+    RCLCPP_WARN(get_logger(), "correct_recorded_obstacle: %s", response->message.c_str());
+    return;
+  }
+
+  response->corrected.points.reserve(corrected.size());
+  for (std::size_t i = 0; i < corrected.size(); ++i)
+  {
+    const auto p = corrected.getGeometry(i);
+    geometry_msgs::msg::Point32 pt;
+    pt.x = static_cast<float>(p.getX());
+    pt.y = static_cast<float>(p.getY());
+    response->corrected.points.push_back(pt);
+  }
+  response->success = true;
 }
 
 }  // namespace mowgli_coverage

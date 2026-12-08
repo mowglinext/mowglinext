@@ -6,12 +6,12 @@
 | Task | Start here |
 |------|------------|
 | Build the workspace (devcontainer) | `ros2/Makefile` `build-full` / `build-pkg PKG=x` / `build-dev` → `ros2/scripts/build.sh` (env `BUILD_TYPE`, `PACKAGES`, `PACKAGES_MODE=up-to\|select`, L51-83) |
-| Control which package roots colcon sees | `ros2/scripts/sync_workspace_packages.sh` — globs `ros2/src/mowgli_*/` (L129), links `fusion_graph` (L175-177), `tools/motor` as `mowgli_tools` (L179-180), `opennav_coverage_msgs`, `universal_gnss_ros2`; `--print-base-paths` feeds build/test |
+| Control which package roots colcon sees | `ros2/scripts/sync_workspace_packages.sh` — globs `ros2/src/mowgli_*/` (L129), links `fusion_graph` (L175-177), `tools/motor` as `mowgli_tools` (L179-180), `opennav_coverage_msgs`, `universal_gnss_msgs`, and `universal_gnss_ros2`; `--print-base-paths` feeds build/test |
 | Run unit tests | `make test` → `ros2/scripts/test.sh` (`PACKAGES` env; requires `/ros2_ws/install/setup.bash`) |
 | Run headless Webots sim / E2E | `ros2/Makefile` `sim` (L81), `e2e-test` (L91), `e2e-test-no-lidar` (L111); harnesses `ros2/src/e2e_test.py`, `ros2/src/e2e_test_no_lidar.py` |
 | Sim will not start ("Failed to find a free participant", Webots IPC socket) | `ros2/scripts/sim-stop.sh` — SIGINT `ros2 launch`, kills Webots + node stragglers, wipes `/dev/shm/cyclone*`, `/tmp/webots/*` (L60-64) |
 | Change the production image | `ros2/Dockerfile` stage table below; `.github/workflows/ros2-docker.yml` builds target `runtime` for amd64+arm64 |
-| Bump GTSAM / Fields2Cover / ublox_dgnss pins | `ros2/Dockerfile` L13-129 (GTSAM 4.3a1, F2C v2.0.0 + v3 @ `884d895`) and L142-168 (`UBLOX_DGNSS_REF/SHA`) **and** the mirrored recipes in `.github/workflows/ros2-ci.yml` (GTSAM + F2C cache keys) |
+| Bump GTSAM / Fields2Cover / ublox_dgnss pins | `ros2/Dockerfile` L13-129 (GTSAM 4.3a1, F2C **v3 only** @ `884d895` — the v2.0.0 stage was removed entirely by the Lyrical migration, commit `7035a236`) and L142-168 (`UBLOX_DGNSS_REF/SHA`) **and** the mirrored recipes in `.github/workflows/ros2-ci.yml` (GTSAM + F2C cache keys) |
 | Add a new ROS package to the image | `ros2/Dockerfile` deps-stage `COPY … package.xml/CMakeLists.txt` list (L297-340); the sync script picks up `mowgli_*` automatically, non-`mowgli_*` names need an explicit link (see `fusion_graph`, L175-177) |
 | Format C++ | `make format` / `ros2/scripts/format.sh [--check]` (clang-format 18, style `ros2/.clang-format`, skips `opennav_coverage`); CI = `git-clang-format-18` on changed lines vs `origin/main` |
 | Lint C++ | `make lint` (cppcheck `--enable=all` + cpplint with `ros2/CPPLINT.cfg`); CI cppcheck is report-only on changed files |
@@ -26,8 +26,9 @@
 | GNSS receiver hardware probes | `ros2/scripts/f9p_set_nav_prio.py`, `serial_latency_probe.py` (u-blox F9P over `/dev/ttyACM0`), `unicore_signalgroup_benchmark.py --host … ` (UM982 over SSH) |
 | Foxglove panels for the sim | `ros2/foxglove/mowgli_sim.json` (copied to `/ros2_ws/foxglove/` in the simulation stage, Dockerfile L552) |
 | Bare-metal (non-Docker) robot deploy | `ros2/systemd/mowgli.service` + `make deploy` / `make backup-maps` (`ROBOT_HOST`, `ROBOT_USER`) |
-| Submodule pins | `.gitmodules` (`universal-gnss` → `mowglinext` fork, branch `main`; `opennav_coverage` → upstream `main`) |
-| Container startup env | `ros2/scripts/ros2_entrypoint.sh` (sources kilted + `/opt/ublox_msgs` + `/ros2_ws/install`) |
+| Submodule pins | `.gitmodules` (`universal-gnss` → `https://github.com/Pepeuch/universal-gnss.git`, pinned by the MowgliNext gitlink to validated release commits; current pin `v0.7.4-rc5`; `opennav_coverage` → upstream `main`) |
+| Container startup env | `ros2/scripts/ros2_entrypoint.sh` (sources lyrical + `/opt/ublox_msgs` + `/ros2_ws/install`) |
+| Overlay library wins at runtime (#1121) | `ros2/scripts/check_vendor_overlay.sh` — run through the entrypoint in the runtime stage; fails the image build if a Nav2 consumer resolves an `/opt/lyrical_vendor`-overridden DSO (e.g. the #1058 `libnav2_costmap_2d_core.so`) to `/opt/ros/lyrical/lib`. Never preset `LD_LIBRARY_PATH`/`AMENT_PREFIX_PATH`/`CMAKE_PREFIX_PATH` to the overlay with `ENV` in `base`: ROS sourced afterwards then shadows it |
 
 ## Files
 | File | Lines | Purpose |
@@ -36,7 +37,7 @@
 | `ros2/README.md` | 912 | Stack reference for the ROS2 workspace (architecture, packages, TF tree, topic/service table, build + Docker + launch docs) |
 | `ros2/Makefile` | 179 | Devcontainer entry: build/test/sim/e2e/docker/lint/format/deploy targets; `DEV_PACKAGES` default L9 |
 | `ros2/Dockerfile` | 559 | Production multi-stage image (10 stages, see Runtime surface); build context = **repo root** |
-| `ros2/Dockerfile.dev` | 173 | Orphaned dev image (header says Jazzy/Gazebo, installs `ros-kilted-slam-toolbox` L47 + `ros-kilted-ros-gz-sim` L71); context = `ros2/`; no compose/CI consumer |
+| `ros2/Dockerfile.dev` | — | Removed in the Lyrical migration (#602); the development image is `.devcontainer/Dockerfile` |
 | `ros2/CPPLINT.cfg` | 3 | cpplint filters (`-whitespace/newline,-runtime/string,-build/namespaces,-build/include_order`), linelength 100 |
 | `.gitmodules` | 15 | Two submodule pins + the issue #395 fork rationale comment |
 | `ros2/systemd/mowgli.service` | 54 | Bare-metal unit: `User=pi`, `WorkingDirectory=/opt/mowgli_ros2`, `ExecStart=/opt/mowgli_ros2/scripts/ros2_entrypoint.sh ros2 launch mowgli_bringup mowgli.launch.py`, `ROS_DOMAIN_ID=42`, `KillSignal=SIGINT` |
@@ -49,7 +50,7 @@
 | `ros2/scripts/build.sh` | 98 | `colcon build --symlink-install` over `sync_workspace_packages.sh --print-base-paths`; cwd fixed to `/ros2_ws` |
 | `ros2/scripts/test.sh` | 80 | `colcon test --return-code-on-test-failure` + `colcon test-result --verbose` |
 | `ros2/scripts/sync_workspace_packages.sh` | 201 | Symlinks package roots into `/ros2_ws/src`; `INCLUDE_OPENNAV_COVERAGE_STACK=1`, `UNIVERSAL_GNSS_PATH`, `MONOREPO_ROOT`, `WORKSPACE_ROOT` env |
-| `ros2/scripts/ros2_entrypoint.sh` | 35 | Image ENTRYPOINT; hardcodes `/opt/ros/kilted/setup.bash` (L15) |
+| `ros2/scripts/ros2_entrypoint.sh` | 35 | Image ENTRYPOINT; hardcodes `/opt/ros/lyrical/setup.bash` (L15) |
 | `ros2/scripts/start_vnc.sh` | 64 | TigerVNC `:1` + noVNC `6080` + `sim_full_system.launch.py headless:=false`; compose `simulation-gui` command |
 | `ros2/scripts/start_dev_sim.sh` | 79 | `Dockerfile.dev`-only entry: first-run `build.sh`, VNC, `LAUNCH_FILE`/`LAUNCH_ARGS` env; echoes non-existent `make dev-*` targets (L63-66) |
 | `ros2/scripts/sim-stop.sh` | 66 | Graceful-then-SIGKILL stop of `ros2 launch`, Webots, listed node executables; DDS shm + Webots IPC cleanup |
@@ -96,7 +97,7 @@
 | `test` / `clean` | `./scripts/test.sh` / `rm -rf build/ install/ log/` |
 | `sim-stop` | `scripts/sim-stop.sh` |
 | `sim` | `sim-stop` then `ros2 launch mowgli_bringup sim_full_system.launch.py headless:=true use_rviz:=false` with `DISPLAY=:99` |
-| `e2e-test` | `sim-stop build` → launch sim in background → `sleep 90` → `python3 src/e2e_test.py` → kill + `sim-stop`, exits with the test's code |
+| `e2e-test` | `sim-stop build` → launch sim in background → poll `ros2/scripts/wait_for_nav2_active.sh` for Nav2 lifecycle-active (kills sim, exits 1 on timeout — commit `09cbad2b`, replacing a fixed `sleep 90`) → `python3 src/e2e_test.py` → kill + `sim-stop`, exits with the test's code |
 | `e2e-test-no-lidar` | same with `use_lidar:=false simulate_gps_degradation:=false` and `src/e2e_test_no_lidar.py` |
 | `docker` / `docker-sim` | `docker build --target runtime\|simulation -t mowgli-ros2[-sim]:latest .` (context `ros2/` — **wrong context**, see Pitfalls) |
 | `lint` / `format` / `format-check` | cppcheck + cpplint / `clang-format -i` / `--dry-run --Werror` over `src/` (**includes** `opennav_coverage`, unlike `format.sh`) |
@@ -106,16 +107,15 @@
 ### Docker image stages (`ros2/Dockerfile`, context = repo root; compose files use `context: ..`, CI uses `context: .`)
 | Stage | Line | From | Contents |
 |-------|------|------|----------|
-| `gtsam-builder` | 13 | `ros:kilted-ros-base` | GTSAM 4.3a1 from source → `/opt/gtsam` |
-| `fields2cover-builder` | 50 | ros base | F2C v2.0.0 → `/opt/fields2cover-200` (kept on disk as revert fallback, NOT ldconfig'd) |
-| `fields2cover-v3-builder` | 91 | ros base | F2C v3 @ `884d895b…` + `<iomanip>` patch → `/opt/fields2cover-300` |
+| `gtsam-builder` | 13 | `ros:lyrical-ros-base` | GTSAM 4.3a1 from source → `/opt/gtsam` |
+| `fields2cover-v3-builder` | 72 | ros base | F2C v3 @ `884d895b…` + `<iomanip>` patch → `/opt/fields2cover-300`. The F2C v2.0.0 stage (`fields2cover-builder` → `/opt/fields2cover-200`) was removed entirely by the Lyrical migration (commit `7035a236`) — there is no v2 tree on disk any more |
 | `ublox-msgs-builder` | 142 | ros base | `ublox_ubx_msgs` + `ublox_ubx_interfaces` from `cedbossneo/ublox_dgnss` (`UBLOX_DGNSS_SHA=5e1d0cf…`) → `/opt/ublox_msgs` (schema resolution for foxglove_bridge only) |
-| `base` | 171 | ros base | apt runtime deps (Nav2, twist_mux, BT.CPP, grid_map, foxglove-bridge, rtcm-msgs, opennav-docking, Cyclone DDS, ortools, python3-websockets), GTSAM + both F2C trees copied, ldconfig **only** `/opt/fields2cover-300/lib` (L275); L175-178 forces apt IPv4 (marked LOCAL-ONLY) |
+| `base` | 171 | ros base | apt runtime deps (Nav2, twist_mux, BT.CPP, grid_map, foxglove-bridge, rtcm-msgs, opennav-docking, Cyclone DDS, ortools, python3-websockets), GTSAM + the single F2C v3 tree copied, ldconfig'd (L298-299); L175-178 forces apt IPv4 (marked LOCAL-ONLY) |
 | `deps` | 282 | base | colcon/rosdep; COPY of every package's `package.xml`+`CMakeLists.txt` (incl. `opennav_coverage_msgs`, `external/universal-gnss/gnss_ros2`, `tools/motor` → `src/mowgli_tools`); `rosdep install … \|\| true` |
 | `build-interfaces` | 357 | deps | `mowgli_interfaces` only (cache layer) |
 | `build` | 374 | build-interfaces | COPY `ros2/src/` + `tools/motor/`; `touch` COLCON_IGNORE in the 5 upstream `opennav_coverage` subpackages (L387-392); `colcon build -DBUILD_TESTING=OFF --parallel-workers 2` (L404-410); `colcon test -L gtest … \|\| true` (non-blocking, L416-419) |
 | `runtime` | 425 | base | `install/` from build, `/opt/ublox_msgs`, launch+config dirs re-COPYed, `RMW_IMPLEMENTATION=rmw_cyclonedds_cpp`, entrypoint (L466), `mow_session_monitor.py` → `/ros2_ws/scripts/` (L471); `CMD ros2 launch mowgli_bringup mowgli.launch.py` (L475) |
-| `simulation` | 487 | runtime | Webots R2025a (amd64 only, `TARGETARCH` guard), xvfb, TigerVNC/noVNC/openbox, `ros-kilted-webots-ros2`, `is_wsl()` patch, CRLF fix, `start_vnc.sh`, `foxglove/`; `EXPOSE 8765 6080`; `CMD sim_full_system.launch.py headless:=true use_rviz:=false` (L559) |
+| `simulation` | 487 | runtime | Webots R2025a (amd64 only, `TARGETARCH` guard), xvfb, TigerVNC/noVNC/openbox, `webots_ros2` built from a pinned source revision, `is_wsl()` patch, CRLF fix, `start_vnc.sh`, `foxglove/`; `EXPOSE 8765 6080`; `CMD sim_full_system.launch.py headless:=true use_rviz:=false` (L559) |
 
 ### Who runs what
 - `install/compose/docker-compose.base.yml` service `mowgli` (container `mowgli-ros2`, image `${MOWGLI_ROS2_IMAGE}`) overrides CMD with `ros2 launch mowgli_bringup full_system.launch.py enable_foxglove:=${ENABLE_FOXGLOVE:-true}`; mounts `mowgli_maps:/ros2_ws/maps`, `./docker/config/mowgli:/ros2_ws/config`.
@@ -126,7 +126,7 @@
 ### CI (`.github/workflows/`)
 | Job (`ros2-ci.yml`) | Gate | What |
 |------|------|------|
-| `changes` | — | path filter as a job gate (`ros2/**`, `tools/motor/**`, `install/config/mowgli/**`, the workflow) so the required check always reports |
+| `changes` | — | path filter as a job gate (`ros2/**`, `.devcontainer/**`, `tools/motor/**`, `install/config/mowgli/**`, the workflow) so the required check always reports |
 | `config-drift` | hard | `python3 ros2/scripts/check_config_drift.py` + `pytest ros2/scripts/test_check_config_drift.py` |
 | `build-and-test` = **`Build & Test (ROS2 kilted)`** (required on `dev`) | hard | submodules recursive, `ln -s ../../tools/motor src/mowgli_tools`, cached GTSAM + F2C v3 source builds mirroring the Dockerfile, `touch` COLCON_IGNORE on the 5 opennav subpackages, `rosdep --skip-keys` them, `colcon build`/`colcon test`, `ros2 run mowgli_tools tune_drive_pid --help`, `full_system.launch.py --show-args` must NOT list `use_universal_gnss` |
 | `format-check` | hard | `git-clang-format-18 --style=file:ros2/.clang-format --diff <merge-base origin/main> -- ros2/src` (changed lines only) |
@@ -159,7 +159,7 @@ make build-full                           # or: make build-pkg PKG=mowgli_behavi
 make test                                 # or: PACKAGES="mowgli_behavior" ./scripts/test.sh
 make format-check && make lint            # ./scripts/format.sh --check is the CI-equivalent (skips opennav_coverage)
 make sim                                  # headless Webots; Foxglove ws://localhost:8765 (needs an X server on :99)
-make e2e-test                             # self-contained: sim-stop + build + sim + 90 s wait + src/e2e_test.py + sim-stop
+make e2e-test                             # self-contained: sim-stop + build + sim + Nav2-readiness poll + src/e2e_test.py + sim-stop
 make e2e-test-no-lidar                    # GPS-only variant, src/e2e_test_no_lidar.py (exit 1 on FAIL)
 python3 -m pytest -q ros2/scripts/test_check_config_drift.py && python3 ros2/scripts/check_config_drift.py   # from repo root, PyYAML only
 python3 ros2/scripts/compute_nav2_params.py --compare --overlay lidar --robot-yaml ros2/src/mowgli_bringup/config/mowgli_robot.yaml
@@ -167,7 +167,7 @@ docker build -f ros2/Dockerfile --target runtime -t mowgli-ros2 .    # from repo
 docker compose -f docker/docker-compose.simulation.yaml up dev-sim   # then: exec dev-sim bash -c "source /ros2_ws/install/setup.bash && python3 /ros2_ws/src/e2e_test.py"
 ```
 - Test files in this area: `ros2/scripts/test_check_config_drift.py` (pytest; pins the three drift checks + that the committed yaml pair is clean). The E2E harnesses are not colcon tests; nothing in CI runs them. Package unit tests live in each package (`colcon test`, run by `Build & Test (ROS2 kilted)`); the Docker `build` stage runs them non-blocking.
-- Diagnostic scripts on the real robot: `docker cp ros2/scripts/diagnostics/X.py mowgli-ros2:/tmp/ && docker exec mowgli-ros2 bash -c 'source /opt/ros/kilted/setup.bash && source /ros2_ws/install/setup.bash && python3 /tmp/X.py'` (`ros2/scripts/diagnostics/README.md`).
+- Diagnostic scripts on the real robot: `docker cp ros2/scripts/diagnostics/X.py mowgli-ros2:/tmp/ && docker exec mowgli-ros2 bash -c 'source /opt/ros/lyrical/setup.bash && source /ros2_ws/install/setup.bash && python3 /tmp/X.py'` (`ros2/scripts/diagnostics/README.md`).
 
 ## Change coupling — "if you change X, also update Y"
 - **GTSAM / F2C v3 pin or cmake flags** in `ros2/Dockerfile` ↔ the same recipe + cache keys (`gtsam-4.3a1-…`, `f2c-3.0.0-884d895-…`) in `.github/workflows/ros2-ci.yml`, and `.devcontainer/Dockerfile` (mirrors stage 0). F2C install prefix ↔ `ros2/src/mowgli_coverage/CMakeLists.txt:42` (`find_package(Fields2Cover 3.0.0 … PATHS /opt/fields2cover-300)`).
@@ -184,13 +184,13 @@ docker compose -f docker/docker-compose.simulation.yaml up dev-sim   # then: exe
 
 ## Pitfalls
 - `make docker` / `make docker-sim` build with context `ros2/` (`docker build … .`, Makefile L133-143) but `ros2/Dockerfile` COPYs `ros2/src/…` and `tools/motor/…` relative to the **repo root** — they fail; build from the root (`-f ros2/Dockerfile .`) as `ros2-docker.yml` and the compose files do. Consequently `ros2/.dockerignore` is inert (no root `.dockerignore` exists) — `build/`, `install/`, `.git` are sent in the context.
-- `ros2/Dockerfile.dev` uses context `ros2/` (`COPY scripts/…`, L156-161), advertises Jazzy/Gazebo and `make dev-*` targets that do not exist in `ros2/Makefile`, and pulls `ros-kilted-slam-toolbox` + `ros-kilted-ros-gz-*`; no compose service or workflow builds it. Do not treat it as the devcontainer (that is `.devcontainer/Dockerfile`).
+- `ros2/Dockerfile.dev` no longer exists (removed in the Lyrical migration, #602); anything that still references it should point at `.devcontainer/Dockerfile`.
 - `ros2/Dockerfile` L178 (`Acquire::ForceIPv4`) is labelled "LOCAL-ONLY (do not commit)" (L175) yet is committed and reaches every CI/ghcr image.
 - `make sim` / `make e2e-test` export `DISPLAY=:99` but do not start Xvfb (compose does: `Xvfb :99 … &`); run Xvfb yourself in the devcontainer or Webots fails to open a display.
-- `make e2e-test` is **self-contained** (kills any running sim first, rebuilds, waits a fixed 90 s). `src/e2e_test.py` still drives Gazebo (`gz service /world/garden/…`, L561/577; "garden.sdf" L1447) although the sim is Webots (`sim_full_system.launch.py:20`, `worlds_webots/mowgli_garden.wbt`), and subscribes topics nothing publishes (`/coverage_planner_node/coverage_path` L179, `/gps_degradation_sim/status` L195, `/cmd_vel_smoothed` L203); `e2e_test_no_lidar.py` subscribes `/mowgli/coverage/path` (L102) and its docstring/comments (L12, L458) still say robot_localization dual EKF (see CLAUDE.md Invariant 1). Expect path-deviation and map criteria to report no data until these are re-pointed.
+- `make e2e-test` is **self-contained** (kills any running sim first, rebuilds, and — since commit `09cbad2b` — polls `wait_for_nav2_active.sh` for a Nav2 lifecycle-active event rather than waiting a fixed sleep). `src/e2e_test.py` still drives Gazebo (`gz service /world/garden/…`, L561/577; "garden.sdf" L1447) although the sim is Webots (`sim_full_system.launch.py:20`, `worlds_webots/mowgli_garden.wbt`), and subscribes topics nothing publishes (`/coverage_planner_node/coverage_path` L179, `/gps_degradation_sim/status` L195, `/cmd_vel_smoothed` L203); `e2e_test_no_lidar.py` subscribes `/mowgli/coverage/path` (L102) and its docstring/comments (L12, L458) still say robot_localization dual EKF (see CLAUDE.md Invariant 1). Expect path-deviation and map criteria to report no data until these are re-pointed.
 - `src/precision_monitor.py` subscribes `/gps/pose_sim` (L109) — no publisher in the tree; the `/precision/*` topics stay at their defaults. Neither `precision_monitor.py` copy is in any image.
 - `ros2/scripts/e2e_test.py` and `ros2/scripts/precision_monitor.py` are stale duplicates of the `ros2/src/` versions (the scripts copy still references `/pose`, SLAM map growth, `/ros2_ws/src/scripts/e2e_test.py`); edit the `ros2/src/` files.
-- `systemd/mowgli.service` sets `ROS_DISTRO=jazzy` (L36) and its comment (L19) says jazzy, while `ros2_entrypoint.sh` hardcodes `/opt/ros/kilted/setup.bash` (L15); `make deploy` rsyncs only `install/` to `/opt/mowgli_ros2/install/` but the unit's `ExecStart` needs `/opt/mowgli_ros2/scripts/ros2_entrypoint.sh` (never synced). The unit `Documentation=` URL points at `cedricziel/mowgli-ros2`. The supported deployment is the Docker installer (`install/mowglinext.sh`); treat the unit as unmaintained.
+- `systemd/mowgli.service` sets `ROS_DISTRO=jazzy` (L36) and its comment (L19) says jazzy, while `ros2_entrypoint.sh` hardcodes `/opt/ros/lyrical/setup.bash` (L15); `make deploy` rsyncs only `install/` to `/opt/mowgli_ros2/install/` but the unit's `ExecStart` needs `/opt/mowgli_ros2/scripts/ros2_entrypoint.sh` (never synced). The unit `Documentation=` URL points at `cedricziel/mowgli-ros2`. The supported deployment is the Docker installer (`install/mowglinext.sh`); treat the unit as unmaintained.
 - `make backup-maps` help text says "Pull SLAM maps" (L48) and pulls `/opt/mowgli_ros2/maps/*` — the Docker deployment keeps maps in the `mowgli_maps` volume mounted at `/ros2_ws/maps`; there is no SLAM (CLAUDE.md "Do NOT re-introduce slam_toolbox"). Same for `sim-stop.sh` L63-64 (`garden_map.posegraph`), `robot_monitor.sh` L120/L209-212 ("SLAM" labels on `map→odom` and `/map`), and `mow_session_monitor.py` comments mentioning `ekf_map_node` (L118) — labels only, harmless.
 - `Makefile` `lint`/`format`/`format-check` glob all of `src/` **including** `opennav_coverage` submodule sources (Makefile L145-166) — use `./scripts/format.sh --check` (excludes it, L27) to match CI; `make format` will rewrite submodule files.
 - `format.sh` warns (does not fail) on clang-format ≠ 18; CI pins 18 and the pre-commit hook pins v18.1.8 — a brew clang-format 22 silently produces diffs CI rejects.
@@ -201,12 +201,12 @@ docker compose -f docker/docker-compose.simulation.yaml up dev-sim   # then: exe
 - `sync_workspace_packages.sh` refuses to overwrite a non-symlink entry in `/ros2_ws/src` (L101-104); CI's `ln -s ../../tools/motor src/mowgli_tools` and the script's `mowgli_tools` link are the same package under two mechanisms.
 - `opennav_coverage` COLCON_IGNORE markers are **untracked** files created at sync/build/CI time (`touch`), never committed (unforked submodule) — a fresh checkout without running the sync script or Dockerfile will try to compile the F2C-1.2.1 server packages and fail. Even with `INCLUDE_OPENNAV_COVERAGE_STACK=1` they are source-inspection only.
 - No in-tree package depends on `opennav_coverage_msgs` any more (`mowgli_coverage/package.xml` deps L17-28 → `mowgli_interfaces`; coverage action is `mowgli_interfaces/action/PlanCoverage`, CLAUDE.md Invariant 7). The submodule is still linked, COPYed and built (sync L135-138, Dockerfile L331-332) purely by inertia.
-- `universal-gnss` is pinned to the `mowglinext` fork branch `main` (gitlink `ab32f673`) per `.gitmodules`; only `gnss_ros2/` is a colcon package (`universal_gnss_ros2`), the `gnss_*` siblings are plain CMake subdirs pulled in at build. `UNIVERSAL_GNSS_PATH` overrides the vendored copy; legacy `/workspaces/universal-gnss` is only the fallback tried after it (sync L35-37, L65-72). The runtime stack does not launch it (`full_system.launch.py --show-args` must not list `use_universal_gnss`, asserted in CI and the Docker smoke test); the `mowgli-gps` sidecar owns GNSS.
+- `universal-gnss` uses the canonical `https://github.com/Pepeuch/universal-gnss.git` repository and is pinned by the MowgliNext gitlink to validated release commits (current pin `v0.7.4-rc5`). Both `universal_gnss_msgs` and `universal_gnss_ros2` are linked into the workspace; the `gnss_*` CMake subdirs are pulled in at build. `UNIVERSAL_GNSS_PATH` overrides the vendored copy; legacy `/workspaces/universal-gnss` is only the fallback tried after it (sync L35-37, L65-72). The runtime stack does not launch it (`full_system.launch.py --show-args` must not list `use_universal_gnss`, asserted in CI and the Docker smoke test); the `mowgli-gps` sidecar owns GNSS.
 - Dockerfile `build` stage runs `colcon test … || true` (L412-419) — image builds never fail on unit tests; the gate is `ros2-ci.yml`.
 - `ros2/CPPLINT.cfg` `set noparent` applies to `ros2/` only; cpplint is run by `make lint`, not by CI.
 
 ## Generated & vendored — do not hand-edit
 - `ros2/src/opennav_coverage/` — upstream `open-navigation/opennav_coverage` submodule @ `d6e41a29` (`main`); only `opennav_coverage_msgs` is ever linked/built; the 5 server subpackages are COLCON_IGNORE'd by untracked markers (see CLAUDE.md "Do NOT use the upstream `opennav_coverage` server").
-- `ros2/src/external/universal-gnss/` — `mowglinext/universal-gnss` fork submodule @ `ab32f673` (branch `main`, tracking `Pepeuch/universal-gnss` main); revert `.gitmodules` to `pepeuch/universal-gnss` directly once the fork is no longer needed. Top level: `gnss_core/ gnss_driver/ gnss_ntrip/ gnss_protocols/ gnss_ros2/ gnss_tools/ gnss_transport/ docs/ examples/ testdata/ MOWGLINEXT_TODO.md`.
+- `ros2/src/external/universal-gnss/` — canonical `https://github.com/Pepeuch/universal-gnss.git` submodule, pinned by the MowgliNext gitlink to validated release commits (current pin `v0.7.4-rc5`). Workspace links `universal_gnss_msgs/` and `gnss_ros2/` as `universal_gnss_msgs` and `universal_gnss_ros2`.
 - `/ros2_ws/src/*` symlinks, `build/ install/ log/`, `maps_backup/` — produced by `sync_workspace_packages.sh` / colcon / `make backup-maps`; gitignored.
 - `docker/logs/mow_sessions/*.jsonl` — session recordings written by `mow_session_monitor.py`; gitignored (`.gitignore` L64-65, only `.gitkeep` is force-tracked). The ad-hoc `.py`/`.md` analysis files sitting next to them ARE tracked.

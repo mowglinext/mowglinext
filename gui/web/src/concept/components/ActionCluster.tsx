@@ -23,6 +23,7 @@ export type {ChargeHold} from "../../utils/chargeHold.ts";
 
 interface ActionClusterProps {
   phase: Phase;
+  pending?: boolean;
   onStart: () => void;
   onPause: () => void;
   onHome: () => void;
@@ -36,7 +37,7 @@ interface ActionClusterProps {
 export function ActionCluster({phase, onStart, onPause, onHome, onStop, onRearm, chargeHold, onResume, onCancelMowing}: ActionClusterProps) {
   const {t} = useTranslation();
   const {displayMode} = useThemeMode();
-  const primaryPlaying = phase === "playing";
+  const primaryPlaying = phase === "playing" || phase === "returning";
   const primaryAlert = phase === "alert";
   const manualResumeEligible = !!chargeHold?.autoResume && chargeHold.batteryPercent >= chargeHold.manualResumePercent;
   const chargeHoldMessage = chargeHold?.autoResume
@@ -79,8 +80,9 @@ export function ActionCluster({phase, onStart, onPause, onHome, onStop, onRearm,
   }
 
   return (
+    <div style={{display: "flex", flexDirection: "column", alignItems: "center", gap: 10}}>
     <div style={{
-      display: "flex", alignItems: "center", justifyContent: "center", gap: 14,
+      display: "flex", alignItems: "center", justifyContent: "center", gap: 14, width: "100%",
     }}>
       {/* secondary: stop */}
       <SecondaryButton
@@ -97,6 +99,7 @@ export function ActionCluster({phase, onStart, onPause, onHome, onStop, onRearm,
       <motion.button
         {...pressFeedback}
         onClick={primaryAlert ? onRearm : primaryPlaying ? onPause : onStart}
+        disabled={pending}
         aria-label={primaryAlert
           ? t('actionCluster.rearm')
           : primaryPlaying
@@ -104,6 +107,7 @@ export function ActionCluster({phase, onStart, onPause, onHome, onStop, onRearm,
             : t('actionCluster.startMowing')}
         style={{
           position: "relative",
+          opacity: pending ? 0.45 : 1, cursor: pending ? "not-allowed" : undefined,
           width: 84, height: 84, borderRadius: "50%",
           background: "var(--grad-primary)",
           color: "#02110D",
@@ -145,12 +149,15 @@ export function ActionCluster({phase, onStart, onPause, onHome, onStop, onRearm,
       {/* secondary: home */}
       <SecondaryButton
         ariaLabel={t('actionCluster.returnToBase')}
+        disabled={pending}
         onClick={onHome}
         tone={phase === "returning" ? "active" : "default"}
         displayMode={displayMode}
       >
         <Home size={20} strokeWidth={2.2}/>
       </SecondaryButton>
+    </div>
+    {pendingFeedback}
     </div>
   );
 }
@@ -191,7 +198,44 @@ function PrimaryButton({children, ariaLabel, onClick, displayMode, disabled = fa
   );
 }
 
+interface PrimaryProps {
+  children: React.ReactNode;
+  ariaLabel: string;
+  onClick: () => void;
+  displayMode: "visual" | "balanced" | "efficient";
+  disabled?: boolean;
+}
+
+function PrimaryButton({children, ariaLabel, onClick, displayMode, disabled = false}: PrimaryProps) {
+  return (
+    <motion.button
+      {...pressFeedback}
+      onClick={onClick}
+      aria-label={ariaLabel}
+      disabled={disabled}
+      style={{
+        position: "relative", width: 84, height: 84, borderRadius: "50%",
+        background: "var(--grad-primary)", color: "#02110D",
+        display: "flex", alignItems: "center", justifyContent: "center",
+        boxShadow: "0 18px 40px -10px rgba(124,255,178,0.45), inset 0 1px 0 rgba(255,255,255,0.4), inset 0 -12px 24px rgba(43,170,102,0.4)",
+        overflow: "hidden", opacity: disabled ? 0.45 : 1, cursor: disabled ? "not-allowed" : undefined,
+      }}
+    >
+      <span aria-hidden style={{
+        position: "absolute", inset: 0, borderRadius: "inherit",
+        background: "linear-gradient(115deg, transparent 25%, rgba(255,255,255,0.45) 50%, transparent 75%)",
+        mixBlendMode: "overlay", opacity: 0.55,
+        transform: displayMode === "visual" ? "translateX(-100%)" : undefined,
+        animation: displayMode === "visual" ? "concept-shine 3.6s var(--ease-out) infinite" : undefined,
+        pointerEvents: "none",
+      }}/>
+      <span style={{position: "relative", display: "flex"}}>{children}</span>
+    </motion.button>
+  );
+}
+
 interface SecondaryProps {
+  disabled?: boolean;
   children: React.ReactNode;
   ariaLabel: string;
   onClick: () => void;
@@ -199,7 +243,7 @@ interface SecondaryProps {
   displayMode: "visual" | "balanced" | "efficient";
 }
 
-function SecondaryButton({children, ariaLabel, onClick, tone = "default", displayMode}: SecondaryProps) {
+function SecondaryButton({disabled = false, children, ariaLabel, onClick, tone = "default", displayMode}: SecondaryProps) {
   const colors = {
     default: {bg: "var(--bg-elevated)",       border: "var(--border-soft)",  color: "var(--ink)"},
     active:  {bg: "rgba(69,214,232,0.14)",    border: "rgba(69,214,232,0.5)", color: "var(--aurora-cyan)"},
@@ -211,7 +255,9 @@ function SecondaryButton({children, ariaLabel, onClick, tone = "default", displa
       {...pressFeedback}
       onClick={onClick}
       aria-label={ariaLabel}
+      disabled={disabled}
       style={{
+        opacity: disabled ? 0.45 : 1, cursor: disabled ? "not-allowed" : undefined,
         width: 56, height: 56, borderRadius: "50%",
         background: colors.bg,
         border: `1px solid ${colors.border}`,

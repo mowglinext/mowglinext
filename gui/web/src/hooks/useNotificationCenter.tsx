@@ -1,6 +1,5 @@
 import {
-    createContext, useCallback, useContext, useEffect, useMemo, useRef, useState,
-    type ReactNode,
+    createContext, useContext, useEffect, useRef,
 } from "react";
 import {useTranslation} from "react-i18next";
 import {updaterRequest, useHostUpdater} from './useHostUpdater';
@@ -28,7 +27,7 @@ export interface NotificationItem {
     href?: string;
 }
 
-interface NotificationCenterValue {
+export interface NotificationCenterValue {
     items: NotificationItem[];
     unread: number;
     push: (n: Omit<NotificationItem, 'id' | 'timestamp' | 'read'>) => void;
@@ -38,7 +37,7 @@ interface NotificationCenterValue {
     clear: () => void;
 }
 
-const NotificationCenterContext = createContext<NotificationCenterValue>({
+export const NotificationCenterContext = createContext<NotificationCenterValue>({
     items: [],
     unread: 0,
     push: () => { /* no-op */ },

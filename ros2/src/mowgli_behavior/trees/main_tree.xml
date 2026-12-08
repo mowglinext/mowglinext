@@ -226,11 +226,24 @@
           <IsCommand command="1"/>
           <IsDocking/>
         </Sequence>
+        <!-- Same blade-OFF dock transit while COMMAND_GOTO (9) is still set:
+             GotoLowBatteryHandler, or CriticalBatteryDock entered during a
+             GOTO. IsDocking is false during the GOTO transit itself, so the
+             GOTO keeps full boundary protection. -->
+        <Sequence name="GotoDockTransitExempt">
+          <IsCommand command="9"/>
+          <IsDocking/>
+        </Sequence>
         <Inverter><IsBoundaryViolation/></Inverter>
 
         <!-- Lethal path: stop immediately, latch -->
         <Sequence name="LethalBoundaryHandler">
           <IsLethalBoundaryViolation/>
+          <!-- A boundary stop interrupts a PASS, it does not make the area unmowable. Marked
+               FIRST (see PausingGuardsMarkTheHaltFirst) so the interrupted pass is not charged
+               to GetNextUnmowedArea's no-progress budget: field 2026-10-26, five boundary
+               recoveries in four minutes retired two areas at 0 swaths. -->
+          <MarkGuardHalt reason="boundary"/>
           <SetMowerEnabled enabled="false"/>
           <StopMoving/>
           <PublishHighLevelStatus state="0" state_name="BOUNDARY_EMERGENCY_STOP"/>
@@ -249,6 +262,7 @@
 
         <!-- Soft path: stop, then route back to a known-inside pose -->
         <Sequence name="SoftBoundaryHandler">
+          <MarkGuardHalt reason="boundary"/>
           <SetMowerEnabled enabled="false"/>
           <StopMoving/>
           <PublishHighLevelStatus state="2" state_name="BOUNDARY_RECOVERY"/>
@@ -325,6 +339,10 @@
         <IsCommand command="2"/>
         <Sequence name="LocDockTransitExempt">
           <IsCommand command="1"/>
+          <IsDocking/>
+        </Sequence>
+        <Sequence name="LocGotoDockTransitExempt">
+          <IsCommand command="9"/>
           <IsDocking/>
         </Sequence>
         <Inverter><IsLocalizationDegraded/></Inverter>
@@ -1170,9 +1188,10 @@
                            (Smac + the enabled global obstacle_layer), then
                            FollowStrip mows from there. Soft: if the start is
                            genuinely unreachable (walled off), fall through and
-                           let FollowStrip try from the closest pose; the
-                           no-progress guard in GetNextUnmowedArea then retires
-                           the area after a pass with no coverage gain (so a
+                           let FollowStrip reacquire the unchanged start through
+                           its blade-off checked entry; the no-progress guard
+                           in GetNextUnmowedArea then retires the area after a
+                           pass with no coverage gain (so a
                            truly unreachable region doesn't loop forever, and a
                            DYNAMIC obstacle that later clears is picked up on a
                            subsequent pass). -->

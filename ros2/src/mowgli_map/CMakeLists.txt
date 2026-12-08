@@ -9,7 +9,7 @@ if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   add_compile_options(-Wall -Wextra -Wpedantic)
 endif()
 
-set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
@@ -47,6 +47,7 @@ add_library(mowgli_map_lib STATIC
   src/area_manager.cpp
   src/costmap_filters.cpp
   src/progress_tracker.cpp
+  src/lidar_corridor_manager.cpp
 )
 
 target_include_directories(mowgli_map_lib PUBLIC
@@ -69,6 +70,7 @@ ament_auto_depend_on_packages(mowgli_map_lib
   nav2_msgs
   tf2_ros
 )
+target_include_directories(mowgli_map_lib PUBLIC ${grid_map_ros_INCLUDE_DIRS})
 
 # ---------------------------------------------------------------------------
 # Library: mowgli_obstacle_tracker_lib
@@ -167,6 +169,10 @@ install(DIRECTORY include/
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
+  # Every test that brings up rclcpp runs through ament_add_ros_isolated_gtest:
+  # colcon tests packages in parallel, and on one shared DDS domain the test
+  # processes discover each other's nodes (docs/claude/testing-ci.md).
+  find_package(ament_cmake_ros REQUIRED)
   find_package(ament_lint_auto REQUIRED)
   set(ament_cmake_copyright_FOUND TRUE)
   set(ament_cmake_cpplint_FOUND TRUE)
@@ -176,7 +182,7 @@ if(BUILD_TESTING)
   set(ament_cmake_uncrustify_FOUND TRUE)
   ament_lint_auto_find_test_dependencies()
 
-  ament_add_gtest(test_map_server
+  ament_add_ros_isolated_gtest(test_map_server
     test/test_map_server.cpp
   )
 
@@ -195,7 +201,36 @@ if(BUILD_TESTING)
     mowgli_interfaces
   )
 
-  ament_add_gtest(test_mow_progress
+  # Map replace (GUI "Save map"): fast keepout mask == per-cell definition,
+  # and add_area does no grid work inside the service callback.
+  ament_add_ros_isolated_gtest(test_map_replace
+    test/test_map_replace.cpp
+    TIMEOUT 300
+  )
+
+  target_link_libraries(test_map_replace
+    mowgli_map_lib
+  )
+
+  target_link_libraries(test_map_replace
+    ${rclcpp_TARGETS}
+    ${grid_map_core_TARGETS}
+    ${grid_map_ros_LIBRARIES}
+    ${grid_map_msgs_TARGETS}
+    ${nav_msgs_TARGETS}
+    ${geometry_msgs_TARGETS}
+    ${std_srvs_TARGETS}
+    ${mowgli_interfaces_TARGETS}
+  )
+  target_include_directories(test_map_replace PUBLIC ${grid_map_ros_INCLUDE_DIRS})
+
+  ament_add_ros_isolated_gtest(test_corridor_transaction
+    test/test_corridor_transaction.cpp
+    TIMEOUT 120
+  )
+  target_link_libraries(test_corridor_transaction mowgli_map_lib ${CMAKE_DL_LIBS})
+
+  ament_add_ros_isolated_gtest(test_mow_progress
     test/test_mow_progress.cpp
   )
 
@@ -215,8 +250,9 @@ if(BUILD_TESTING)
     geometry_msgs
     mowgli_interfaces
   )
+  target_include_directories(test_mow_progress PUBLIC ${grid_map_ros_INCLUDE_DIRS})
 
-  ament_add_gtest(test_obstacle_tracker
+  ament_add_ros_isolated_gtest(test_obstacle_tracker
     test/test_obstacle_tracker.cpp
   )
 
@@ -245,6 +281,35 @@ if(BUILD_TESTING)
   target_include_directories(test_boundary_classifier PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
     ${Boost_INCLUDE_DIRS}
+  )
+
+  # Pure logic, no ROS deps — per-area mow angle / perimeter winding overrides.
+  ament_add_gtest(test_area_coverage_lines
+    test/test_area_coverage_lines.cpp
+  )
+  target_include_directories(test_area_coverage_lines PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+  )
+
+  # Pure logic, no ROS deps — which gates a SetDockingPoint request must pass.
+  ament_add_gtest(test_peer_dock_rings
+    test/test_peer_dock_rings.cpp
+  )
+  target_include_directories(test_peer_dock_rings PRIVATE include)
+  target_link_libraries(test_peer_dock_rings ${geometry_msgs_TARGETS})
+
+  # Pure logic — small self-crossing loops removed before transit_geometry is published.
+  ament_add_gtest(test_ring_repair
+    test/test_ring_repair.cpp
+  )
+  target_include_directories(test_ring_repair PRIVATE include ${Boost_INCLUDE_DIRS})
+  target_link_libraries(test_ring_repair ${geometry_msgs_TARGETS})
+
+  ament_add_gtest(test_dock_set_gates
+    test/test_dock_set_gates.cpp
+  )
+  target_include_directories(test_dock_set_gates PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
   )
 endif()
 

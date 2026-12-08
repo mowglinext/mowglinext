@@ -14,6 +14,24 @@ def clamp(value: float, lower: float, upper: float) -> float:
     return max(lower, min(upper, value))
 
 
+def mavros_ticks_per_meter_from_motor_revolutions(
+    left_scaled_revolutions: int,
+    right_scaled_revolutions: int,
+    rtk_distance_m: float,
+    *,
+    transport_scale: float = 1000.0,
+) -> float:
+    """Fit ESC motor revolutions per metre from WheelTick and RTK distance."""
+    distance = _require_finite_float("rtk_distance_m", rtk_distance_m)
+    scale = _require_finite_float("transport_scale", transport_scale)
+    if distance <= 0.0 or scale <= 0.0:
+        raise ValueError("RTK distance and transport scale must be positive")
+    mean_revolutions = 0.5 * (
+        abs(int(left_scaled_revolutions)) + abs(int(right_scaled_revolutions))
+    ) / scale
+    return mean_revolutions / distance
+
+
 def wrap_angle_rad(angle_rad: float) -> float:
     return math.atan2(math.sin(angle_rad), math.cos(angle_rad))
 
@@ -82,10 +100,39 @@ def sanitize_finite_data(value: Any) -> Any:
     return value
 
 
-def _adaptive_kp_step(current_kp: float, *, aggressive: bool, max_step: float) -> float:
-    magnitude = max(abs(current_kp), 0.02)
-    step = magnitude if aggressive else magnitude * 0.5
-    return clamp(step, 0.005, max_step)
+# Firmware wheel-PI gain envelope, in the firmware's UNSCALED PWM units
+# (kp PWM per m/s, ki PWM per (m/s*s), integral_limit PWM). The floors are
+# physical, not stylistic: the motors have a ~40 PWM static-friction deadband and
+# the feedforward alone gives only ~8.5 PWM at the 0.03 m/s an inner arc wheel
+# is asked for, so the integrator must be allowed to reach ~32 PWM
+# (integral_limit floor) and must get there in well under a second (ki floor);
+# a kp under 2 contributes nothing measurable at any mowing speed. Below the
+# floors the wheel never turns and every trial measures stiction, not the loop
+# — the 2026-09-15 robot ran kp 0.2 / ki 0.092 / integral_limit 15 that way.
+# A starting point below a floor is therefore RESET to the template defaults
+# (ros2/src/mowgli_bringup/config/mowgli_robot.yaml), never nudged from where
+# it is. The ceilings keep the multiplicative refinement bounded.
+WHEEL_PID_TEMPLATE_KP = 10.0
+WHEEL_PID_TEMPLATE_KI = 2000.0
+WHEEL_PID_TEMPLATE_INTEGRAL_LIMIT = 45.0
+WHEEL_PID_KP_RANGE = (2.0, 80.0)
+WHEEL_PID_KI_RANGE = (200.0, 8000.0)
+WHEEL_PID_INTEGRAL_LIMIT_RANGE = (32.0, 120.0)
+WHEEL_PID_KD_MAX = 50.0
+
+
+@dataclass(frozen=True)
+class OdometryParams:
+    """The only active calibration parameter for the MAVROS backend."""
+
+    ticks_per_meter: float
+
+    def to_dict(self) -> dict[str, float]:
+        return {"ticks_per_meter": _require_finite_float("ticks_per_meter", self.ticks_per_meter)}
+
+    @classmethod
+    def from_mapping(cls, mapping: dict[str, Any]) -> "OdometryParams":
+        return cls(_require_finite_float("ticks_per_meter", mapping["ticks_per_meter"]))
 
 
 @dataclass(frozen=True)
@@ -129,6 +176,28 @@ class DrivePidParams:
                 mapping["wheel_pid_pwm_per_mps"],
             ),
         )
+
+
+def wheel_gains_below_floor(params: "DrivePidParams") -> list[str]:
+    """Names of the wheel-PI fields sitting below their firmware-unit floor."""
+    below: list[str] = []
+    if params.wheel_pid_kp < WHEEL_PID_KP_RANGE[0]:
+        below.append("wheel_pid_kp")
+    if params.wheel_pid_ki < WHEEL_PID_KI_RANGE[0]:
+        below.append("wheel_pid_ki")
+    if params.wheel_pid_integral_limit < WHEEL_PID_INTEGRAL_LIMIT_RANGE[0]:
+        below.append("wheel_pid_integral_limit")
+    return below
+
+
+def reset_wheel_gains_to_template(params: "DrivePidParams") -> "DrivePidParams":
+    """The template set as a coherent whole; ticks/feedforward/kd untouched."""
+    return replace(
+        params,
+        wheel_pid_kp=WHEEL_PID_TEMPLATE_KP,
+        wheel_pid_ki=WHEEL_PID_TEMPLATE_KI,
+        wheel_pid_integral_limit=WHEEL_PID_TEMPLATE_INTEGRAL_LIMIT,
+    )
 
 
 @dataclass(frozen=True)
@@ -212,6 +281,65 @@ class TickSample:
     time_s: float
     left_ticks: int
     right_ticks: int
+
+
+@dataclass(frozen=True)
+class MotorCounterSample:
+    """Source-owned signed motor revolutions, with ROS acquisition provenance."""
+
+    stamp_ns: int
+    revolutions: float
+    source: str
+    epoch: int
+    segment: int
+    valid: bool = True
+    delivery_ns: int = 0
+
+
+def motor_revolutions_between(
+    samples: Sequence[MotorCounterSample], start_ns: int, end_ns: int, maximum_gap_s: float,
+) -> float:
+    """Interpolate cumulative counters at exact RTK bounds; never extrapolate."""
+    if start_ns <= 0 or end_ns <= start_ns or maximum_gap_s <= 0:
+        raise ValueError("Invalid motor/RTK observation window")
+    unique: list[MotorCounterSample] = []
+    for sample in samples:
+        if not sample.valid and start_ns <= sample.delivery_ns <= end_ns:
+            raise ValueError("Unavailable motor observation inside RTK window")
+        if unique and sample.stamp_ns == unique[-1].stamp_ns:
+            if sample != replace(unique[-1], delivery_ns=sample.delivery_ns):
+                raise ValueError("Changed motor counter under cached acquisition stamp")
+            continue
+        if unique and sample.stamp_ns < unique[-1].stamp_ns:
+            raise ValueError("Motor acquisition timestamp rollback")
+        unique.append(sample)
+    before = [i for i, sample in enumerate(unique) if sample.stamp_ns <= start_ns]
+    after = [i for i, sample in enumerate(unique) if sample.stamp_ns >= end_ns]
+    if not before or not after:
+        raise ValueError("Motor observations do not bracket accepted RTK window")
+    window = unique[before[-1]:after[0] + 1]
+    identity = (window[0].source, window[0].epoch, window[0].segment)
+    for sample in window:
+        if (not sample.valid or not math.isfinite(sample.revolutions)
+                or (sample.source, sample.epoch, sample.segment) != identity):
+            raise ValueError("Motor source, epoch or segment discontinuity")
+    for previous, current in zip(window, window[1:]):
+        if current.stamp_ns - previous.stamp_ns > maximum_gap_s * 1e9:
+            raise ValueError("Motor acquisition gap exceeds odometry timeout")
+        if current.revolutions < previous.revolutions:
+            raise ValueError("Motor counter rollback or reverse motion during straight pass")
+
+    def at(stamp: int) -> float:
+        for sample in window:
+            if sample.stamp_ns == stamp:
+                return sample.revolutions
+        for previous, current in zip(window, window[1:]):
+            if previous.stamp_ns < stamp < current.stamp_ns:
+                fraction = (stamp - previous.stamp_ns) / (current.stamp_ns - previous.stamp_ns)
+                return previous.revolutions + fraction * (current.revolutions - previous.revolutions)
+        raise ValueError("Unbracketed motor acquisition")
+
+    return at(end_ns) - at(start_ns)
 
 
 @dataclass(frozen=True)
@@ -406,6 +534,7 @@ class TrialMetrics:
     rtk_accepted: bool = False
     left_right_tick_imbalance: float | None = None
     notes: tuple[str, ...] = ()
+    calibration_window: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         out = {
@@ -438,6 +567,8 @@ class TrialMetrics:
             "left_right_tick_imbalance": self.left_right_tick_imbalance,
             "notes": list(self.notes),
         }
+        if self.calibration_window is not None:
+            out["calibration_window"] = dict(self.calibration_window)
         return out
 
 
@@ -722,7 +853,7 @@ def compute_trial_metrics(
     ticks_seen: int,
     left_ticks_seen: int,
     right_ticks_seen: int,
-    params_used: DrivePidParams,
+    params_used: DrivePidParams | OdometryParams,
     ground_speed_mean: float | None,
     odom_distance_m: float | None,
     rtk_distance_m: float | None,
@@ -765,6 +896,10 @@ def compute_trial_metrics(
     stall_detected = False
     if not is_stop_trial:
         stall_detected = ticks_seen <= 2 or measured_speed_mean < speed_floor
+        if phase == "odometry" and isinstance(params_used, OdometryParams):
+            # The coefficient under calibration cannot establish physical underspeed.
+            # RTK applicability/provenance and counter continuity are checked by the tuner.
+            stall_detected = left_ticks_seen <= 2 or right_ticks_seen <= 2
         if ground_speed_mean is not None and ground_speed_mean < speed_floor:
             stall_detected = True
     ground_error_mean = None
@@ -775,7 +910,9 @@ def compute_trial_metrics(
     if tick_average > 1e-6:
         left_right_tick_imbalance = abs(left_ticks_seen - right_ticks_seen) / tick_average
     integral_enabled = (
-        params_used.wheel_pid_ki > 0.0 and params_used.wheel_pid_integral_limit > 0.0
+        isinstance(params_used, DrivePidParams)
+        and params_used.wheel_pid_ki > 0.0
+        and params_used.wheel_pid_integral_limit > 0.0
     )
     # Treat integral saturation as a sustained underspeed problem only. Mild
     # overshoot or a still-settling but otherwise responsive trial should not
@@ -803,6 +940,9 @@ def compute_trial_metrics(
     )
     warning_list = list(dict.fromkeys(warnings))
     note_list = list(dict.fromkeys(notes))
+    if (phase == "odometry" and isinstance(params_used, OdometryParams)
+            and measured_speed_mean < speed_floor and not stall_detected):
+        warning_list.append("Low coefficient-derived odometry speed is not proof of physical stall; RTK calibration required.")
     stop_behavior_note = (
         is_stop_trial
         and (
@@ -1009,13 +1149,29 @@ def recommend_pid_only_params(
         for trial in stop_trials
     ):
         reasons.append("Stop behavior warning: residual motion detected after zero-speed command.")
+    below_floor = wheel_gains_below_floor(params)
+    if below_floor:
+        # Every trial in this pass was driven with gains that cannot break
+        # stiction, so it measured the deadband rather than the loop; there is
+        # nothing to refine from. Reset, do not nudge.
+        reasons.append(
+            "Starting gains are below the firmware-unit floor ("
+            + ", ".join(
+                f"{name}={getattr(params, name):g}" for name in below_floor
+            )
+            + f"; floors kp {WHEEL_PID_KP_RANGE[0]:g}, ki {WHEEL_PID_KI_RANGE[0]:g}, "
+            f"integral_limit {WHEEL_PID_INTEGRAL_LIMIT_RANGE[0]:g}) — the wheel loop cannot bridge "
+            "the motor deadband there, so the pass is not usable for refinement. Resetting to the "
+            f"template defaults kp {WHEEL_PID_TEMPLATE_KP:g} / ki {WHEEL_PID_TEMPLATE_KI:g} / "
+            f"integral_limit {WHEEL_PID_TEMPLATE_INTEGRAL_LIMIT:g}; re-run the PID pass from there."
+        )
+        return reset_wheel_gains_to_template(params), reasons
     if not usable_trials:
         reasons.append("No response trials available, keeping KP/KI/integral limit unchanged.")
         return params, reasons
 
     max_target = max(abs(trial.target_speed) for trial in usable_trials)
     median_error = _median([trial.error_mean for trial in usable_trials])
-    median_abs_error = _median([abs(trial.error_mean) for trial in usable_trials])
     median_overshoot = _median([trial.overshoot for trial in usable_trials])
     max_overshoot = max((trial.overshoot for trial in usable_trials), default=0.0)
     live_warning_oscillation_count = sum(
@@ -1040,7 +1196,6 @@ def recommend_pid_only_params(
         for trial in usable_trials
         if trial.settling_time is None or trial.settling_time > 2.5
     )
-    stall_count = sum(1 for trial in usable_trials if trial.stall_detected)
     imbalance_count = sum(
         1
         for trial in usable_trials
@@ -1055,11 +1210,8 @@ def recommend_pid_only_params(
     integral_sat_count = sum(1 for trial in usable_trials if trial.integral_saturation_suspected)
     overshoot_warning_threshold = max(0.02, tier.acceptable_overshoot_ratio * max_target)
     severe_overshoot_threshold = max(0.04, tier.severe_overshoot_ratio * max_target)
-    low_tracking_error_threshold = max(0.015, tier.low_tracking_error_ratio * max_target)
     steady_state_error_threshold = max(0.02, max(0.08, tier.low_tracking_error_ratio * 1.7) * max_target)
-    lag_error_threshold = max(0.03, max(0.12, tier.low_tracking_error_ratio * 2.2) * max_target)
     overspeed_threshold = max(0.015, 0.5 * overshoot_warning_threshold)
-    good_ff_tracking = median_abs_error <= low_tracking_error_threshold and stall_count == 0
     dangerous_overshoot = max_overshoot > severe_overshoot_threshold
     overshoot_warning_present = (
         max_overshoot > overshoot_warning_threshold
@@ -1095,17 +1247,6 @@ def recommend_pid_only_params(
         reasons.append(
             f"Worst-step overshoot reached {(max_overshoot / max(max_target, 1e-6)) * 100.0:.1f}% of target speed, so the recommendation stays conservative."
         )
-    warning_count = sum(
-        1
-        for trial in usable_trials
-        if trial.trial_quality == "poor"
-        or is_warning_oscillation_severity(trial.live_oscillation_severity)
-        or trial.integral_saturation_suspected
-        or is_warning_oscillation_severity(trial.oscillation_severity)
-        or dangerous_overshoot
-    )
-    fine_gain_mode = base_params.wheel_pid_kp <= 1.0
-    fine_gain_cap = 0.5 if base_params.wheel_pid_kp <= 0.2 else 1.0
     low_speed_trials = [
         trial
         for trial in usable_trials
@@ -1121,146 +1262,64 @@ def recommend_pid_only_params(
         and len(overspeed_trials) >= max(1, math.ceil(len(low_speed_trials) / 2.0))
     )
 
-    recommended_kp = params.wheel_pid_kp
-    recommended_ki = params.wheel_pid_ki
-    recommended_kd = params.wheel_pid_kd
-    recommended_integral_limit = params.wheel_pid_integral_limit
-
     if tier.manual_validation_note is not None:
         reasons.append(tier.manual_validation_note)
     if imbalance_samples and max_imbalance <= 0.01:
         reasons.append("Drivetrain symmetry is good.")
         reasons.append("Left/right tick balance is within expected limits.")
 
-    if fine_gain_mode:
-        if params.wheel_pid_kp < 0.02:
-            recommended_kp = max(recommended_kp, 0.02)
-            reasons.append("Starting KP is near zero; seeding a conservative low-gain P-only baseline at 0.020.")
+    kp_scale = 1.0
+    ki_scale = 1.0
+    kd_scale = 1.0
+    integral_scale = 1.0
 
-        step_reference = max(recommended_kp, params.wheel_pid_kp, 0.02)
-        mild_kp_step = _adaptive_kp_step(
-            step_reference,
-            aggressive=False,
-            max_step=tier.max_kp_step_per_pass,
-        )
-        strong_kp_step = _adaptive_kp_step(
-            step_reference,
-            aggressive=(median_error > lag_error_threshold or slow_count > 1),
-            max_step=tier.max_kp_step_per_pass,
-        )
-
-        if consistent_low_speed_overspeed and params.wheel_pid_ki > 0.0:
-            recommended_ki = params.wheel_pid_ki * 0.90
-            if params.wheel_pid_integral_limit > 0.0:
-                recommended_integral_limit = params.wheel_pid_integral_limit * 0.95
-            reasons.append(
-                "Low-speed tracking indicates possible excessive integral action, so KI is trimmed before touching KP."
-            )
-        elif integral_sat_count > 0 and params.wheel_pid_ki > 0.0:
-            recommended_ki = params.wheel_pid_ki * 0.88
-            if params.wheel_pid_integral_limit > 0.0:
-                recommended_integral_limit = params.wheel_pid_integral_limit * 0.90
-            reasons.append(
-                "True integral saturation is suspected, so KI and the integral limit are trimmed conservatively."
-            )
-        elif severe_oscillation or dangerous_overshoot or warning_count > 0:
-            if params.wheel_pid_ki > 0.0 and tier.prefer_ki_trim_before_kp:
-                recommended_ki = params.wheel_pid_ki * 0.92
-                reasons.append(
-                    "Live or repeated oscillation was observed, so integral action is softened before any stronger KP move."
-                )
-            else:
-                recommended_kp = max(0.0, recommended_kp - mild_kp_step)
-            recommended_kp = min(max(recommended_kp, 0.0), fine_gain_cap)
-            reasons.append(
-                "Oscillation or overshoot warnings were present, so low-gain PID tuning keeps KP conservative and avoids adding I/D terms."
-            )
-        elif median_error > steady_state_error_threshold or slow_count > 0:
-            recommended_kp = min(max(recommended_kp, params.wheel_pid_kp + strong_kp_step), fine_gain_cap)
-            reasons.append(
-                f"Feed-forward is already close; nudging KP by {strong_kp_step:.3f} for a conservative low-gain P-only trial."
-            )
-        elif median_error < -steady_state_error_threshold:
-            recommended_kp = max(0.0, params.wheel_pid_kp - mild_kp_step)
-            reasons.append(
-                f"Average overspeed remained negative, trimming KP by {mild_kp_step:.3f}."
-            )
-        elif good_ff_tracking:
-            recommended_kp = min(max(recommended_kp, params.wheel_pid_kp), fine_gain_cap)
-            reasons.append(
-                "Feed-forward already tracks target speed reasonably well; keeping the PID proposal in the low-gain fine-tuning range."
-            )
+    if consistent_low_speed_overspeed:
+        ki_scale *= 0.90
+        integral_scale *= 0.95
+        reasons.append("Low-speed tracking indicates possible excessive integral action, trimming KI before KP.")
+    elif integral_sat_count > 0:
+        ki_scale *= 0.88
+        integral_scale *= 0.90
+        reasons.append("True integral saturation is suspected, reducing KI and integral support.")
+    elif severe_oscillation or dangerous_overshoot:
+        kp_scale *= 0.92
+        ki_scale *= 0.90
+        integral_scale *= 0.92
+        reasons.append("Oscillation or strong overshoot detected, softening KP/KI/integral support.")
     else:
-        kp_scale = 1.0
-        ki_scale = 1.0
-        kd_scale = 1.0
-        integral_scale = 1.0
+        if median_error > steady_state_error_threshold:
+            kp_scale *= 1.05
+            reasons.append("Average underspeed remained positive, nudging KP upward.")
+        elif median_error < -steady_state_error_threshold:
+            kp_scale *= 0.95
+            reasons.append("Average overspeed remained negative, trimming KP slightly.")
 
-        if consistent_low_speed_overspeed and params.wheel_pid_ki > 0.0:
-            ki_scale *= 0.90
-            integral_scale *= 0.95
-            reasons.append("Low-speed tracking indicates possible excessive integral action, trimming KI before KP.")
-        elif integral_sat_count > 0 and params.wheel_pid_ki > 0.0:
-            ki_scale *= 0.88
-            integral_scale *= 0.90
-            reasons.append("True integral saturation is suspected, reducing KI and integral support.")
-        elif severe_oscillation or dangerous_overshoot:
-            kp_scale *= 0.92
-            ki_scale *= 0.90
-            integral_scale *= 0.92
-            reasons.append("Oscillation or strong overshoot detected, softening KP/KI/integral support.")
-        else:
-            if median_error > steady_state_error_threshold:
-                kp_scale *= 1.05
-                reasons.append("Average underspeed remained positive, nudging KP upward.")
-            elif median_error < -steady_state_error_threshold:
-                kp_scale *= 0.95
-                reasons.append("Average overspeed remained negative, trimming KP slightly.")
+        if slow_count > 0 or median_error > max(0.015, 0.08 * max_target):
+            ki_scale *= 1.08
+            reasons.append("Slow settling or steady-state lag detected, nudging KI upward.")
 
-            if slow_count > 0 or median_error > max(0.015, 0.08 * max_target):
-                ki_scale *= 1.08
-                reasons.append("Slow settling or steady-state lag detected, nudging KI upward.")
+        if overshoot_warning_present:
+            kp_scale *= 0.97
+            ki_scale *= 0.97
+            if params.wheel_pid_kd > 0.0:
+                kd_scale *= 1.10
+            reasons.append("Mild overshoot detected, trimming KP/KI and damping gently.")
 
-            if overshoot_warning_present:
-                kp_scale *= 0.97
-                ki_scale *= 0.97
-                if params.wheel_pid_kd > 0.0:
-                    kd_scale *= 1.10
-                reasons.append("Mild overshoot detected, trimming KP/KI and damping gently.")
-
-        recommended_kp = clamp(params.wheel_pid_kp * kp_scale, 0.0, 80.0)
-        if params.wheel_pid_ki > 0.0:
-            recommended_ki = clamp(params.wheel_pid_ki * ki_scale, 0.0, 8000.0)
-        if params.wheel_pid_kd > 0.0:
-            recommended_kd = clamp(params.wheel_pid_kd * kd_scale, 0.0, 50.0)
-        if params.wheel_pid_integral_limit > 0.0:
-            recommended_integral_limit = clamp(
-                params.wheel_pid_integral_limit * integral_scale,
-                0.0,
-                200.0,
-            )
-
-    if params.wheel_pid_ki <= 0.0:
-        recommended_ki = 0.0
-        if good_ff_tracking and ((mild_post_analysis_oscillation or overshoot_warning_present) or warning_count > 0):
-            reasons.append(
-                "Feed-forward already tracks target speed reasonably well, and oscillation/overshoot warnings were present; keeping KI at 0.0 for this low-gain PID proposal."
-            )
-        else:
-            reasons.append(
-                "Starting KI is zero, so the next PID proposal keeps integral gain disabled until P-only trials are stable."
-            )
-
-    if params.wheel_pid_integral_limit <= 0.0:
-        recommended_integral_limit = 0.0
-        reasons.append(
-            "Integral limit remains 0.0 because integral action is still intentionally disabled at this stage."
-        )
-
-    if params.wheel_pid_kd <= 0.0:
+    # Multiplicative refinement, then clamped into the firmware-unit envelope:
+    # repeated softening passes converge ON the floors, never below them.
+    recommended_kp = clamp(params.wheel_pid_kp * kp_scale, *WHEEL_PID_KP_RANGE)
+    recommended_ki = clamp(params.wheel_pid_ki * ki_scale, *WHEEL_PID_KI_RANGE)
+    recommended_integral_limit = clamp(
+        params.wheel_pid_integral_limit * integral_scale,
+        *WHEEL_PID_INTEGRAL_LIMIT_RANGE,
+    )
+    if params.wheel_pid_kd > 0.0:
+        recommended_kd = clamp(params.wheel_pid_kd * kd_scale, 0.0, WHEEL_PID_KD_MAX)
+    else:
         recommended_kd = 0.0
         reasons.append(
-            "Kd remains 0.0 during low-gain P-only validation; add derivative only after stable P-only trials if it is still needed."
+            "Kd remains 0.0: the 50 Hz tick-quantised wheel speed makes a derivative term noise; "
+            "add it by hand only if a stable PI still needs damping."
         )
 
     if imbalance_count > 0:
@@ -1268,10 +1327,10 @@ def recommend_pid_only_params(
 
     recommended = replace(
         params,
-        wheel_pid_kp=clamp(recommended_kp, 0.0, 80.0),
-        wheel_pid_ki=clamp(recommended_ki, 0.0, 8000.0),
-        wheel_pid_kd=clamp(recommended_kd, 0.0, 50.0),
-        wheel_pid_integral_limit=clamp(recommended_integral_limit, 0.0, 200.0),
+        wheel_pid_kp=recommended_kp,
+        wheel_pid_ki=recommended_ki,
+        wheel_pid_kd=recommended_kd,
+        wheel_pid_integral_limit=recommended_integral_limit,
     )
     return recommended, reasons
 

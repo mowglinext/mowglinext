@@ -33,6 +33,11 @@ export interface ApiErrorResponse {
   error?: string;
 }
 
+export interface ApiFleetCoordinationResponse {
+  settings?: ProvidersCoordinatorSettings;
+  status?: ProvidersCoordinatorStatus;
+}
+
 export interface ApiGetConfigResponse {
   tileUri?: string;
 }
@@ -160,6 +165,31 @@ export interface ApiOkResponse {
   ok?: string;
 }
 
+export interface ApiROSHealth {
+  ready?: boolean;
+  transport?: FoxgloveTransportHealth;
+}
+
+export interface ApiRemoteAccessSettingsResponse {
+  authKeyMasked?: string;
+  authKeySet?: boolean;
+  containerName?: string;
+  defaultImage?: string;
+  enabled?: boolean;
+  hostname?: string;
+  image?: string;
+  serveHttps?: boolean;
+}
+
+export interface ApiRemoteAccessSettingsUpdate {
+  authKey?: string;
+  clearAuthKey?: boolean;
+  enabled?: boolean;
+  hostname?: string;
+  image?: string;
+  serveHttps?: boolean;
+}
+
 export interface ApiSchedule {
   /**
    * AreaID is the STABLE map area id (MapArea.id) this schedule mows; 0 means
@@ -269,9 +299,22 @@ export interface MowgliMapArea {
   area?: GeometryPolygon;
   id?: number;
   is_navigation_area?: boolean;
+  mow_angle_deg?: number;
   name?: string;
   obstacle_info?: MowgliMapObstacleInfo[];
   obstacles?: GeometryPolygon[];
+  proposed_obstacle_info?: MowgliMapObstacleInfo[];
+  proposed_obstacles?: GeometryPolygon[];
+  ring_direction?: number;
+  start_x?: number;
+  start_y?: number;
+}
+
+export interface MowgliMapObstacleInfo {
+  id?: number;
+  name?: string;
+  pending?: boolean;
+  source?: number;
 }
 
 export interface MowgliMapObstacleInfo {
@@ -1115,6 +1158,162 @@ export class Api<
         ...params,
       }),
   };
+  notifications = {
+    /**
+     * No description
+     *
+     * @tags notifications
+     * @name SettingsList
+     * @summary notification settings
+     * @request GET:/notifications/settings
+     */
+    settingsList: (params: RequestParams = {}) =>
+      this.request<ApiNotificationSettingsResponse, any>({
+        path: `/notifications/settings`,
+        method: "GET",
+        format: "json",
+        ...params,
+      }),
+
+    /**
+     * No description
+     *
+     * @tags notifications
+     * @name SettingsUpdate
+     * @summary update notification settings
+     * @request PUT:/notifications/settings
+     */
+    settingsUpdate: (
+      settings: ApiNotificationSettingsUpdate,
+      params: RequestParams = {},
+    ) =>
+      this.request<ApiNotificationSettingsResponse, ApiErrorResponse>({
+        path: `/notifications/settings`,
+        method: "PUT",
+        body: settings,
+        type: ContentType.Json,
+        format: "json",
+        ...params,
+      }),
+
+    /**
+     * No description
+     *
+     * @tags notifications
+     * @name StatusList
+     * @summary notification delivery status
+     * @request GET:/notifications/status
+     */
+    statusList: (params: RequestParams = {}) =>
+      this.request<ProvidersNotifyDeliveryStatus, any>({
+        path: `/notifications/status`,
+        method: "GET",
+        format: "json",
+        ...params,
+      }),
+
+    /**
+     * No description
+     *
+     * @tags notifications
+     * @name TestCreate
+     * @summary send a test notification
+     * @request POST:/notifications/test
+     */
+    testCreate: (params: RequestParams = {}) =>
+      this.request<ApiOkResponse, ApiErrorResponse>({
+        path: `/notifications/test`,
+        method: "POST",
+        format: "json",
+        ...params,
+      }),
+  };
+  remoteAccess = {
+    /**
+     * No description
+     *
+     * @tags remote-access
+     * @name ApplyCreate
+     * @summary Retry applying remote access settings
+     * @request POST:/remote-access/apply
+     */
+    applyCreate: (params: RequestParams = {}) =>
+      this.request<ApiOkResponse, any>({
+        path: `/remote-access/apply`,
+        method: "POST",
+        format: "json",
+        ...params,
+      }),
+
+    /**
+     * @description the node key is discarded; the sidecar restarts and logs in again (interactively or with the stored auth key)
+     *
+     * @tags remote-access
+     * @name LogoutCreate
+     * @summary Log the robot out of the tailnet
+     * @request POST:/remote-access/logout
+     */
+    logoutCreate: (params: RequestParams = {}) =>
+      this.request<ApiOkResponse, ApiErrorResponse>({
+        path: `/remote-access/logout`,
+        method: "POST",
+        format: "json",
+        ...params,
+      }),
+
+    /**
+     * No description
+     *
+     * @tags remote-access
+     * @name SettingsList
+     * @summary Remote access settings
+     * @request GET:/remote-access/settings
+     */
+    settingsList: (params: RequestParams = {}) =>
+      this.request<ApiRemoteAccessSettingsResponse, any>({
+        path: `/remote-access/settings`,
+        method: "GET",
+        format: "json",
+        ...params,
+      }),
+
+    /**
+     * No description
+     *
+     * @tags remote-access
+     * @name SettingsUpdate
+     * @summary update remote access settings
+     * @request PUT:/remote-access/settings
+     */
+    settingsUpdate: (
+      settings: ApiRemoteAccessSettingsUpdate,
+      params: RequestParams = {},
+    ) =>
+      this.request<ApiRemoteAccessSettingsResponse, ApiErrorResponse>({
+        path: `/remote-access/settings`,
+        method: "PUT",
+        body: settings,
+        type: ContentType.Json,
+        format: "json",
+        ...params,
+      }),
+
+    /**
+     * @description container phase, tailscaled login state, login URL while waiting, reachable URLs once connected
+     *
+     * @tags remote-access
+     * @name StatusList
+     * @summary Remote access status
+     * @request GET:/remote-access/status
+     */
+    statusList: (params: RequestParams = {}) =>
+      this.request<ProvidersRemoteAccessStatus, any>({
+        path: `/remote-access/status`,
+        method: "GET",
+        format: "json",
+        ...params,
+      }),
+  };
   schedules = {
     /**
      * @description list all mowing schedules
@@ -1227,6 +1426,22 @@ export class Api<
       }),
 
     /**
+     * @description HARDWARE_BACKEND from the runtime env (default mowgli)
+     *
+     * @tags settings
+     * @name HardwareBackendList
+     * @summary returns the active hardware backend
+     * @request GET:/settings/hardware-backend
+     */
+    hardwareBackendList: (params: RequestParams = {}) =>
+      this.request<ApiHardwareBackendResponse, any>({
+        path: `/settings/hardware-backend`,
+        method: "GET",
+        format: "json",
+        ...params,
+      }),
+
+    /**
      * @description returns the JSON Schema for mower configuration parameters
      *
      * @tags settings
@@ -1325,6 +1540,22 @@ export class Api<
       }),
   };
   setup = {
+    /**
+     * @description Version and protocol of the prebuilt firmware that /setup/flashBoard would install for the saved board selection, taken from this installation's release (or the latest stable one when it carries none).
+     *
+     * @tags setup
+     * @name FirmwareAvailableList
+     * @summary prebuilt firmware available for the saved board
+     * @request GET:/setup/firmware/available
+     */
+    firmwareAvailableList: (params: RequestParams = {}) =>
+      this.request<TypesFirmwareAvailability, ApiErrorResponse>({
+        path: `/setup/firmware/available`,
+        method: "GET",
+        format: "json",
+        ...params,
+      }),
+
     /**
      * @description flash the mower board with the given config
      *

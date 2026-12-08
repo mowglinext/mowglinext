@@ -1,6 +1,6 @@
 <p align="center">
-  <a href="https://docs.ros.org/en/kilted/">
-    <img src="https://img.shields.io/badge/ROS2-Kilted-22314E?logo=ros" alt="ROS2">
+  <a href="https://docs.ros.org/en/lyrical/">
+    <img src="https://img.shields.io/badge/ROS2-Lyrical-22314E?logo=ros" alt="ROS2">
   </a>
   <a href="https://github.com/ros-navigation/navigation2">
     <img src="https://img.shields.io/badge/Nav2-enabled-blue" alt="Nav2">
@@ -14,15 +14,17 @@
   <a href="https://github.com/Fields2Cover/Fields2Cover">
     <img src="https://img.shields.io/badge/Coverage-Fields2Cover-yellow" alt="Coverage">
   </a>
-  <a href="https://github.com/Pepeuch/universal-gnss">
-    <img src="https://img.shields.io/badge/GNSS-Universal-success" alt="GNSS">
+  <a href="https://github.com/Pepeuch/universal-gnss/releases/tag/v0.7.4-rc6">
+    <img src="https://img.shields.io/badge/Universal%20GNSS-v0.7.4--rc6-success" alt="Universal GNSS v0.7.4-rc6">
   </a>
 </p>
 
 <p align="center">
+  <a href="https://github.com/mowglinext/mowglinext/releases/latest">
+    <img src="https://img.shields.io/github/v/release/mowglinext/mowglinext?label=release&color=22c55e" alt="Latest release">
+  </a>
   <img src="https://img.shields.io/badge/stability-beta-orange" alt="Beta">
   <img src="https://img.shields.io/badge/license-GPLv3%20%2B%20Commercial-green" alt="License">
-
 </p>
 
 <p align="center">
@@ -37,6 +39,10 @@
   <img src="https://img.shields.io/badge/Coverage_Planning-✓-brightgreen">
   <img src="https://img.shields.io/badge/Obstacle_Avoidance-WIP-orange">
   <img src="https://img.shields.io/badge/LiDAR_Correction-✓-brightgreen">
+  <img src="https://img.shields.io/badge/In--GUI_Updates-✓-brightgreen">
+  <img src="https://img.shields.io/badge/Home_Assistant_(MQTT)-✓-brightgreen">
+  <img src="https://img.shields.io/badge/Push_Notifications-✓-brightgreen">
+  <img src="https://img.shields.io/badge/Remote_Access-Tailscale-blue">
   <img src="https://img.shields.io/badge/Hardware_Backend-Mowgli%20%7C%20MAVROS-blue">
 </p>
 
@@ -66,20 +72,33 @@
 
 ---
 
+## What's New in v1.7.0
+
+Around the obstacle, straight onto the dock. Full notes: [v1.7.0 release](https://github.com/mowglinext/mowglinext/releases/tag/v1.7.0).
+
+| | |
+|---|---|
+| 🚧 **Gets round what's in the way** | When it cannot skirt an obstacle, FTC follows its outline and rejoins the plan beyond it. collision_monitor is tuned for work along hedges, and the LiDAR sees trunks on slopes. |
+| 🔌 **Docks straight** | The final approach steers on the GPS track toward a fixed target. A failed low-battery dock is retried, and the station is kept clear. |
+| 🛰️ **Keeps mowing through RTK Float** | With the LiDAR map anchor, a few seconds of Float no longer pause the blade. The localizer has been hardened after the November review. |
+| 🧭 **Smoother transits** | Neighbouring areas join up, the spin at the start of an area is gone, and one bad spot no longer costs the whole zone. |
+| 📍 **GOTO** | Send the mower to a point from ROS 2 or over MQTT (Home Assistant). |
+| 🔄 **Test a fix from the GUI** | The updater can install a pull request marked for preview. The LiDAR dropouts every 32 s caused by the GNSS healthcheck are gone. |
+
 ## What It Does
 
 A fully autonomous mowing stack running on real hardware: undock, navigate to zones, mow strip-by-strip with sub-centimeter accuracy, avoid obstacles, dock to charge, and resume.
 
-**Core:** GTSAM iSAM2 factor-graph localizer (`fusion_graph`) — sole map+odom localizer (GPS + IMU + wheels + optional LiDAR scan-matching + loop-closure, REP-105 map/odom) · Nav2 navigation · BehaviorTree.CPP v4 · multi-area continuous-subpath coverage
+**Core:** GTSAM iSAM2 factor-graph localizer (`fusion_graph`) — sole map+odom localizer (GPS + IMU + wheels, REP-105 map/odom, with an optional LiDAR map anchor that carries the pose through GNSS outages) · Nav2 navigation · BehaviorTree.CPP v4 · multi-area continuous-subpath coverage
 
-**Hardware:** YardForce chassis · ARM64 SBC (RK3566/RK3588, RPi 4/5) · RTK-GNSS via the Universal GNSS runtime (u-blox F9P, Unicore UM98x, or generic NMEA) · LiDAR (LDRobot LD19 / STL27L, RPLIDAR A1) · STM32 firmware
+**Hardware:** YardForce chassis · ARM64 SBC (RK3566/RK3588, RPi 4/5) · RTK-GNSS via the Universal GNSS runtime (u-blox F9P, Unicore UM98x, or generic NMEA) · LiDAR (LDRobot LD19 / STL27L, RPLIDAR A1) · STM32 firmware on the stock Mowgli board, or (beta) stock OpenMower v1 electronics or an ArduRover Pixhawk via MAVROS
 
 See the **[Architecture wiki page](https://github.com/mowglinext/mowglinext/wiki/Architecture)** for full system design and data flow.
 
 ## Dashboard
 
 <p align="center">
-  <img src="docs/screenshots/dashboard-mowing.png" alt="Dashboard — mowing state" width="720">
+  <img src="docs/screenshots/dashboard-idle.png" alt="Dashboard — robot idle on the dock" width="720">
 </p>
 
 State-adaptive hero card with a live mini-map, telemetry tiles, health checks, and contextual actions. Weekly schedule grid, statistics with bar charts, and full Mapbox map editor. Dark-only theme with Visual / Balanced / Efficient display modes, responsive mobile layout.
@@ -97,6 +116,22 @@ curl -sSL https://mowgli.garden/install.sh | bash
 The website composer and bootstrap installer now target the Universal GNSS runtime only for direct GNSS setups.
 
 GUI at `http://<mower-ip>:4006` · See **[Getting Started](https://github.com/mowglinext/mowglinext/wiki/Getting-Started)** for full setup.
+
+### Updating
+
+Since v1.4.0 the mower updates itself from the web interface. **Settings → Updates** checks for published releases every 24 hours, shows a notice in the bell, and installs the release you review with a backup, a health check and automatic rollback. Nothing is ever installed without your confirmation, and never while the robot is mowing.
+
+**Updating to v1.7.0 from v1.6.x needs no firmware reflash:** *Review update* → *Install* in **Settings → Updates**. Coming from an older release, the update changes the mainboard firmware protocol (v9): *Update the update service* first, then *Review update* → *Install*, then use **Flash firmware** when the new interface asks for it. Until the board is reflashed the robot refuses to mow. Details in the [v1.7.0 release notes](https://github.com/mowglinext/mowglinext/releases/tag/v1.7.0).
+
+Mowers installed before v1.4.0 enable it by rerunning the installer once (same answers as the first time):
+
+```bash
+curl -sSL https://mowgli.garden/install.sh | bash     # or: cd ~/mowglinext && ./install/mowglinext.sh
+```
+
+The installer updates its own checkout (no `git pull` needed): it lists any locally modified tracked file and offers to stash it under a named backup, keep it, or abort. Robot configuration under `docker/` is not tracked by git and is never touched. If `docker/docker-compose.yaml` predates managed updates, the installer asks once before replacing it and keeps the old file as `docker-compose.yaml.legacy-<date>`.
+
+Check `docker volume ls | grep mowgli_maps` first: if your map volume is not prefixed `install_`, set `COMPOSE_PROJECT_NAME=<your prefix>` in `docker/.env` before rerunning so the stack keeps its data. The legacy `mowgli-pull && mowgli-up` helpers still work but are no longer the recommended path. Details, tracks, pins and recovery: [`docs/UPDATES.md`](docs/UPDATES.md).
 
 ### Local Webots simulation
 

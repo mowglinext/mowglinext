@@ -275,6 +275,41 @@ std::size_t forwardSkipIndex(const std::vector<geometry_msgs::msg::PoseStamped>&
 // FollowStrip — execute the coverage plan as trackable continuous sub-paths
 // ===========================================================================
 
+void FollowStrip::ensureCostmapSubscriptions(const std::shared_ptr<BTContext>& ctx)
+{
+  // Subscribe (latched) to the global costmap. Created once.
+  if (!costmap_sub_)
+  {
+    costmap_sub_ = ctx->node->create_subscription<nav_msgs::msg::OccupancyGrid>(
+        "/global_costmap/costmap",
+        rclcpp::QoS(1).transient_local().reliable(),
+        [this](nav_msgs::msg::OccupancyGrid::SharedPtr msg)
+        {
+          latest_costmap_ = std::move(msg);
+        });
+    // The global costmap is in delta mode: without the updates this copy is the
+    // first snapshot forever, and a detour would be confirmed / resumed against
+    // obstacles and boundaries that no longer are (or not yet were) there.
+    costmap_update_sub_ = ctx->node->create_subscription<map_msgs::msg::OccupancyGridUpdate>(
+        "/global_costmap/costmap_updates",
+        rclcpp::QoS(10).reliable(),
+        [this](map_msgs::msg::OccupancyGridUpdate::SharedPtr update)
+        {
+          if (!latest_costmap_)
+          {
+            return;  // no base grid yet: the latched full grid supersedes it
+          }
+          // Copy-on-write: a snapshot handed out by a previous tick stays
+          // immutable while this one takes the delta.
+          auto next = std::make_shared<nav_msgs::msg::OccupancyGrid>(*latest_costmap_);
+          if (mowgli_nav2_plugins::ApplyOccupancyGridUpdate(*next, *update))
+          {
+            latest_costmap_ = std::move(next);
+          }
+        });
+  }
+}
+
 BT::NodeStatus FollowStrip::onStart()
 {
   auto ctx = config().blackboard->get<std::shared_ptr<BTContext>>("context");
@@ -567,14 +602,23 @@ BT::NodeStatus FollowStrip::onStart()
   // obstacle-abort can be confirmed and a clear resume pose found. Created once.
   if (!costmap_sub_)
   {
-    costmap_sub_ = ctx->node->create_subscription<nav_msgs::msg::OccupancyGrid>(
-        "/global_costmap/costmap",
-        rclcpp::QoS(1).transient_local().reliable(),
-        [this](nav_msgs::msg::OccupancyGrid::SharedPtr msg)
+    // FTC's turn fallback republishes the rest of the unit here when it rejoins
+    // the plan past a blocked turn (see ControllerRejoin in the header).
+    controller_plan_sub_ = ctx->node->create_subscription<nav_msgs::msg::Path>(
+        "/controller_server/FollowCoveragePath/global_plan",
+        rclcpp::QoS(1).transient_local(),
+        [this](nav_msgs::msg::Path::SharedPtr msg)
         {
-          latest_costmap_ = std::move(msg);
+          if (msg && !msg->poses.empty())
+          {
+            controller_rejoin_ = ControllerRejoin{rclcpp::Time(msg->header.stamp, RCL_ROS_TIME),
+                                                  msg->poses.front().pose};
+          }
         });
   }
+  // Detour-and-continue: the global costmap confirms an obstacle-abort and
+  // finds a clear resume pose. Normally subscribed at construction already.
+  ensureCostmapSubscriptions(ctx);
   // Per-segment detour budget + footprint radius from ports (see providedPorts).
   {
     int max_detours = 5;
@@ -657,6 +701,8 @@ BT::NodeStatus FollowStrip::onStart()
 
 double FollowStrip::distanceToSegmentStart(const std::shared_ptr<BTContext>& ctx) const
 {
+  if (!ctx->tf_buffer)
+    return std::numeric_limits<double>::max();
   if (swath_idx_ >= swaths_.size() || swaths_[swath_idx_].poses.empty())
   {
     return 0.0;
@@ -1282,7 +1328,13 @@ BT::NodeStatus FollowStrip::onRunning()
       checkCoveragePlausibility(ctx);
       saveCoverageResumeState(*ctx);
     }
-    if (swaths_skipped_ >= swaths_.size())
+    // Units already mowed on an earlier pass are never dispatched, so they cannot count as skipped:
+    // comparing against swaths_.size() alone hid a blocked pose from the recovery and from the
+    // exemption below as soon as one unit of the area was done, and the area was retired for it.
+    const bool every_dispatched_unit_refused = swaths_skipped_ > 0 &&
+                                               swaths_mowed_this_pass_ == 0 &&
+                                               swaths_skipped_start_occupied_ == swaths_skipped_;
+    if (swaths_skipped_ >= swaths_.size() || every_dispatched_unit_refused)
     {
       // Issue #487. Two very different reasons land here; only one of them is
       // "this area cannot be mowed".
@@ -1298,18 +1350,17 @@ BT::NodeStatus FollowStrip::onRunning()
       //     spot, so reversing again drives deeper, and picking a direction is
       //     a maintainer decision (see the proposal in the PR for #487).
       // (b) anything else: genuinely unreachable goals this pass.
-      const bool start_pose_blocked = swaths_skipped_ > 0 && swaths_mowed_this_pass_ == 0 &&
-                                      swaths_skipped_start_occupied_ == swaths_skipped_;
-      if (start_pose_blocked)
+      if (every_dispatched_unit_refused)
       {
         ctx->coverage_start_blocked = true;
         ctx->start_blocked_area = area_idx_;
         RCLCPP_WARN(ctx->node->get_logger(),
-                    "FollowStrip: all %zu sub-path transits were refused with START_OCCUPIED and "
-                    "0 swaths were mowed — the ROBOT'S OWN POSE is blocked (standing on a lethal "
+                    "FollowStrip: all %zu dispatched sub-path transits were refused with "
+                    "START_OCCUPIED and 0 swaths were mowed — the ROBOT'S OWN POSE is blocked "
+                    "(standing on a lethal "
                     "or keepout cell), NOT area %u. Keeping the area for a retry instead of "
                     "declaring it unmowable (issue #487)",
-                    swaths_.size(),
+                    swaths_skipped_,
                     area_idx_);
         return BT::NodeStatus::FAILURE;
       }
@@ -1492,6 +1543,7 @@ BT::NodeStatus FollowStrip::onRunning()
     const auto nav_status = ResolveGoalStatus(nav_handle_->get_status(), transit_outcome_->Get());
     if (nav_status == action_msgs::msg::GoalStatus::STATUS_SUCCEEDED)
     {
+      transit_outcome_->Record(GoalOutcome::kSucceeded);
       transit_active_ = false;
       nav_handle_.reset();
       last_detour_stuck_point_.reset();  // the detour this transit was for succeeded
@@ -1805,6 +1857,34 @@ BT::NodeStatus FollowStrip::onRunning()
                 reached_idx,
                 path_progress_idx_,
                 kNonObstacleAbortSkipM);
+    // Re-dispatch the REST of this unit from the stepped cursor instead of moving
+    // on: the cursor is one scalar over all units, so completing a later unit
+    // would book everything left behind here as mowed (unit_resume.hpp).
+    UnitResumeDecision resume;
+    if (swath_idx_ < swaths_.size())
+    {
+      const auto& unit = swaths_[swath_idx_].poses;
+      resume = DecideUnitResume(unit.size(),
+                                reached_idx,
+                                path_progress_idx_,
+                                unit_resumes_without_progress_);
+      if (UnitResumeBudgetSpent(resume))
+      {
+        // One bad stretch must not cost the rest of the unit, which can be the whole zone.
+        const std::size_t leap_idx = forwardSkipIndex(unit, path_progress_idx_, kUnitResumeLeapM);
+        RCLCPP_WARN(ctx->node->get_logger(),
+                    "FollowStrip: unit %zu/%zu — %zu resumes in a row drove nowhere; leaving this "
+                    "stretch behind: resume cursor %zu→%zu poses (~%.0fm)",
+                    swath_idx_ + 1,
+                    swaths_.size(),
+                    resume.consecutive,
+                    path_progress_idx_,
+                    leap_idx,
+                    kUnitResumeLeapM);
+        path_progress_idx_ = leap_idx;
+        resume = DecideUnitResume(unit.size(), reached_idx, leap_idx, 0);
+      }
+    }
     // Persist the (advanced) cursor so the next dispatch resumes past the abort
     // feature instead of re-mowing from the start or re-aborting in place, and so
     // the partial coverage_percent keeps GetNextUnmowedArea from abandoning a
@@ -2621,6 +2701,42 @@ BT::NodeStatus TransitToStrip::onStart()
     return BT::NodeStatus::SUCCESS;
   }
 
+  std::shared_ptr<CoverageEntryGeometry> entry_geometry;
+  if (!config().blackboard->get("_coverage_entry_geometry", entry_geometry) || !entry_geometry)
+  {
+    config().blackboard->set("_coverage_entry_geometry", CoverageEntryGeometry::create(ctx->node));
+  }
+  // A start within kSegmentTransitGapM of a robot that is already inside the
+  // mowing area needs no Nav2 transit: FollowStrip hands it to the coverage
+  // controller directly (sendCurrentSwath: no gap, entry contained). RPP's
+  // footprint check cannot reach a start on the outermost ring beside a hedge
+  // it sees (field 2026-11-09: a 0.36 m transit refused with "collision ahead",
+  // FollowStrip then declared the start blocked, skipped 2 m and transited along
+  // the same hedge: 57 s before the first cut). FTC follows that ring by design.
+  try
+  {
+    if (ctx->tf_buffer && ctx->current_transit_goal.header.frame_id == "map")
+    {
+      const auto tf = ctx->tf_buffer->lookupTransform("map", "base_footprint", tf2::TimePointZero);
+      const double near_gap =
+          std::hypot(ctx->current_transit_goal.pose.position.x - tf.transform.translation.x,
+                     ctx->current_transit_goal.pose.position.y - tf.transform.translation.y);
+      if (near_gap <= mowgli_interfaces::coverage_geometry::kSegmentTransitGapM &&
+          coverageEntryContained(ctx, config().blackboard))
+      {
+        RCLCPP_INFO(ctx->node->get_logger(),
+                    "TransitToStrip: strip start is %.2f m away and the robot is inside the "
+                    "mowing area — no transit, the coverage controller drives it",
+                    near_gap);
+        return BT::NodeStatus::SUCCESS;
+      }
+    }
+  }
+  catch (const tf2::TransformException&)
+  {
+    // No pose: keep the ordinary transit below.
+  }
+
   RCLCPP_INFO(ctx->node->get_logger(),
               "TransitToStrip: goal frame='%s' pos=(%.2f, %.2f)",
               ctx->current_transit_goal.header.frame_id.c_str(),
@@ -3107,7 +3223,9 @@ BT::NodeStatus GetNextUnmowedArea::onStart()
       // targeted area just earned and re-mow it forever. Guarded to the
       // explicit-target path, so normal COMMAND_START iteration still honors
       // completed/attempted skipping.
-      ctx->completed_areas.erase(*ctx->single_area_target);
+      // Its swaths and cursor too: dropping only the completed flag made the re-mow find every
+      // sub-path already done and "finish" in a second (field 2026-10-26).
+      clearAreaCoverageProgress(*ctx, *ctx->single_area_target);
       ctx->attempted_areas.erase(*ctx->single_area_target);
       ctx->incomplete_retired_areas.erase(*ctx->single_area_target);
     }
@@ -3516,6 +3634,8 @@ BT::NodeStatus GetNextUnmowedArea::processResponse()
   // the size of ctx->area_completed_swaths[area] — if it grew since the last
   // dispatch, the previous FollowStrip pass mowed at least one more swath, so
   // reset the counter. This replaces the old cell-coverage-percent high-water.
+  // A pass that got far into an UNFINISHED unit counts too (area_progress.hpp):
+  // a large area drawn with few points has only a few very long units.
   std::size_t done_swaths = 0;
   {
     auto it = ctx->area_completed_swaths.find(current_area_idx_);
@@ -3607,12 +3727,38 @@ BT::NodeStatus GetNextUnmowedArea::processResponse()
   }
 
   auto& n = ctx->area_attempt_count[current_area_idx_];
-  auto last_it = ctx->area_last_coverage.find(current_area_idx_);
-  const bool made_progress = (last_it == ctx->area_last_coverage.end()) ||
-                             (static_cast<float>(done_swaths) > last_it->second + 0.5f);
+  const auto unit_progress_it = ctx->area_unit_progress.find(current_area_idx_);
+  const AreaProgressMark now_mark{done_swaths,
+                                  partialUnitPoses(unit_progress_it != ctx->area_unit_progress.end()
+                                                       ? &unit_progress_it->second
+                                                       : nullptr)};
+  std::optional<AreaProgressMark> last_mark;
+  if (const auto last_it = ctx->area_last_coverage.find(current_area_idx_);
+      last_it != ctx->area_last_coverage.end())
+  {
+    const auto partial_it = ctx->area_last_partial_poses.find(current_area_idx_);
+    last_mark =
+        AreaProgressMark{static_cast<std::size_t>(std::lround(last_it->second)),
+                         partial_it != ctx->area_last_partial_poses.end() ? partial_it->second : 0};
+  }
+  const auto total_it = ctx->area_path_pose_count.find(current_area_idx_);
+  const std::size_t min_partial_gain =
+      minPartialProgressPoses(total_it != ctx->area_path_pose_count.end() ? total_it->second : 0,
+                              BTContext::kAreaProgressEpsilonPct);
+  const bool made_progress = areaPassMadeProgress(last_mark, now_mark, min_partial_gain);
   if (made_progress)
   {
+    if (last_mark && now_mark.done_units == last_mark->done_units)
+    {
+      RCLCPP_INFO(ctx->node->get_logger(),
+                  "GetNextUnmowedArea: area %u — no unit finished, but the last pass got %zu poses "
+                  "further into unfinished ones (>= %zu): counts as progress",
+                  current_area_idx_,
+                  now_mark.partial_poses - last_mark->partial_poses,
+                  min_partial_gain);
+    }
     ctx->area_last_coverage[current_area_idx_] = static_cast<float>(done_swaths);
+    ctx->area_last_partial_poses[current_area_idx_] = now_mark.partial_poses;
     n = 0;
   }
   n++;
@@ -3665,6 +3811,7 @@ BT::NodeStatus GetNextUnmowedArea::processResponse()
 
   setOutput("area_index", current_area_idx_);
   ctx->current_area = static_cast<int>(current_area_idx_);
+  ctx->start_awaiting_dispatch = false;
   RCLCPP_INFO(ctx->node->get_logger(),
               "GetNextUnmowedArea: area %u selected (%zu swath(s) done so far) "
               "— dispatch attempt %u/%u",
@@ -3673,6 +3820,26 @@ BT::NodeStatus GetNextUnmowedArea::processResponse()
               n,
               BTContext::kMaxAreaAttempts);
   return BT::NodeStatus::SUCCESS;
+}
+
+BT::NodeStatus GetNextUnmowedArea::finishExhaustedScan(BTContext& ctx)
+{
+  const bool complete = exhaustedRunIsComplete(ctx);
+  if (complete && ctx.start_awaiting_dispatch && hasRecordedCoverageProgress(ctx))
+  {
+    // Nothing was dispatched since the operator pressed Start, yet every area reads complete:
+    // that is the previous, finished session's progress (its EndSession never ran). Reporting
+    // MOWING_COMPLETE would undock, turn round and dock again on every Start, forever.
+    ctx.start_awaiting_dispatch = false;
+    RCLCPP_WARN(ctx.node->get_logger(),
+                "GetNextUnmowedArea: every area was already complete before this Start — that "
+                "progress is from a finished session, discarding it and mowing from the first "
+                "line");
+    clearRecordedCoverageProgress(ctx);
+    return onStart();
+  }
+  ctx.coverage_all_complete = complete;
+  return BT::NodeStatus::FAILURE;
 }
 
 void GetNextUnmowedArea::onHalted()

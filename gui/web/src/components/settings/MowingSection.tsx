@@ -1,3 +1,4 @@
+import {NumberWithAddon} from '../inputs/NumberWithAddon';
 import React, { useMemo } from "react";
 import { Alert, Card, Col, Form, InputNumber, Row, Select, Space, Switch, Typography } from "antd";
 import { DashboardOutlined, ScissorOutlined } from "@ant-design/icons";
@@ -5,6 +6,7 @@ import { useTranslation } from "react-i18next";
 import { useThemeMode } from "../../theme/ThemeContext.tsx";
 import {CrossHatchSettings} from "./CrossHatchSettings.tsx";
 import { SettingFieldLabel } from "./SettingFieldLabel.tsx";
+import type {SettingsValues} from "../../types/settings.generated";
 
 const { Text, Paragraph } = Typography;
 
@@ -55,8 +57,8 @@ const BLADE_LOAD_MIN_SPEED_RATIO_FLOOR = 0.1;
 const BLADE_RPM_MAX = 10000;
 
 type Props = {
-    values: Record<string, any>;
-    onChange: (key: string, value: any) => void;
+    values: SettingsValues;
+    onChange: (key: string, value: number | boolean | null) => void;
     isOverridden?: (key: string) => boolean;
     hasDefault?: (key: string) => boolean;
     onReset?: (key: string) => void;
@@ -281,7 +283,7 @@ export const MowingSection: React.FC<Props> = ({
                                         value={values.mowing_speed}
                                         onChange={(v) => onChange("mowing_speed", v)}
                                         min={0.05} max={0.6} step={0.05} precision={2}
-                                        style={{ width: "100%" }} addonAfter="m/s"
+                                        style={{ width: "100%" }} after="m/s"
                                     />
                                 </Form.Item>
                             </Col>
@@ -291,7 +293,74 @@ export const MowingSection: React.FC<Props> = ({
                                         value={values.transit_speed}
                                         onChange={(v) => onChange("transit_speed", v)}
                                         min={0.05} max={0.6} step={0.05} precision={2}
-                                        style={{ width: "100%" }} addonAfter="m/s"
+                                        style={{ width: "100%" }} after="m/s"
+                                    />
+                                </Form.Item>
+                            </Col>
+                        </Row>
+                    </Form>
+                </Space>
+            </Card>
+
+            {/* Blade-load slowdown: feed the blade slower when its RPM sags */}
+            <Card size="small" style={{ marginBottom: 16 }}>
+                <Space direction="vertical" size={12} style={{ width: "100%" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                        <div>
+                            {fieldLabel(
+                                "blade_load_slowdown_enabled",
+                                <Text strong style={{ fontSize: 14 }}>
+                                    <DashboardOutlined style={{ marginRight: 6 }} />
+                                    {t("settingsMowing.bladeLoad")}
+                                </Text>,
+                            )}
+                            <Paragraph type="secondary" style={{ margin: "4px 0 0" }}>
+                                {t("settingsMowing.bladeLoadDescription")}
+                            </Paragraph>
+                        </div>
+                        <Switch
+                            checked={bladeLoadEnabled}
+                            onChange={(v) => onChange("blade_load_slowdown_enabled", v)}
+                            aria-label={t("settingsMowing.bladeLoad")}
+                        />
+                    </div>
+                    {bladeLoadRampInvalid && (
+                        <Alert type="warning" showIcon message={t("settingsMowing.bladeLoadRampInvalid")} />
+                    )}
+                    <Form layout="vertical" size="small">
+                        <Row gutter={[16, 0]}>
+                            <Col xs={12} sm={8}>
+                                <Form.Item label={fieldLabel("blade_load_rpm_full", t("settingsMowing.bladeLoadRpmFull"))} tooltip={t("settingsMowing.bladeLoadRpmFullTooltip")}>
+                                    <NumberWithAddon
+                                        aria-label={t("settingsMowing.bladeLoadRpmFull") + ", rpm"}
+                                        value={bladeLoadRpmFull}
+                                        onChange={(v) => onChange("blade_load_rpm_full", v)}
+                                        disabled={!bladeLoadEnabled}
+                                        min={0} max={BLADE_RPM_MAX} step={50} precision={0}
+                                        style={{ width: "100%" }} after="rpm"
+                                    />
+                                </Form.Item>
+                            </Col>
+                            <Col xs={12} sm={8}>
+                                <Form.Item label={fieldLabel("blade_load_rpm_min", t("settingsMowing.bladeLoadRpmMin"))} tooltip={t("settingsMowing.bladeLoadRpmMinTooltip")}>
+                                    <NumberWithAddon
+                                        aria-label={t("settingsMowing.bladeLoadRpmMin") + ", rpm"}
+                                        value={bladeLoadRpmMin}
+                                        onChange={(v) => onChange("blade_load_rpm_min", v)}
+                                        disabled={!bladeLoadEnabled}
+                                        min={0} max={BLADE_RPM_MAX} step={50} precision={0}
+                                        style={{ width: "100%" }} after="rpm"
+                                    />
+                                </Form.Item>
+                            </Col>
+                            <Col xs={12} sm={8}>
+                                <Form.Item htmlFor="setting-blade_load_min_speed_ratio" data-setting-key="blade_load_min_speed_ratio" label={fieldLabel("blade_load_min_speed_ratio", t("settingsMowing.bladeLoadMinSpeedRatio"))} tooltip={t("settingsMowing.bladeLoadMinSpeedRatioTooltip")}>
+                                    <InputNumber aria-label={t("settingsMowing.bladeLoadMinSpeedRatio")} aria-description={t("settingsMowing.bladeLoadMinSpeedRatioTooltip")}  id="setting-blade_load_min_speed_ratio"
+                                        value={values.blade_load_min_speed_ratio ?? BLADE_LOAD_MIN_SPEED_RATIO_DEFAULT}
+                                        onChange={(v) => onChange("blade_load_min_speed_ratio", v)}
+                                        disabled={!bladeLoadEnabled}
+                                        min={BLADE_LOAD_MIN_SPEED_RATIO_FLOOR} max={1.0} step={0.05} precision={2}
+                                        style={{ width: "100%" }}
                                     />
                                 </Form.Item>
                             </Col>
@@ -379,7 +448,7 @@ export const MowingSection: React.FC<Props> = ({
                                             value={values.headland_width}
                                             onChange={(v) => onChange("headland_width", v)}
                                             min={0} max={1.0} step={0.05} precision={2}
-                                            style={{ width: "100%" }} addonAfter="m"
+                                            style={{ width: "100%" }} after="m"
                                         />
                                     </Form.Item>
                                 </Col>
@@ -425,7 +494,7 @@ export const MowingSection: React.FC<Props> = ({
                                             value={values.chassis_safety_inset}
                                             onChange={(v) => onChange("chassis_safety_inset", v)}
                                             min={0} max={0.5} step={0.01} precision={2}
-                                            style={{ width: "100%" }} addonAfter="m"
+                                            style={{ width: "100%" }} after="m"
                                         />
                                     </Form.Item>
                                 </Col>
@@ -435,7 +504,7 @@ export const MowingSection: React.FC<Props> = ({
                                             value={values.min_turning_radius}
                                             onChange={(v) => onChange("min_turning_radius", v)}
                                             min={0.05} max={1.0} step={0.01} precision={2}
-                                            style={{ width: "100%" }} addonAfter="m"
+                                            style={{ width: "100%" }} after="m"
                                         />
                                     </Form.Item>
                                 </Col>
@@ -445,7 +514,7 @@ export const MowingSection: React.FC<Props> = ({
                                             value={values.swath_overlap}
                                             onChange={(v) => onChange("swath_overlap", v)}
                                             min={0} max={0.2} step={0.01} precision={3}
-                                            style={{ width: "100%" }} addonAfter="m"
+                                            style={{ width: "100%" }} after="m"
                                         />
                                     </Form.Item>
                                 </Col>
@@ -488,7 +557,7 @@ export const MowingSection: React.FC<Props> = ({
                                                 disabled={mowAngleIsAuto}
                                                 min={0} max={MOW_ANGLE_MAX_DEG} step={1} precision={0}
                                                 placeholder={t("settingsMowing.mowAngleAuto")}
-                                                style={{ width: "100%" }} addonAfter="°"
+                                                style={{ width: "100%" }} after="°"
                                             />
                                         </Space>
                                     </Form.Item>

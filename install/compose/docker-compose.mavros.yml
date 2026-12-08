@@ -1,0 +1,35 @@
+x-ros2-env: &ros2-env
+  ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-0}
+  RMW_IMPLEMENTATION: rmw_cyclonedds_cpp
+  CYCLONEDDS_URI: file:///cyclonedds.xml
+  ROS_AUTOMATIC_DISCOVERY_RANGE: LOCALHOST
+  RCUTILS_COLORIZED_OUTPUT: "1"
+  RCUTILS_LOGGING_USE_STDOUT: "1"
+
+services:
+  mavros:
+    container_name: mowgli-mavros
+    image: ${MAVROS_IMAGE}
+    network_mode: host
+    ipc: host
+    privileged: true
+    volumes:
+      - /dev:/dev
+      - ./docker/config/mavros:/ros2_ws/config:ro
+      # The older MAVROS Cyclone DDS cannot parse the main peer pruning option.
+      - ./docker/config/cyclonedds-mavros.xml:/cyclonedds.xml:ro
+    environment:
+      <<: *ros2-env
+      HARDWARE_BACKEND: ${HARDWARE_BACKEND:-mavros}
+      MAVROS_ENABLED: ${MAVROS_ENABLED:-true}
+      MAVROS_PORT: ${MAVROS_PORT:-/dev/mavros}
+      MAVROS_BAUD: ${MAVROS_BAUD:-921600}
+      MAVROS_GCS_URL: ${MAVROS_GCS_URL:-}
+      MAVROS_TGT_SYSTEM: ${MAVROS_TGT_SYSTEM:-1}
+      MAVROS_TGT_COMPONENT: ${MAVROS_TGT_COMPONENT:-1}
+      MAVROS_AUTOPILOT: ${MAVROS_AUTOPILOT:-ardupilot}
+      # Opt-in temporary serial GPS1 canonical source; use only with GNSS stack disabled.
+      MAVROS_GPS1_CANONICAL: ${MAVROS_GPS1_CANONICAL:-false}
+      GNSS_SOURCE: ${GNSS_SOURCE:-direct}
+      GNSS_MAVROS_SOURCE: ${GNSS_MAVROS_SOURCE:-gps1}
+    restart: unless-stopped

@@ -17,6 +17,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -315,13 +316,19 @@ struct BTContext
   /// despite advancing 0.3 → 18.6 % across the 5 dispatches. Cleared by
   /// EndSession.
   std::map<uint32_t, uint32_t> area_attempt_count;
-  /// Best coverage_percent seen for an area so far this session, used to
-  /// decide whether a dispatch made progress (and thus resets the
-  /// no-progress attempt counter). Cleared by EndSession.
+  /// High-water mark of the units booked fully mowed in an area this session
+  /// (area_completed_swaths size), used to decide whether a dispatch made
+  /// progress and thus resets the no-progress attempt counter. Cleared by
+  /// EndSession.
   std::map<uint32_t, float> area_last_coverage;
+  /// Its partner (area_progress.hpp): the high-water mark of the furthest
+  /// poses reached inside the area's UNFINISHED units (area_unit_progress), so
+  /// a pass that mowed a long stretch of a long unit is not "no progress".
+  /// Reset with area_last_coverage, everywhere.
+  std::map<uint32_t, std::size_t> area_last_partial_poses;
   static constexpr uint32_t kMaxAreaAttempts = 5;
-  /// Minimum coverage_percent gain that counts as progress (resets the
-  /// no-progress counter). Below this, a dispatch is treated as stuck.
+  /// Share of an area's plan an unfinished unit must gain to count as
+  /// progress (minPartialProgressPoses, never below ~1 m of path).
   static constexpr float kAreaProgressEpsilonPct = 0.5f;
 
   // -----------------------------------------------------------------------
@@ -643,11 +650,26 @@ struct BTContext
   /// 0.5-1 V on motor transients; see battery_filter.hpp.
   float battery_voltage_filtered{0.0f};
 
+  /// Steady-clock time of the last valid /hardware_bridge/power sample (the one
+  /// battery_voltage_filtered was last updated from). Default-constructed until
+  /// the first valid sample. Read by ~/goto_pose to refuse a GOTO on stale
+  /// battery data.
+  std::chrono::steady_clock::time_point last_power_time{};
+
   float gps_quality{0.0f};
 
   /// Latest GPS position in map frame (from /gps/absolute_pose)
   double gps_x{0.0};
   double gps_y{0.0};
+
+  /// Latest fused (GNSS-anchored) pose in the map frame, from /odometry/filtered_map, with
+  /// its receipt time. DockRobot's stall check reads it: a spinning wheel reports travel the
+  /// chassis never made, the fused pose does not.
+  double fused_x{0.0};
+  double fused_y{0.0};
+  double fused_yaw{0.0};
+  std::chrono::steady_clock::time_point fused_pose_time{};
+  bool fused_pose_valid{false};
 
   // -----------------------------------------------------------------------
   // GPS quality classification (derived from gps_quality / fix_type)
@@ -722,6 +744,11 @@ struct BTContext
 
   /// Current navigation mode: "precise" or "degraded"
   std::string current_nav_mode{"precise"};
+  /// lidar_enabled AND use_lidar_map_anchor (behavior_tree_node param
+  /// precision_lidar_map_mode): the LiDAR map holds the pose, so RTK Float keeps
+  /// the full transit/mowing speed in SetNavMode "degraded" (operator decision
+  /// 2026-11-09, same as the precision gate's LiDAR-map mode).
+  bool lidar_map_mode{false};
 
   /// Whether SetNav2Lifecycle has suspended (PAUSEd) the Nav2 lifecycle
   /// stack to save CPU/thermal budget while idle on the dock. Tracked here
@@ -914,10 +941,11 @@ struct BTContext
   /// whenever a RUNNING StatefulActionNode is halted by a parent.
   ///
   /// Consumed by IsDocking, which BoundaryGuard uses to EXEMPT the blade-off
-  /// dock transit (command 1) from the SoftBoundaryHandler: every DockRobot
-  /// is entered only after SetMowerEnabled(false) and can never overlap the
-  /// blade-on FollowStrip subtree, so "docking_active under command 1" is
-  /// provably a blade-OFF transit — the boundary handler must NOT cancel it.
+  /// dock transit (command 1, or command 9 for a GOTO) from the
+  /// SoftBoundaryHandler: every DockRobot is entered only after
+  /// SetMowerEnabled(false) and can never overlap the blade-on FollowStrip
+  /// subtree, so "docking_active under command 1 or 9" is provably a blade-OFF
+  /// transit — the boundary handler must NOT cancel it.
   /// Blade-ON mowing (FollowStrip) keeps full boundary protection because
   /// docking_active is false there. See main_tree.xml BoundaryGuard.
   bool docking_active{false};
@@ -929,6 +957,9 @@ struct BTContext
   double dock_x{0.0};
   double dock_y{0.0};
   double dock_yaw{0.0};
+  /// False until map_server's latched /map_server_node/docking_pose arrives.
+  bool dock_pose_known{false};
+  DockStationZone dock_station_zone;
 
   // -----------------------------------------------------------------------
   // Legacy coverage path components (retained for potential future use).

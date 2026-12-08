@@ -38,20 +38,34 @@ interface DiagnosticArray {
  * KeyValue list.
  */
 export const useFusionGraphDiagnostics = () => {
+    const progressBySource = useRef(new Map<string, DiagnosticProgress>());
+    const lastSource = useRef<string | undefined>(undefined);
     const [stats, setStats] = useState<FusionGraphStats | null>(null);
 
 
-    const stream = useWS<string>(
-        () => { /* closed */ },
+
+    const stream = useWS<unknown>(
+        () => {
+            for (const [key, value] of progressBySource.current) progressBySource.current.set(key, {...value, blocked: true});
+            setStats(previous => previous ? {...previous, lastDisconnectAt: performance.now(), healthBlocked: true} : null);
+        },
         () => { /* connected */ },
         (e) => {
             try {
-                const msg: DiagnosticArray = (e as any);
-                const entry = msg.status?.[0];
-                if (!entry) return;
-                const values: Record<string, string> = {};
-                for (const v of entry.values ?? []) {
-                    values[v.key] = v.value;
+                const decoded = decodeDiagnosticFrame(e);
+                if (!decoded) return;
+                const {entry, stamp} = decoded;
+                const values: Record<string, string> = Object.fromEntries(entry.values.map(({key, value}) => [key, value]));
+                const receivedMonotonic = performance.now();
+                const sourceStamp = stamp && Number.isFinite(stamp.sec) && Number.isFinite(stamp.nanosec)
+                    && (stamp.sec > 0 || stamp.nanosec > 0)
+                    ? `${stamp.sec}.${String(stamp.nanosec).padStart(9, '0')}` : undefined;
+                const sourceIdentity = sourceStamp ? `${entry.name}|${entry.hardware_id ?? ''}|${sourceStamp}` : undefined;
+                const key = JSON.stringify([entry.name, entry.hardware_id ?? '']);
+                const before = progressBySource.current.get(key);
+                let progress = advanceDiagnosticProgress(before, e, receivedMonotonic);
+                if (lastSource.current !== undefined && lastSource.current !== key && (!before || before.stamp === progress.stamp)) {
+                    progress = {...progress, blocked: true};
                 }
                 const receivedMonotonic = performance.now();
                 const stamp = msg.header?.stamp;
@@ -76,10 +90,11 @@ export const useFusionGraphDiagnostics = () => {
         },
     );
 
+    const {start, stop} = stream;
     useEffect(() => {
-        stream.start("/api/mowglinext/subscribe/fusionDiag");
-        return () => stream.stop();
-    }, []);
+        start("/api/mowglinext/subscribe/fusionDiag");
+        return () => stop();
+    }, [start, stop]);
 
     return {stats};
 };

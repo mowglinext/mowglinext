@@ -27,7 +27,23 @@ namespace fusion_graph
 {
  void FusionGraphNode::OnWheelOdom(nav_msgs::msg::Odometry::ConstSharedPtr msg)
 {
+  ObserveMotionClockEpoch();
+  if (msg->header.stamp.sec < 0 || msg->header.stamp.nanosec >= 1000000000u ||
+      !std::isfinite(msg->twist.twist.linear.x) || !std::isfinite(msg->twist.twist.linear.y) ||
+      !std::isfinite(msg->twist.twist.angular.z))
+    return;
   const rclcpp::Time stamp(msg->header.stamp);
+  if (last_wheel_stamp_ && stamp <= *last_wheel_stamp_)
+    return;
+  {
+    std::lock_guard<std::mutex> lock(tf_state_mu_);
+    const auto now_ns = this->now().nanoseconds();
+    motion_support_.Accept(true,
+                           stamp.nanoseconds(),
+                           now_ns,
+                           motion_clock_epoch_.load(std::memory_order_acquire));
+    MotionPublicationAllowedLocked(now_ns, now_ns);
+  }
   // Latest forward velocity for the local-frame DR integration in OnImu.
   // twist.linear.y is non-holonomically locked to 0 by hardware_bridge
   // (tight vy covariance) — we mirror that by only integrating vx.
@@ -45,7 +61,7 @@ namespace fusion_graph
   if (last_wheel_stamp_)
   {
     double dt = (stamp - *last_wheel_stamp_).seconds();
-    if (dt > 0.0 && dt < 1.0)
+    if (dt > 0.0 && dt < kMotionIntegrationGapS)
     {
       graph_->AddWheelTwist(msg->twist.twist.linear.x,
                             msg->twist.twist.linear.y,
@@ -69,13 +85,17 @@ namespace fusion_graph
 
 void FusionGraphNode::OnImu(sensor_msgs::msg::Imu::ConstSharedPtr msg)
 {
+  ObserveMotionClockEpoch();
+  if (msg->header.stamp.sec < 0 || msg->header.stamp.nanosec >= 1000000000u ||
+      !std::isfinite(msg->angular_velocity.z))
+    return;
   const rclcpp::Time stamp(msg->header.stamp);
   if (last_imu_stamp_ && stamp == *last_imu_stamp_)
     return;
   if (last_imu_stamp_)
   {
     double dt = (stamp - *last_imu_stamp_).seconds();
-    if (dt > 0.0 && dt < 1.0)
+    if (dt > 0.0 && dt < kMotionIntegrationGapS)
     {
       graph_->AddGyroDelta(msg->angular_velocity.z, dt);
       // Local-frame dead reckoning. Yaw integrates the bias-corrected
@@ -203,9 +223,12 @@ if (((msg->latitude-10)<1E-2) &&  ((msg->longitude-10)<1E-2))
   using mowgli_interfaces::gnss_observation_freshness::ObservationUpdate;
   if (observation_update == ObservationUpdate::kRosTimeDiscontinuity)
   {
+    graph_->InvalidateGnssSupport();
+    SynchronizeSupportEpoch();
     last_rtk_fixed_stamp_.reset();
     last_usable_gnss_stamp_.reset();
     last_gps_map_xy_.reset();
+    last_gps_sigma_m_.reset();
     ResetRtkWrongFixAccumulators(wheel_dist_since_last_gps_m_, abs_dtheta_since_last_gps_rad_);
     RCLCPP_WARN(get_logger(), "fusion_graph: ROS time moved backward; GNSS evidence epoch reset");
     return;
@@ -222,6 +245,13 @@ if (((msg->latitude-10)<1E-2) &&  ((msg->longitude-10)<1E-2))
     }
     return;
   }
+
+  // Stuck-gate stand-down input: rotation since the PREVIOUS GNSS observation.
+  // Captured and reset here, before any gate below can return, so it resets on
+  // every new observation whatever its verdict (see fusion_graph_node.hpp —
+  // it must answer "are we turning right now").
+  const double abs_dtheta_since_prev_sample_rad = abs_dtheta_since_last_gps_sample_rad_;
+  abs_dtheta_since_last_gps_sample_rad_ = 0.0;
 
   // First valid fix gates the dock-arrival pose seed below. Without
   // this, a robot that boots already docked could anchor on the dock
@@ -320,14 +350,17 @@ if ((std::isfinite(mx))&&(std::isfinite(my))&&(std::isfinite(msg->latitude)) && 
   last_gps_lat_ = msg->latitude;
   last_gps_lon_ = msg->longitude;
 
-  // RTK wrong-fix detection — fires before any QueueGnss so a bad
-  // sample never reaches iSAM2. F9P can re-solve the carrier-phase
-  // ambiguity on a different integer set after a brief signal drop
-  // (vegetation, multipath spike) and the new solution jumps by
-  // 3-10 cm while still reporting status=GBAS_FIX with sub-cm
-  // covariance. If the wheel says we didn't move, the jump is not
-  // real motion — drop the sample.
-  if (last_gps_map_xy_)
+  // Payload-value change tracking for the stuck-receiver gate further below
+  // (mowglinext#694 — see gps_stuck_gate.hpp). Runs here, unconditionally,
+  // for every sample that reached this point — i.e. since the reported GPS
+  // VALUE last changed — so the distance accumulator stays correct even
+  // though the wrong-fix/sigma/docking gates below can each return before
+  // reaching the stuck check itself. NaN-initialized last_gps_lat_/lon_
+  // always count the first real fix as a change. Only the DISTANCE
+  // accumulator resets here — the rotation stand-down accumulator was reset
+  // at the top for every new observation (not just on a value change); see
+  // fusion_graph_node.hpp for why the two differ.
+  if (GpsValueChanged(msg->latitude, msg->longitude, last_gps_lat_, last_gps_lon_))
   {
     const double jump = std::hypot(mx - (*last_gps_map_xy_).x(), my - (*last_gps_map_xy_).y());
     // Motion-consistent gate: the GPS step must be explainable by how far the
@@ -364,14 +397,21 @@ if ((std::isfinite(mx))&&(std::isfinite(my))&&(std::isfinite(msg->latitude)) && 
       return;
     }
   }
-  last_gps_map_xy_ = gtsam::Vector2(mx, my);
-  ResetRtkWrongFixAccumulators(wheel_dist_since_last_gps_m_, abs_dtheta_since_last_gps_rad_);
+  last_gps_lat_ = msg->latitude;
+  last_gps_lon_ = msg->longitude;
 
   // covariance[0] is variance of east; take sqrt for sigma. Use the
   // diagonal mean for a single sigma_xy (factor model is isotropic).
   const double var_x = msg->position_covariance[0];
   const double var_y = msg->position_covariance[4];
-  double sigma = std::sqrt(0.5 * (var_x + var_y));
+  const double receiver_sigma = std::sqrt(0.5 * (var_x + var_y));
+  double sigma = receiver_sigma;
+  // Both precision rejects run BEFORE the wrong-fix gate below, so a fix with no
+  // trustworthy accuracy never becomes that gate's reference position (it used
+  // to, and the good fix after it then looked like a jump and was dropped).
+  // They leave the gate's reference and accumulators untouched: the next valid
+  // fix is compared with the last valid one against the travel since then.
+  //
   // SAFETY: a fix with UNKNOWN covariance, or a zero/non-finite reported σ, has
   // NO trustworthy accuracy. The old code set σ=-1.0 here as a "floor" sentinel,
   // but graph_manager then clamps σ UP to gps_sigma_floor (3 mm) — so a fix with
@@ -426,6 +466,64 @@ if ((std::isfinite(mx))&&(std::isfinite(my))&&(std::isfinite(msg->latitude)) && 
                          gps_max_sigma_reject_m_);
     return;
   }
+
+  // RTK wrong-fix detection — fires before any QueueGnss so a bad
+  // sample never reaches iSAM2. F9P can re-solve the carrier-phase
+  // ambiguity on a different integer set after a brief signal drop
+  // (vegetation, multipath spike) and the new solution jumps by
+  // 3-10 cm while still reporting status=GBAS_FIX with sub-cm
+  // covariance. If the wheel says we didn't move, the jump is not
+  // real motion — drop the sample.
+  if (last_gps_map_xy_)
+  {
+    const double jump = std::hypot(mx - (*last_gps_map_xy_).x(), my - (*last_gps_map_xy_).y());
+    // Motion-consistent gate: the GPS step must be explainable by how far the
+    // chassis ACTUALLY travelled since the last fix (wheel arc + lever-arm
+    // sweep from in-place rotation) plus a fixed slack budget. The motion-
+    // consistent gate compares the jump against actual wheel travel at any
+    // speed and reduces to the old fixed budget when stationary (wheel_dist≈0).
+    // rtk_wrongfix_max_jump_m is the slack on top of travel — size it to a
+    // few × the raw GNSS jitter σ. See rtk_wrongfix_gate.hpp for the pure
+    // decision function + unit tests (test_rtk_wrongfix_gate.cpp).
+    // The slack grows with the reported σ of the two fixes compared, so RTK
+    // Float jitter on a parked robot is not read as a wrong-fix
+    // (WrongFixSlackM; unchanged under RTK-Fixed).
+    const double slack_m = WrongFixSlackM(rtk_wrongfix_max_jump_m_,
+                                          rtk_wrongfix_sigma_k_,
+                                          last_gps_sigma_m_.value_or(receiver_sigma),
+                                          receiver_sigma);
+    if (GpsJumpImplausible(jump,
+                           slack_m,
+                           lever_arm_radius_m_,
+                           abs_dtheta_since_last_gps_rad_,
+                           wheel_dist_since_last_gps_m_))
+    {
+      graph_->RecordGpsRejectWrongFix();
+      RCLCPP_WARN_THROTTLE(get_logger(),
+                           *get_clock(),
+                           2000,
+                           "fusion_graph: RTK wrong-fix? jump=%.3f m, wheel=%.3f m, "
+                           "sweep_budget=%.3f m, slack=%.3f m — sample dropped",
+                           jump,
+                           wheel_dist_since_last_gps_m_,
+                           lever_arm_radius_m_ * abs_dtheta_since_last_gps_rad_,
+                           slack_m);
+      // Reset accumulators + cache so a repeated wrong-fix doesn't
+      // permanently lock us out — once two consecutive samples agree,
+      // last_gps_map_xy_ updates and we resume normal flow. See
+      // rtk_wrongfix_gate.hpp's header comment: this reset MUST happen on
+      // reject as well as accept, or the gate becomes the reverted
+      // GnssMobileGate's reject-forever failure mode.
+      last_gps_map_xy_ = gtsam::Vector2(mx, my);
+      last_gps_sigma_m_ = receiver_sigma;
+      ResetRtkWrongFixAccumulators(wheel_dist_since_last_gps_m_, abs_dtheta_since_last_gps_rad_);
+      return;
+    }
+  }
+  last_gps_map_xy_ = gtsam::Vector2(mx, my);
+  last_gps_sigma_m_ = receiver_sigma;
+  ResetRtkWrongFixAccumulators(wheel_dist_since_last_gps_m_, abs_dtheta_since_last_gps_rad_);
+
   // Robust noise model on GPS — applied unconditionally now (was
   // RTK-Float only). Field measurement 2026-05-17 (gps_stability.py,
   // 10 min stationary on RTK-Fixed 100 %) showed even Fixed solutions
@@ -561,6 +659,7 @@ if ((std::isfinite(mx))&&(std::isfinite(my))&&(std::isfinite(msg->latitude)) && 
                                 dock,
                                 dock_reanchor_sigma_xy_m_,
                                 std::max(dock_pose_yaw_sigma_rad_, 0.035));
+            SynchronizeSupportEpoch();
           }
           last_dock_reanchor_node_ = snap->node_index;
         }
@@ -651,6 +750,7 @@ if ((std::isfinite(mx))&&(std::isfinite(my))&&(std::isfinite(msg->latitude)) && 
   // state at callback-delivery time.
   const rclcpp::Time measurement_stamp(msg->header.stamp, get_clock()->get_clock_type());
   std::optional<uint64_t> measurement_node;
+  std::optional<gtsam::Vector2> antenna_in_node;
   if (graph_->IsInitialized() && measurement_stamp.nanoseconds() != 0)
   {
     constexpr double kFutureStampToleranceS = 0.5;
@@ -672,6 +772,23 @@ if ((std::isfinite(mx))&&(std::isfinite(my))&&(std::isfinite(msg->latitude)) && 
                            5000,
                            "fusion_graph: no live graph node at/before GNSS epoch; sample dropped");
       return;
+    }
+    // Retime to the acquisition instant. The node is up to one node period
+    // (more when stationary-throttled) before the fix; at mowing speed that is
+    // ~1 cm of travel the factor used to attribute to the node itself. The
+    // continuous odometry history (also used by the LiDAR anchor) gives the
+    // node→acquisition displacement; the antenna at that instant, expressed in
+    // the node's body frame, replaces the lever arm. No history match (just
+    // re-seeded, stamp newer than the last IMU sample) = previous behaviour.
+    if (const auto at = lidar_scan_history_.At(measurement_stamp.seconds(),
+                                               this->now().seconds(),
+                                               kGnssRetimeMaxAgeS);
+        at && graph_->GetPose(at->index))
+    {
+      measurement_node = at->index;
+      const gtsam::Point2 antenna =
+          at->offset.transformFrom(gtsam::Point2(lever_arm_x_m_, lever_arm_y_m_));
+      antenna_in_node = gtsam::Vector2(antenna.x(), antenna.y());
     }
   }
 //#ifdef AvecQueueGnss
@@ -736,8 +853,17 @@ if ((std::isfinite(mx))&&(std::isfinite(my))&&(std::isfinite(msg->latitude)) && 
     auto snap = graph_->LatestSnapshot();
     if (snap)
     {
-      const double dx = mx - snap->pose.x();
-      const double dy = my - snap->pose.y();
+      // Use the freshest yaw seed if we have one (COG/mag have already
+      // populated seed_yaw_ if they're alive); otherwise keep the
+      // autoloaded yaw — it's better than nothing and the next COG
+      // sample will pull it.
+      const double yaw = seed_yaw_.value_or(snap->pose.theta());
+      // mx/my is the ANTENNA; the graph pose is base_footprint. Remove the
+      // lever arm rotated by the heading being anchored.
+      const gtsam::Pose2 anchor =
+          gtsam::Pose2(mx, my, yaw) * gtsam::Pose2(-lever_arm_x_m_, -lever_arm_y_m_, 0.0);
+      const double dx = anchor.x() - snap->pose.x();
+      const double dy = anchor.y() - snap->pose.y();
       const double dist = std::hypot(dx, dy);
       if (dist > rtk_autoload_override_threshold_m_)
       {
@@ -764,8 +890,8 @@ if ((std::isfinite(mx))&&(std::isfinite(my))&&(std::isfinite(msg->latitude)) && 
                     static_cast<unsigned long>(snap->node_index),
                     snap->pose.x(),
                     snap->pose.y(),
-                    mx,
-                    my,
+                    anchor.x(),
+                    anchor.y(),
                     dist);
       }
       else

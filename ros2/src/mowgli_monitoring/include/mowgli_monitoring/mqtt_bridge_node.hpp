@@ -150,12 +150,15 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "action_msgs/msg/goal_status_array.hpp"
+#include "action_msgs/srv/cancel_goal.hpp"
 #include "diagnostic_msgs/msg/diagnostic_array.hpp"
 #include "geometry_msgs/msg/polygon.hpp"
 #include "mowgli_interfaces/gnss_status_utils.hpp"
@@ -322,6 +325,67 @@ private:
 // ---------------------------------------------------------------------------
 // MqttBridgeNode
 // ---------------------------------------------------------------------------
+
+/**
+ * @brief A ~/goto action client whose next goal ID is chosen by the caller.
+ *
+ * The MQTT bridge saves a goal's ID before the goal leaves, so that a goal a
+ * crashed run sent — even one whose response it never received — can be
+ * canceled by that ID after a restart. rclcpp_action draws the ID from the
+ * virtual ClientBase::generate_goal_id(), which this client overrides. That
+ * function is documented as internal to rclcpp_action: this relies on the
+ * rclcpp_action of the ROS distribution the image is built with, and
+ * test_mqtt_goto checks that the chosen ID is the one the server sees.
+ */
+class PresetIdGotoClient : public rclcpp_action::Client<mowgli_interfaces::action::Goto>
+{
+public:
+  using rclcpp_action::Client<mowgli_interfaces::action::Goto>::Client;
+
+  /// Created and registered with the node like rclcpp_action::create_client().
+  static std::shared_ptr<PresetIdGotoClient> create(rclcpp::Node& node, const std::string& name)
+  {
+    std::weak_ptr<rclcpp::node_interfaces::NodeWaitablesInterface> weak_waitables =
+        node.get_node_waitables_interface();
+    std::shared_ptr<PresetIdGotoClient> client(
+        new PresetIdGotoClient(node.get_node_base_interface(),
+                               node.get_node_graph_interface(),
+                               node.get_node_logging_interface(),
+                               name),
+        [weak_waitables](PresetIdGotoClient* ptr)
+        {
+          if (auto waitables = weak_waitables.lock())
+          {
+            waitables->remove_waitable(
+                std::shared_ptr<PresetIdGotoClient>(ptr, [](PresetIdGotoClient*) {}), nullptr);
+          }
+          delete ptr;
+        });
+    node.get_node_waitables_interface()->add_waitable(client, nullptr);
+    return client;
+  }
+
+  /// The ID the next async_send_goal() uses.
+  void set_next_goal_id(const rclcpp_action::GoalUUID& id)
+  {
+    next_goal_id_ = id;
+  }
+
+protected:
+  rclcpp_action::GoalUUID generate_goal_id() override
+  {
+    if (next_goal_id_)
+    {
+      const auto id = *next_goal_id_;
+      next_goal_id_.reset();
+      return id;
+    }
+    return rclcpp_action::Client<mowgli_interfaces::action::Goto>::generate_goal_id();
+  }
+
+private:
+  std::optional<rclcpp_action::GoalUUID> next_goal_id_;
+};
 
 /**
  * @brief Bridges selected ROS2 topics to/from an MQTT broker.

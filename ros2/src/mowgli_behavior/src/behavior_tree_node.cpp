@@ -28,6 +28,7 @@
 #include "ament_index_cpp/get_package_share_path.hpp"
 #include "behaviortree_cpp/behavior_tree.h"
 #include "behaviortree_cpp/loggers/bt_cout_logger.h"
+#include "geometry_msgs/msg/pose_stamped.hpp"
 #include "geometry_msgs/msg/twist_stamped.hpp"
 #include "mowgli_behavior/action_nodes.hpp"
 #include "mowgli_behavior/battery_filter.hpp"
@@ -35,6 +36,7 @@
 #include "mowgli_behavior/blade_control_service.hpp"
 #include "mowgli_behavior/bt_context.hpp"
 #include "mowgli_behavior/condition_nodes.hpp"
+#include "mowgli_behavior/coverage_entry.hpp"
 #include "mowgli_behavior/coverage_nodes.hpp"
 #include "mowgli_behavior/coverage_orientation_service.hpp"
 #include "mowgli_behavior/coverage_persistence.hpp"
@@ -42,6 +44,7 @@
 #include "mowgli_behavior/external_rain_state.hpp"
 #include "mowgli_behavior/fleet_yield_service.hpp"
 #include "mowgli_behavior/localization_health.hpp"
+#include "mowgli_behavior/precision_coverage_support.hpp"
 #include "mowgli_behavior/recording_nodes.hpp"
 #include "mowgli_behavior/status_snapshot.hpp"
 #include "mowgli_behavior/stop_reason.hpp"
@@ -51,9 +54,11 @@
 #include "mowgli_interfaces/msg/coverage_session.hpp"
 #include "mowgli_interfaces/msg/dig_event.hpp"
 #include "mowgli_interfaces/msg/emergency.hpp"
+#include "mowgli_interfaces/msg/gnss_fusion_update.hpp"
 #include "mowgli_interfaces/msg/gnss_status.hpp"
 #include "mowgli_interfaces/msg/power.hpp"
 #include "mowgli_interfaces/msg/status.hpp"
+#include "mowgli_interfaces/srv/goto_pose.hpp"
 #include "mowgli_interfaces/srv/high_level_control.hpp"
 #include "mowgli_interfaces/srv/set_fleet_assignment.hpp"
 #include "mowgli_interfaces/srv/start_in_area.hpp"
@@ -66,6 +71,7 @@
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp_action/rclcpp_action.hpp"
 #include "sensor_msgs/msg/laser_scan.hpp"
+#include "sensor_msgs/msg/nav_sat_fix.hpp"
 #include "std_msgs/msg/bool.hpp"
 #include "std_msgs/msg/int32.hpp"
 #include "std_msgs/msg/string.hpp"
@@ -185,6 +191,40 @@ context_->helper_node =
                   context_->resume_after_incomplete_end ? "true" : "false");
     }
 
+    precision_support_ = std::make_shared<PrecisionCoverageSupport>();
+    // Injected by full_system.launch.py: lidar_enabled AND use_lidar_map_anchor.
+    context_->lidar_map_mode = declare_parameter<bool>("precision_lidar_map_mode", false);
+    precision_support_->SetLidarMapMode(context_->lidar_map_mode);
+    context_->coverage_precision_ready = [this]()
+    {
+      const auto ros_now = now();
+      return precision_support_->Ready(
+          ros_now.nanoseconds(),
+          steadyNowNs(),
+          [this, &ros_now](int64_t support_ns)
+          {
+            if (!context_->tf_buffer)
+              return false;
+            try
+            {
+              const rclcpp::Time support(support_ns, get_clock()->get_clock_type());
+              if (!context_->tf_buffer->canTransform("map", "base_footprint", support))
+                return false;
+              // Available at now (a static or future-dated chain), or the newest
+              // broadcast is recent: see PrecisionCoverageSupport::TfCurrent.
+              if (context_->tf_buffer->canTransform("map", "base_footprint", ros_now))
+                return true;
+              const auto latest =
+                  context_->tf_buffer->lookupTransform("map", "base_footprint", tf2::TimePointZero);
+              return PrecisionCoverageSupport::TfCurrent(
+                  rclcpp::Time(latest.header.stamp).nanoseconds(), ros_now.nanoseconds());
+            }
+            catch (const std::exception&)
+            {
+              return false;
+            }
+          });
+    };
     setupSubscribers();
     setupServiceServer();
     setupBehaviorTree();
@@ -358,6 +398,7 @@ private:
           // Derive battery_percent from voltage using
           // configurable thresholds from ROS parameters.
           context_->battery_voltage_filtered = *v_filtered;
+          context_->last_power_time = std::chrono::steady_clock::now();
           context_->battery_percent =
               batteryPercentFromVoltage(*v_filtered, battery_empty_voltage_, battery_full_voltage_);
           observeRestoredMowPower(*context_, msg->charger_enabled);
@@ -563,6 +604,13 @@ private:
               std::sqrt(std::max({msg->pose.covariance[0], msg->pose.covariance[7], 0.0}));
           std::lock_guard<std::mutex> lock(context_->context_mutex);
           loc_obs_.fused_sigma_xy_m = sigma;
+          const auto& q = msg->pose.pose.orientation;
+          context_->fused_x = msg->pose.pose.position.x;
+          context_->fused_y = msg->pose.pose.position.y;
+          context_->fused_yaw =
+              std::atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z));
+          context_->fused_pose_time = std::chrono::steady_clock::now();
+          context_->fused_pose_valid = true;
           updateLocalizationHealthLocked();
         });
 
@@ -651,11 +699,26 @@ private:
           }
         });
 
+    raw_gnss_fix_sub_ = create_subscription<sensor_msgs::msg::NavSatFix>(
+        "/gps/fix",
+        rclcpp::SensorDataQoS(),
+        [this](sensor_msgs::msg::NavSatFix::ConstSharedPtr msg)
+        {
+          precision_support_->AddFix(*msg, now().nanoseconds(), steadyNowNs());
+        });
+    gnss_update_sub_ = create_subscription<mowgli_interfaces::msg::GnssFusionUpdate>(
+        "/fusion_graph/gnss_update",
+        rclcpp::QoS(10).reliable().transient_local(),
+        [this](mowgli_interfaces::msg::GnssFusionUpdate::ConstSharedPtr msg)
+        {
+          precision_support_->AddReport(*msg, now().nanoseconds(), steadyNowNs());
+        });
     gnss_status_sub_ = create_subscription<mowgli_interfaces::msg::GnssStatus>(
         "/gps/status",
         10,
         [this](mowgli_interfaces::msg::GnssStatus::ConstSharedPtr msg)
         {
+          precision_support_->AddStatus(*msg, now().nanoseconds(), steadyNowNs());
           std::lock_guard<std::mutex> lock(context_->context_mutex);
           has_authoritative_gnss_status_ = true;
           loc_obs_.gnss_seen = true;
@@ -991,6 +1054,33 @@ private:
         get_node_base_interface()->get_default_callback_group());
 
     RCLCPP_DEBUG(get_logger(), "~/start_in_area service server created");
+
+    // ~/goto_pose: point-to-point navigation to an arbitrary map-frame pose,
+    // independent of the coverage planner (GOTO, COMMAND_GOTO=9). The only
+    // way to start a GOTO (~/high_level_control refuses command 9). Accepted
+    // only from a settled, undocked rest state — see acceptGotoRequest() for
+    // every refusal reason; no hot pre-emption of a running GOTO or of any
+    // other mission. The blade is never enabled by this path (GotoSequence
+    // never ticks SetMowerEnabled(true)).
+    using GotoPoseSrv = mowgli_interfaces::srv::GotoPose;
+    goto_pose_srv_ = create_service<GotoPoseSrv>(
+        "~/goto_pose",
+        [this](const GotoPoseSrv::Request::SharedPtr req, GotoPoseSrv::Response::SharedPtr resp)
+        {
+          RCLCPP_INFO(
+              get_logger(), "GotoPose: received x=%.2f y=%.2f yaw=%.2f", req->x, req->y, req->yaw);
+          const auto decision = admitGoto(req->x, req->y, req->yaw);
+          resp->success = decision.accepted;
+          resp->reason = decision.reason;
+          if (!decision.accepted)
+          {
+            RCLCPP_WARN(get_logger(), "GotoPose: rejected (%s)", decision.reason.c_str());
+          }
+        },
+        rclcpp::ServicesQoS(),
+        get_node_base_interface()->get_default_callback_group());
+
+    RCLCPP_DEBUG(get_logger(), "~/goto_pose service server created");
 
     // ~/clear_coverage_resume: "Start fresh" — discard any persisted mowing
     // progress so the NEXT COMMAND_START begins at the first line instead of
@@ -1369,6 +1459,9 @@ private:
     // Build blackboard and store shared context
     blackboard_ = BT::Blackboard::create();
     blackboard_->set("context", context_);
+    // Created here, not on FollowStrip's first start, so the transient-local
+    // transit geometry has arrived before the first TransitToStrip asks for it.
+    blackboard_->set("_coverage_entry_geometry", CoverageEntryGeometry::create(context_->node));
 
     // Default poses (x;y;yaw format) — overridable via parameters.
     const std::string dock_pose = declare_parameter<std::string>("dock_pose", "0.0;0.0;0.0");
@@ -1551,6 +1644,28 @@ private:
     blackboard_->set("bt_tick_rate", get_parameter("tick_rate").as_double());
 
     tree_ = factory_.createTreeFromFile(tree_file, blackboard_);
+    // The rest branches ~/goto_pose checks after every tick (BTContext::tree_at_rest).
+    rest_observer_ = std::make_unique<mowgli_behavior::GotoRestObserver>(tree_);
+    for (const auto& name : rest_observer_->missingBranches())
+    {
+      goto_missing_branches_ += (goto_missing_branches_.empty() ? "" : ", ") + name;
+    }
+    if (!goto_missing_branches_.empty())
+    {
+      RCLCPP_ERROR(get_logger(),
+                   "COMMAND_GOTO disabled: tree '%s' has no %s — ~/goto_pose will refuse every "
+                   "request with reason \"unsupported_tree\"",
+                   tree_file.c_str(),
+                   goto_missing_branches_.c_str());
+    }
+    goto_action_server_ = std::make_unique<mowgli_behavior::GotoActionServer>(
+        *this,
+        context_,
+        [this](double x, double y, double yaw)
+        {
+          return admitGoto(x, y, yaw);
+        },
+        goto_deadline_sec_);
 
     // Optionally attach a console logger for debugging BT state transitions.
     const bool bt_debug_logging = declare_parameter<bool>("bt_debug_logging", false);
@@ -1561,6 +1676,36 @@ private:
     }
 
     RCLCPP_INFO(get_logger(), "Behavior tree loaded successfully");
+  }
+
+  /// Admission shared by ~/goto_pose and the ~/goto action: the node-level
+  /// checks, then acceptGotoRequest, which stores the target and raises
+  /// COMMAND_GOTO when it accepts.
+  mowgli_behavior::GotoRequestDecision admitGoto(double x, double y, double yaw)
+  {
+    if (mowgli_interfaces::updateMaintenanceActive())
+    {
+      return {false, "maintenance_active"};
+    }
+    if (!rest_observer_ || !goto_missing_branches_.empty())
+    {
+      RCLCPP_WARN(get_logger(),
+                  "admitGoto: rejected (unsupported_tree: missing %s)",
+                  goto_missing_branches_.empty() ? "observer" : goto_missing_branches_.c_str());
+      return {false, "unsupported_tree"};
+    }
+    // The thresholds GotoLowBatteryGuard trips on. Without them the battery
+    // check cannot be made, so the request is refused.
+    mowgli_behavior::GotoBatteryLimits battery;
+    if (!blackboard_->get("battery_low_pct", battery.low_pct) ||
+        !blackboard_->get("battery_critical_pct", battery.critical_pct) ||
+        !blackboard_->get("battery_critical_voltage", battery.critical_voltage))
+    {
+      RCLCPP_ERROR(get_logger(), "admitGoto: rejected (battery_unknown: thresholds missing)");
+      return {false, "battery_unknown"};
+    }
+    return mowgli_behavior::acceptGotoRequest(
+        *context_, x, y, yaw, battery, now(), std::chrono::steady_clock::now());
   }
 
   void setupTimer()
@@ -1667,7 +1812,6 @@ private:
       context_->attempted_areas.clear();
       context_->incomplete_retired_areas.clear();
       context_->area_attempt_count.clear();
-      context_->area_last_coverage.clear();
       context_->coverage_start_blocked = false;
       context_->start_blocked_area.reset();
       context_->area_start_blocked_count.clear();
@@ -1691,7 +1835,7 @@ private:
     }
     try
     {
-      const BT::NodeStatus status = tree_.tickOnce();
+      status = tree_.tickOnce();
 
       if (status == BT::NodeStatus::FAILURE)
       {
@@ -1794,6 +1938,7 @@ private:
   // Service server
   rclcpp::Service<mowgli_interfaces::srv::HighLevelControl>::SharedPtr high_level_control_srv_;
   rclcpp::Service<mowgli_interfaces::srv::StartInArea>::SharedPtr start_in_area_srv_;
+  rclcpp::Service<mowgli_interfaces::srv::GotoPose>::SharedPtr goto_pose_srv_;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr clear_coverage_resume_srv_;
   rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr resume_available_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr external_rain_state_pub_;
@@ -1833,6 +1978,12 @@ private:
   BT::BehaviorTreeFactory factory_;
   BT::Blackboard::Ptr blackboard_;
   BT::Tree tree_;
+  /// Computes BTContext::tree_at_rest around every tick (see tickTree).
+  std::unique_ptr<mowgli_behavior::GotoRestObserver> rest_observer_;
+  std::unique_ptr<mowgli_behavior::GotoActionServer> goto_action_server_;
+  double goto_deadline_sec_{0.0};
+  /// Branches GOTO needs that tree_ lacks ("" when the tree supports GOTO).
+  std::string goto_missing_branches_;
   std::unique_ptr<BT::StdCoutLogger> logger_;
 
   // Tick timer

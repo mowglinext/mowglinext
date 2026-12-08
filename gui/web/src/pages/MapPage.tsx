@@ -2,9 +2,9 @@ import {formatArea} from "../utils/areaLabel.ts";
 import {mowingAreaIndexById} from "../utils/mapAreaIndex.ts";
 import "@mapbox/mapbox-gl-draw/dist/mapbox-gl-draw.css";
 import {useApi} from "../hooks/useApi.ts";
-import {App} from "antd";
+import {App, Button} from "antd";
 import turfArea from "@turf/area";
-import React, {useCallback, useEffect, useMemo, useRef, useState} from "react";
+import React, {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from "react";
 import {useTranslation} from "react-i18next";
 import {MapArea, Map as MapType} from "../types/ros.ts";
 import DrawControl from "../components/DrawControl.tsx";
@@ -13,6 +13,7 @@ import type {Map as MapboxMap} from 'mapbox-gl';
 import type {Feature, LineString, Polygon} from 'geojson';
 import {FeatureCollection, Position} from "geojson";
 import {useMowerAction} from "../components/MowerActions.tsx";
+import {DIG_OBSTRUCTION_STATE, useDigObstructionAck} from "../hooks/useDigObstructionAck.ts";
 import {MapStyle} from "./MapStyle.tsx";
 import {drawLine, isRingInsidePolygon, itranspose, transpose} from "../utils/map.tsx";
 import {getDockAppearanceResetForMowerChange, resolveDockAppearance, resolveMowerAppearance, shouldDisplayMapImage, shouldDisplayMowerImage, type DockAppearanceId, type MowerAppearanceId} from "../constants/mowerAppearances.ts";
@@ -61,6 +62,9 @@ import {useMapBackups} from "./map/hooks/useMapBackups.ts";
 import {JoystickOverlay} from "./map/components/JoystickOverlay.tsx";
 import {useIsMobile} from "../hooks/useIsMobile.ts";
 import {useThemeMode} from "../theme/ThemeContext.tsx";
+import {useFleetPeers} from "../hooks/useFleetPeers.ts";
+import {useRobotDescription} from "../hooks/useRobotDescription.ts";
+import {FLEET_PEER_COLOR, peerDisplayFeatures, peerMapPoses} from "../utils/fleetPeers.ts";
 
 
 // Mapbox access token comes from the build env only — no hardcoded fallback.
@@ -83,6 +87,15 @@ export const MapPage: React.FC<{compact?: boolean}> = ({compact = false}) => {
     const {t, i18n} = useTranslation();
     const {colors, displayMode} = useThemeMode();
     const isMobile = useIsMobile();
+    // The desktop toolbar may wrap on narrow screens or in another language.
+    // Reserve its measured height for the other overlays rather than assuming one row.
+    const [toolbarHeight, setToolbarHeight] = useState(64);
+    const measureToolbar = useCallback((node: HTMLDivElement | null) => {
+        if (!node) return;
+        const observer = new ResizeObserver(() => setToolbarHeight(node.getBoundingClientRect().height));
+        observer.observe(node);
+        return () => observer.disconnect();
+    }, []);
     const mowerAction = useMowerAction()
     const resetMowingProgress = useResetMowingProgress()
 
@@ -255,11 +268,12 @@ export const MapPage: React.FC<{compact?: boolean}> = ({compact = false}) => {
     // Extracted hooks
     const {offsetX, offsetY, handleOffsetX, handleOffsetY} = useMapOffset({config, setConfig, notification});
     const {bearing, handleBearing} = useMapBearing({config, setConfig, notification});
+    const {rotationLocked, setRotationLocked} = useMapRotationLock({config, setConfig, notification});
 
     const onMapLoad = useMapBearingCamera({mapInstanceRef, bearing, onBearingChange: handleBearing, interactive: !compact});
 
-    const _datumLon = parseFloat(settings["datum_lon"] ?? 0)
-    const _datumLat = parseFloat(settings["datum_lat"] ?? 0)
+    const _datumLon = settingsCoordinate(settings["datum_lon"])
+    const _datumLat = settingsCoordinate(settings["datum_lat"])
 
     // Datum as [lat, lon, 0] for equirectangular projection
     // (matches the navsat_to_absolute_pose ROS node projection)
@@ -590,7 +604,7 @@ export const MapPage: React.FC<{compact?: boolean}> = ({compact = false}) => {
                 Object.entries(old).filter(([k]) => k === "mower" || k.startsWith("mower-"))
             ),
         }))
-    }, [map, path, plan, offsetX, offsetY, datum, editMap, LAYER_COLORS]);
+    }, [map, path, plan, offsetX, offsetY, datum, editMap, LAYER_COLORS, buildFeatures]);
 
     useEffect(() => {
         const labels = buildLabels(Object.values(features))
@@ -608,7 +622,7 @@ export const MapPage: React.FC<{compact?: boolean}> = ({compact = false}) => {
                 feat: feat
             }]
         }))
-    }, [features]);
+    }, [features, buildLabels]);
 
     // For each tracked obstacle (transient /obstacle_tracker/obstacles
     // observation), figure out which mowing area's polygon contains its
@@ -760,7 +774,7 @@ export const MapPage: React.FC<{compact?: boolean}> = ({compact = false}) => {
                 const mowingOrder = f instanceof MowingAreaFeature ? f.getMowingOrder() : undefined;
                 return { id: f.id, name, ftype, areaLabel, mowingOrder };
             });
-    }, [features, t]);
+    }, [features, t, i18n.language]);
 
     const handleReorder = useCallback((id: string, direction: 'up' | 'down') => {
         setFeatures((curr) => {
@@ -880,7 +894,7 @@ export const MapPage: React.FC<{compact?: boolean}> = ({compact = false}) => {
     });
 
 
-    const {manualMode, handleManualMode, handleStopManualMode, handleJoyMove, handleJoyStop} = useManualMode({mowerAction, joyStream, stateName: highLevelStatus.highLevelStatus.state_name});
+    const {manualMode, handleManualMode, handleStopManualMode, handleStopIntent, handleJoyStart, handleJoyMove, handleJoyStop} = useManualMode({mowerAction, joyStream, stateName: highLevelStatus.highLevelStatus.state_name});
 
     // Toggle dock placement mode: re-pressing the button (or pressing Escape)
     // cancels it, so the crosshair cursor is not a one-way trap.
@@ -922,6 +936,358 @@ export const MapPage: React.FC<{compact?: boolean}> = ({compact = false}) => {
                 !String(candidate.id ?? "").startsWith("lidar-corridor-"));
         return found ?? null;
     }, []);
+    const coveragePreview = useCoveragePreview({
+        areas: mowingAreaFeaturesList,
+        obstacles: obstacleFeaturesList,
+        datum,
+        offsetX,
+        offsetY,
+        globalAngleDeg: Number(settings.mow_angle_deg ?? -1),
+        globalDirection: Number(settings.mow_direction ?? 0),
+        preferredAreaId: editMap ? selectedFeatureIds[0] : undefined,
+        // The lines can only be changed while the map is edited, and are then part of that
+        // edit: Save map keeps them, Cancel and undo drop them.
+        editMode: editMap,
+        onCommit: commitCoverageLines,
+        savedAreas: map?.working_area,
+    });
+    const coverageResumeAvailable = useCoverageResumeAvailable();
+    const coveragePreviewAreaLabel = (index: number, name: string) =>
+        name || t('mapAreasList.unnamedArea', {index: index + 1});
+
+    // Desktop sidebar: one section open at a time, Mowing areas by default.
+    const [sidebarOpen, setSidebarOpen] = useState<string | null>('areas');
+    // A section that is folded must not hide what the operator just asked for: turning
+    // the mowing-lines overlay on (toolbar) or starting to draw a LiDAR-ignore line
+    // (whose Finish/Cancel buttons live in that section) opens it. Adjusting state
+    // while rendering on a change is React's documented alternative to an effect.
+    const [prevPreviewEnabled, setPrevPreviewEnabled] = useState(coveragePreview.enabled);
+    if (coveragePreview.enabled !== prevPreviewEnabled) {
+        setPrevPreviewEnabled(coveragePreview.enabled);
+        if (coveragePreview.enabled) setSidebarOpen('lines');
+    }
+    const [prevCorridorDrawing, setPrevCorridorDrawing] = useState(corridorDrawing);
+    if (corridorDrawing !== prevCorridorDrawing) {
+        setPrevCorridorDrawing(corridorDrawing);
+        if (corridorDrawing) setSidebarOpen('lidar');
+    }
+
+    // The gl-draw feature currently being drawn for a corridor: it is added to
+    // gl-draw's OWN store the instant draw_line_string mode starts (onSetup)
+    // and kept live-updated on every tap — reading it back via the public
+    // getAll() API (not an internal hack) is how both Finish and Cancel below
+    // get at "whatever points the operator has placed so far", without us
+    // tracking them ourselves. Distinguished from a SAVED corridor already in
+    // the store (corridorDrawFeatures below) by id: a fresh gl-draw feature
+    // gets gl-draw's own generated id, never our "lidar-corridor-N" scheme.
+    const getInProgressCorridorFeature = useCallback((): Feature<LineString> | null => {
+        const found = drawRef.current?.getAll().features.find(
+            (candidate): candidate is Feature<LineString> =>
+                candidate.geometry?.type === "LineString" &&
+                !String(candidate.id ?? "").startsWith("lidar-corridor-"));
+        return found ?? null;
+    }, []);
+
+    // Escape cancels an in-progress ignore line.
+    useEffect(() => {
+        if (!corridorDrawing) return;
+        const onKeyDown = (e: KeyboardEvent) => {
+            if (e.key === "Escape") handleCancelDrawingCorridor();
+        };
+        window.addEventListener("keydown", onKeyDown);
+        return () => window.removeEventListener("keydown", onKeyDown);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [corridorDrawing]);
+
+    // Leaving map edit mode abandons an unsaved draw.
+    useEffect(() => {
+        if (!editMap && corridorDrawing) handleCancelDrawingCorridor();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [editMap]);
+
+    // Capture the pre-edit corridor snapshot exactly once, on the
+    // false -> true edge. lidarCorridors.corridors is deliberately NOT a
+    // dependency: including it would re-capture on every 10s poll (or every
+    // in-session edit) while editMap stays true, which would keep moving the
+    // snapshot forward and defeat the whole point of "what to revert to".
+    useEffect(() => {
+        if (editMap) corridorEditSnapshotRef.current = lidarCorridors.corridors;
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [editMap]);
+
+    // Saves a finished corridor line (>= 2 points, ROS map-frame). Called
+    // either from the Finish button (handleFinishDrawingCorridor, which reads
+    // gl-draw's current in-progress feature) or from onDrawCreate below (the
+    // fallback path if the operator instead finishes via gl-draw's own
+    // double-click/Enter gesture on draw_line_string).
+    const handleFinishCorridor = useCallback(async (coords: [number, number][]) => {
+        const points = coords.map(([lng, lat]) => {
+            const [x, y] = itranspose(offsetX, offsetY, datum, lat, lng);
+            return {x, y, z: 0};
+        });
+        try {
+            await lidarCorridors.save([
+                ...lidarCorridors.corridors,
+                {name: "", polyline: {points}, width_m: DEFAULT_CORRIDOR_WIDTH_M, id: 0},
+            ]);
+        } catch (error: unknown) {
+            notification.error({
+                message: t('mapLidarCorridors.saveFailed'),
+                description: error instanceof Error ? error.message : undefined,
+            });
+        }
+    }, [offsetX, offsetY, datum, lidarCorridors, notification, t]);
+
+    // The explicit Finish (✓) button: read whatever gl-draw has accumulated
+    // so far (>= 2 points required, same rule gl-draw itself enforces for a
+    // valid line), remove the in-progress draft feature from gl-draw's store
+    // (it is never one of OUR saved corridors — handleFinishCorridor adds the
+    // real one once the save round-trips), and leave draw_line_string mode.
+    const handleFinishDrawingCorridor = useCallback(() => {
+        const f = getInProgressCorridorFeature();
+        const raw = f?.geometry.coordinates as [number, number][] | undefined;
+        // Still in draw_line_string, the last coordinate is gl-draw's live
+        // cursor vertex, not a point the operator placed (dropLiveVertex).
+        const coords = raw && drawRef.current?.getMode() === 'draw_line_string'
+            ? dropLiveVertex(raw)
+            : raw;
+        if (f && drawRef.current) drawRef.current.delete(String(f.id));
+        drawRef.current?.changeMode('simple_select');
+        setCorridorDrawing(false);
+        if (coords && coords.length >= 2) void handleFinishCorridor(coords);
+    }, [getInProgressCorridorFeature, handleFinishCorridor]);
+
+    // The explicit Cancel (✗) button / Escape / leaving edit mode: drop
+    // whatever gl-draw has drawn so far without saving anything.
+    const handleCancelDrawingCorridor = useCallback(() => {
+        const f = getInProgressCorridorFeature();
+        if (f && drawRef.current) drawRef.current.delete(String(f.id));
+        drawRef.current?.changeMode('simple_select');
+        setCorridorDrawing(false);
+    }, [getInProgressCorridorFeature]);
+
+    const handleStartDrawingCorridor = useCallback(() => {
+        setCorridorDrawing(true);
+        drawRef.current?.changeMode('draw_line_string');
+    }, []);
+
+    const handleCorridorChange = useCallback(async (next: typeof lidarCorridors.corridors) => {
+        try {
+            await lidarCorridors.save(next);
+        } catch (error: unknown) {
+            notification.error({
+                message: t('mapLidarCorridors.saveFailed'),
+                description: error instanceof Error ? error.message : undefined,
+            });
+        }
+    }, [lidarCorridors, notification, t]);
+
+    // Corridors are also handed to DrawControl (map edit mode only) so they get
+    // the same vertex drag / midpoint add / vertex delete editing as areas.
+    const corridorDrawId = (c: {id?: number}) => `lidar-corridor-${c.id}`;
+    const isCorridorDrawFeature = (f: Feature) => String(f.id ?? "").startsWith("lidar-corridor-");
+
+    const corridorDrawFeatures = useMemo((): Feature[] => {
+        if (!editMap || datum[0] === 0) return [];
+        return lidarCorridors.corridors
+            .filter((c) => (c.id ?? 0) !== 0 && (c.polyline?.points?.length ?? 0) >= 2)
+            .map((c): Feature => ({
+                type: "Feature",
+                id: corridorDrawId(c),
+                properties: {feature_type: "lidar_corridor", color: CORRIDOR_COLOR, width: 4},
+                geometry: {
+                    type: "LineString",
+                    coordinates: (c.polyline?.points ?? []).map((p) => transpose(offsetX, offsetY, datum, p.y ?? 0, p.x ?? 0)),
+                },
+            }));
+    }, [editMap, lidarCorridors.corridors, datum, offsetX, offsetY]);
+
+    const drawControlFeatures = useMemo(
+        () => [...drawableFeatures, ...corridorDrawFeatures],
+        [drawableFeatures, corridorDrawFeatures]);
+
+    // A finished vertex drag / add / remove on a corridor line -> save the list.
+    const handleCorridorDrawUpdate = useCallback((changed: Feature[]) => {
+        const byId = new globalThis.Map(changed.map((f) => [String(f.id), f]));
+        const next = lidarCorridors.corridors.map((c) => {
+            const f = byId.get(corridorDrawId(c));
+            if (!f || f.geometry.type !== "LineString") return c;
+            const points = f.geometry.coordinates.map(([lng, lat]) => {
+                const [x, y] = itranspose(offsetX, offsetY, datum, lat, lng);
+                return {x, y, z: 0};
+            });
+            return points.length >= 2 ? {...c, polyline: {points}} : c;
+        });
+        void handleCorridorChange(next);
+    }, [lidarCorridors.corridors, offsetX, offsetY, datum, handleCorridorChange]);
+
+    const handleCorridorDrawDelete = useCallback((deleted: Feature[]) => {
+        const ids = new Set(deleted.map((f) => String(f.id)));
+        void handleCorridorChange(lidarCorridors.corridors.filter((c) => !ids.has(corridorDrawId(c))));
+    }, [lidarCorridors.corridors, handleCorridorChange]);
+
+    const onDrawUpdate = useCallback((e: {features: Feature[]; action: string}) => {
+        const corr = e.features.filter(isCorridorDrawFeature);
+        const rest = e.features.filter((f) => !isCorridorDrawFeature(f));
+        if (corr.length > 0) handleCorridorDrawUpdate(corr);
+        if (rest.length > 0) onUpdate({...e, features: rest});
+    }, [handleCorridorDrawUpdate, onUpdate]);
+
+    const onDrawDelete = useCallback((e: {features: Feature[]}) => {
+        const corr = e.features.filter(isCorridorDrawFeature);
+        const rest = e.features.filter((f) => !isCorridorDrawFeature(f));
+        if (corr.length > 0) handleCorridorDrawDelete(corr);
+        if (rest.length > 0) onDelete({...e, features: rest});
+    }, [handleCorridorDrawDelete, onDelete]);
+
+    // Fallback path for finishing a corridor line: normally the operator taps
+    // the Finish (✓) button (handleFinishDrawingCorridor, which reads
+    // drawRef.current.getAll() directly and never lets gl-draw fire its own
+    // draw.create), but gl-draw's OWN double-click/Enter gesture for
+    // draw_line_string still works too and DOES fire draw.create — this
+    // catches that case so a corridor drawn that way still saves instead of
+    // falling through to onCreate's generic "not a Polygon, discard" branch.
+    const onDrawCreate = useCallback((e: {features: Feature[]}) => {
+        if (corridorDrawing) {
+            const f = e.features[0];
+            const coords = f?.geometry?.type === "LineString" ? f.geometry.coordinates as [number, number][] : undefined;
+            if (f && drawRef.current) drawRef.current.delete(String(f.id));
+            setCorridorDrawing(false);
+            if (coords && coords.length >= 2) void handleFinishCorridor(coords);
+            return;
+        }
+        onCreate(e);
+    }, [corridorDrawing, onCreate, handleFinishCorridor]);
+
+    // Double-click (or Enter on a selected feature — see DirectSelectWithBoxMode)
+    // on an ignore line opens its edit modal directly, the same gesture areas
+    // already use to open EditAreaModal.
+    const onDrawOpenDetails = useCallback((e: {feature?: Feature}) => {
+        const feature = e.feature;
+        if (feature && isCorridorDrawFeature(feature)) {
+            const i = lidarCorridors.corridors.findIndex((c) => corridorDrawId(c) === String(feature.id));
+            if (i >= 0) setCorridorWidthModalIndex(i);
+            return;
+        }
+        onOpenDetails(e);
+    }, [onOpenDetails, lidarCorridors.corridors]);
+
+    // Index of the line currently selected on the map (for Make curved / Simplify).
+    const selectedCorridorIndex = lidarCorridors.corridors.findIndex((c) => selectedFeatureIds.includes(corridorDrawId(c)));
+
+    // "Edit properties" on the mobile toolbar: a selected ignore line has no
+    // MowingFeature entry (handleEditSelectedFeature would no-op on it), so open
+    // the width modal instead; anything else falls through as before.
+    const handleEditSelectedFeatureOrCorridor = useCallback(() => {
+        if (selectedCorridorIndex >= 0) {
+            setCorridorWidthModalIndex(selectedCorridorIndex);
+            return;
+        }
+        handleEditSelectedFeature();
+    }, [selectedCorridorIndex, handleEditSelectedFeature]);
+    const handleReshapeSelectedCorridor = (reshape: (points: XY[]) => XY[]) => {
+        const i = selectedCorridorIndex;
+        if (i < 0) return;
+        const points = (lidarCorridors.corridors[i].polyline?.points ?? []).map((p) => ({x: p.x ?? 0, y: p.y ?? 0}));
+        const out = reshape(points);
+        void handleCorridorChange(lidarCorridors.corridors.map((c, k) =>
+            k === i ? {...c, polyline: {points: out.map((p) => ({x: p.x, y: p.y, z: 0}))}} : c));
+    };
+
+    // ROS-frame corridors, as GeoJSON for the map. The line currently being
+    // drawn is NOT included here any more — it lives in gl-draw's own store
+    // (drawRef, draw_line_string mode) and gl-draw renders it itself with its
+    // stock in-progress-line styling, the same way it already renders an
+    // in-progress polygon.
+    const corridorFeatures = useMemo((): FeatureCollection => {
+        const features: Feature[] = [];
+        if (datum[0] !== 0) {
+            lidarCorridors.corridors.forEach((corridor) => {
+                // In map edit mode the lines are drawn (and edited) by DrawControl.
+                if (editMap) return;
+                const pts = corridor.polyline?.points ?? [];
+                if (pts.length < 2) return;
+                features.push({
+                    type: "Feature",
+                    properties: {kind: "corridor"},
+                    geometry: {
+                        type: "LineString",
+                        coordinates: pts.map((p) => transpose(offsetX, offsetY, datum, p.y ?? 0, p.x ?? 0)),
+                    },
+                });
+            });
+        }
+        return {type: "FeatureCollection", features};
+    }, [lidarCorridors.corridors, editMap, datum, offsetX, offsetY]);
+
+    // Recorded (working + navigation) area outer rings, lng/lat — used to
+    // restrict the rendered band below to the side of each corridor that
+    // actually overlaps a recorded area, matching costmap_scan_filter_node's
+    // point_in_any_area restriction (a beam is only ever suppressed there;
+    // the visualization must not claim more coverage than that).
+    const recordedAreaRings = useMemo((): Position[][] =>
+        Object.values(features)
+            .filter((f): f is MowingAreaFeature | NavigationFeature =>
+                f instanceof MowingAreaFeature || f instanceof NavigationFeature)
+            .map((f) => f.geometry.coordinates[0] ?? [])
+            .filter((ring) => ring.length >= 3),
+    [features]);
+    const insideRecordedArea = useCallback((lng: number, lat: number): boolean =>
+        recordedAreaRings.some((ring) => isRingInsidePolygon([[lng, lat]], ring)),
+    [recordedAreaRings]);
+
+    // The actual ignored BAND (width_m wide), not just the centerline the
+    // operator clicked — so it's visible on the map exactly what area gets
+    // an ignore, not only where. Shown in both view and edit mode (DrawControl
+    // itself only ever renders the thin centerline + vertex handles). A saved
+    // corridor's band only ever covers the recorded-area side of the line
+    // (buildCorridorSideRuns, gated on insideRecordedArea above) — the other
+    // side is never suppressed by the filter either, so drawing it would be
+    // actively misleading. The in-progress draft (not yet saved) falls back
+    // to the plain symmetric band: it has no saved width/id yet and is only
+    // a rough preview while the operator is still clicking points.
+    // Geometry is built in ROS metres, then each vertex is transposed to
+    // lng/lat for rendering — corridors persist in ROS map-frame points, so
+    // this stays exact regardless of map projection.
+    const corridorBandFeatures = useMemo((): FeatureCollection => {
+        const features: Feature[] = [];
+        if (datum[0] !== 0) {
+            lidarCorridors.corridors.forEach((corridor) => {
+                const pts = (corridor.polyline?.points ?? []).map((p) => ({x: p.x ?? 0, y: p.y ?? 0}));
+                if (pts.length < 2) return;
+                const widthM = corridor.width_m ?? DEFAULT_CORRIDOR_WIDTH_M;
+                const insideAreaRos = (p: XY): boolean => {
+                    const [lng, lat] = transpose(offsetX, offsetY, datum, p.y, p.x);
+                    return insideRecordedArea(lng, lat);
+                };
+                (['left', 'right'] as const).forEach((side) => {
+                    buildCorridorSideRuns(pts, widthM, side, insideAreaRos).forEach((ring) => features.push({
+                        type: "Feature",
+                        properties: {kind: "band"},
+                        geometry: {
+                            type: "Polygon",
+                            coordinates: [ring.map((p) => transpose(offsetX, offsetY, datum, p.y, p.x))],
+                        },
+                    }));
+                });
+            });
+            // The line currently being drawn has no saved width/id yet and no
+            // longer has a JS-side point array to build a preview band from
+            // (gl-draw owns those points now — see corridorFeatures above) —
+            // it draws with gl-draw's own stock in-progress-line styling
+            // instead, same as an in-progress polygon has no fill-band preview
+            // either.
+        }
+        return {type: "FeatureCollection", features};
+    // insideRecordedArea (and transitively recordedAreaRings/features) was
+    // missing here: corridors and areas load from two independent sources
+    // (lidarCorridors polls its own endpoint; features comes from the /map
+    // WS stream) — whichever arrives first left this memo permanently
+    // cached against a stale (often empty) area list, since none of the
+    // OTHER deps necessarily change again afterwards. The band then never
+    // recovered until something unrelated (e.g. editing a corridor) forced
+    // a recompute. Field-reported 2026-09-28: no band drawn at all.
+    }, [lidarCorridors.corridors, datum, offsetX, offsetY, insideRecordedArea]);
 
     // Escape cancels an in-progress ignore line.
     useEffect(() => {
@@ -1279,7 +1645,7 @@ export const MapPage: React.FC<{compact?: boolean}> = ({compact = false}) => {
     };
 
     const mowerActions = useMemo(() => ({
-        onStart: mowerAction("high_level_control", {Command: 1}),
+        onStart: ackStart(mowerAction("high_level_control", {Command: 1})),
         onHome: mowerAction("high_level_control", {Command: 2}),
         onEmergencyOn: mowerAction("emergency", {Emergency: 1}),
         onEmergencyOff: mowerAction("emergency", {Emergency: 0}),
@@ -1293,6 +1659,8 @@ export const MapPage: React.FC<{compact?: boolean}> = ({compact = false}) => {
         // Continue = START (mow_progress persists, so it resumes where it left
         // off); Pause = STOP (COMMAND_STOP=8 → StopHoldSequence: mower off, halt
         // in place, Nav2 left up so the mission can resume, no dock drive).
+        // DIG_OBSTRUCTION is included: the toolbars label it Continue, and a
+        // STOP there would leave the robot held.
         onContinueOrPause:
             highLevelStatus.highLevelStatus.state_name === "IDLE_DOCKED" ||
             highLevelStatus.highLevelStatus.state_name === "IDLE"
@@ -1305,7 +1673,7 @@ export const MapPage: React.FC<{compact?: boolean}> = ({compact = false}) => {
         onBladeOff: mowerAction("blade_control", {mow_enabled: 0, mow_direction: 0}),
         onRecordFinish: mowerAction("high_level_control", {Command: 5}),
         onRecordCancel: mowerAction("high_level_control", {Command: 6}),
-    }), [mowerAction, highLevelStatus.highLevelStatus.state_name]);
+    }), [mowerAction, ackStart, stateName, handleStopIntent]);
 
     // Centered message panel used for the missing-token and missing-datum
     // states — a plain, translated explanation instead of an eternal spinner
@@ -1394,7 +1762,7 @@ export const MapPage: React.FC<{compact?: boolean}> = ({compact = false}) => {
                         onSelectionChange={() => {}}
                         onOpenDetails={() => {}}
                     />
-                    <Source type={"geojson"} id={"display-features"} data={displayFeatures}>
+                    <Source type={"geojson"} id={"display-features"} data={mapDisplayData}>
                         <Layer type={"line"} id={"display-lines"} filter={['==', ['geometry-type'], 'LineString']}
                             layout={{'line-cap': 'round', 'line-join': 'round'}}
                             paint={{
@@ -1416,6 +1784,20 @@ export const MapPage: React.FC<{compact?: boolean}> = ({compact = false}) => {
                                 'circle-color': LAYER_COLORS.dock,
                                 'circle-stroke-color': LAYER_COLORS.halo,
                                 'circle-stroke-width': 2,
+                            }}/>
+                        <Layer type={"symbol"} id={"fleet-peer-label"}
+                            filter={['==', ['get', 'feature_type'], 'fleet-peer']}
+                            layout={{
+                                'text-field': ['get', 'name'],
+                                'text-size': 11,
+                                'text-font': ['Open Sans Bold'],
+                                'text-offset': [0, 1.4],
+                                'text-anchor': 'top',
+                            }}
+                            paint={{
+                                'text-color': FLEET_PEER_COLOR,
+                                'text-halo-color': LAYER_COLORS.halo,
+                                'text-halo-width': 1.5,
                             }}/>
                         <Layer type={"symbol"} id={"dock-label"}
                             filter={['==', ['get', 'feature_type'], 'dock']}
@@ -1478,8 +1860,9 @@ export const MapPage: React.FC<{compact?: boolean}> = ({compact = false}) => {
         );
     }
 
+    const joystickVisible = highLevelStatus.highLevelStatus.state_name === "RECORDING" || highLevelStatus.highLevelStatus.state_name === "MANUAL_MOWING" || manualMode;
     return (
-        <div style={{
+        <div className="map-layout" style={{
             // Full-bleed the map across the AppShell's main padding.
             // Desktop main padding is 24px top / 32px horizontal / 48px bottom.
             // Mobile main padding includes the bottom safe area as well.
@@ -1576,7 +1959,7 @@ export const MapPage: React.FC<{compact?: boolean}> = ({compact = false}) => {
                         onOpenDetails={onDrawOpenDetails}
                     />
                     {/* Display-only features: mower, dock, heading, paths */}
-                    <Source type={"geojson"} id={"display-features"} data={displayFeatures}>
+                    <Source type={"geojson"} id={"display-features"} data={mapDisplayData}>
                         <Layer type={"line"} id={"display-lines"} filter={['==', ['geometry-type'], 'LineString']}
                             layout={{'line-cap': 'round', 'line-join': 'round'}}
                             paint={{
@@ -1598,6 +1981,20 @@ export const MapPage: React.FC<{compact?: boolean}> = ({compact = false}) => {
                                 'circle-color': LAYER_COLORS.dock,
                                 'circle-stroke-color': LAYER_COLORS.halo,
                                 'circle-stroke-width': 2,
+                            }}/>
+                        <Layer type={"symbol"} id={"fleet-peer-label"}
+                            filter={['==', ['get', 'feature_type'], 'fleet-peer']}
+                            layout={{
+                                'text-field': ['get', 'name'],
+                                'text-size': 11,
+                                'text-font': ['Open Sans Bold'],
+                                'text-offset': [0, 1.4],
+                                'text-anchor': 'top',
+                            }}
+                            paint={{
+                                'text-color': FLEET_PEER_COLOR,
+                                'text-halo-color': LAYER_COLORS.halo,
+                                'text-halo-width': 1.5,
                             }}/>
                         <Layer type={"symbol"} id={"dock-label"}
                             filter={['==', ['get', 'feature_type'], 'dock']}
@@ -1729,9 +2126,11 @@ export const MapPage: React.FC<{compact?: boolean}> = ({compact = false}) => {
                     )}
                 </Map> : <Spinner/>}
                 <JoystickOverlay
-                    visible={highLevelStatus.highLevelStatus.state_name === "RECORDING" || highLevelStatus.highLevelStatus.state_name === "MANUAL_MOWING" || manualMode}
+                    visible={joystickVisible}
                     isRecording={highLevelStatus.highLevelStatus.state_name === "RECORDING"}
                     mobile={isMobile}
+                    desktopBottom={toolbarHeight + 24}
+                    onStart={handleJoyStart}
                     onMove={handleJoyMove}
                     onStop={handleJoyStop}
                     onFinishRecording={mowerActions.onRecordFinish}
@@ -1829,7 +2228,7 @@ export const MapPage: React.FC<{compact?: boolean}> = ({compact = false}) => {
                 )}
                 {/* Desktop: View mode — bottom glass toolbar */}
                 {!isMobile && !editMap && (
-                    <div style={{position: 'absolute', bottom: 12, left: 16, right: 16, zIndex: 10, background: colors.glassBackground, backdropFilter: displayMode === 'visual' ? 'blur(22px) saturate(140%)' : undefined, WebkitBackdropFilter: displayMode === 'visual' ? 'blur(22px) saturate(140%)' : undefined, borderRadius: 18, border: colors.glassBorder, boxShadow: colors.glassShadow, padding: '10px 14px'}}>
+                    <div ref={measureToolbar} style={{position: 'absolute', bottom: 12, left: 16, right: 16, zIndex: 10, background: colors.glassBackground, backdropFilter: displayMode === 'visual' ? 'blur(22px) saturate(140%)' : undefined, WebkitBackdropFilter: displayMode === 'visual' ? 'blur(22px) saturate(140%)' : undefined, borderRadius: 18, border: colors.glassBorder, boxShadow: colors.glassShadow, padding: '10px 14px'}}>
                         <MapToolbar
                             manualMode={manualMode}
                             useSatellite={useSatellite}
@@ -1859,14 +2258,144 @@ export const MapPage: React.FC<{compact?: boolean}> = ({compact = false}) => {
                         />
                     </div>
                 )}
-                {/* Desktop: Right panel — areas list + offset */}
+                {/* Desktop: Right panel — collapsible sections, one open at a time */}
                 {!isMobile && (
-                    <div style={{position: 'absolute', top: 12, right: 16, zIndex: 10, display: 'flex', flexDirection: 'column', gap: 0, width: 240, maxHeight: 'calc(100% - 32px)', background: colors.glassBackground, backdropFilter: displayMode === 'visual' ? 'blur(22px) saturate(140%)' : undefined, WebkitBackdropFilter: displayMode === 'visual' ? 'blur(22px) saturate(140%)' : undefined, borderRadius: 18, border: colors.glassBorder, boxShadow: colors.glassShadow, overflow: 'hidden'}}>
-                        <AreasListPanel
-                            areas={areasList}
-                            onAreaClick={editMap ? handleAreaSelect : undefined}
-                            onReorder={editMap ? handleReorder : undefined}
-                            selectedId={editMap ? selectedFeatureIds[0] : undefined}
+                    <div style={{position: 'absolute', top: 12, right: 16, zIndex: 10, display: 'flex', flexDirection: 'column', gap: 0, width: 240, maxHeight: `calc(100% - ${toolbarHeight + 36}px${joystickVisible ? ' - var(--map-joystick-height)' : ''})`, background: colors.glassBackground, backdropFilter: displayMode === 'visual' ? 'blur(22px) saturate(140%)' : undefined, WebkitBackdropFilter: displayMode === 'visual' ? 'blur(22px) saturate(140%)' : undefined, borderRadius: 18, border: colors.glassBorder, boxShadow: colors.glassShadow, overflowY: 'auto'}}>
+                        <MapSidebarAccordion
+                            openKey={sidebarOpen}
+                            onOpenChange={setSidebarOpen}
+                            sections={[
+                                {
+                                    key: 'areas',
+                                    title: t('mapAreasList.areasHeader', {count: areasList.filter(a => a.ftype === 'workarea').length}),
+                                    content: areasList.every(a => a.ftype === 'obstacle') ? (
+                                        <div style={{padding: 12, fontSize: 13, color: colors.textSecondary}}>{t('mapSidebar.noAreas')}</div>
+                                    ) : (
+                                        <AreasListPanel
+                                            areas={areasList.filter(a => a.ftype !== 'obstacle')}
+                                            hideHeader
+                                            onAreaClick={editMap ? handleAreaSelect : undefined}
+                                            onReorder={editMap ? handleReorder : undefined}
+                                            selectedId={editMap ? selectedFeatureIds[0] : undefined}
+                                        />
+                                    ),
+                                },
+                                {
+                                    key: 'obstacles',
+                                    title: t('mapSidebar.obstacles'),
+                                    badge: areasList.filter(a => a.ftype === 'obstacle').length + dynamicObstacles.length + obstacleProposals.length,
+                                    content: areasList.every(a => a.ftype !== 'obstacle') && dynamicObstacles.length === 0 && obstacleProposals.length === 0 ? (
+                                        <div style={{padding: 12, fontSize: 13, color: colors.textSecondary}}>{t('mapSidebar.noObstacles')}</div>
+                                    ) : (
+                                        <>
+                                            {areasList.some(a => a.ftype === 'obstacle') && (
+                                                <div>
+                                                    <div style={{
+                                                        padding: '8px 12px',
+                                                        fontSize: 12,
+                                                        fontWeight: 600,
+                                                        color: colors.muted,
+                                                        textTransform: 'uppercase',
+                                                        letterSpacing: '0.05em',
+                                                        borderBottom: `1px solid ${colors.borderSubtle}`,
+                                                    }}>
+                                                        {t('mapSidebar.drawnObstacles', {count: areasList.filter(a => a.ftype === 'obstacle').length})}
+                                                    </div>
+                                                    <AreasListPanel
+                                                        areas={areasList.filter(a => a.ftype === 'obstacle')}
+                                                        hideHeader
+                                                        onAreaClick={editMap ? handleAreaSelect : undefined}
+                                                        selectedId={editMap ? selectedFeatureIds[0] : undefined}
+                                                    />
+                                                </div>
+                                            )}
+                                            {dynamicObstacles.length > 0 && (
+                                                <div style={{borderTop: areasList.some(a => a.ftype === 'obstacle') ? `1px solid ${colors.borderSubtle}` : undefined}}>
+                                                    <TrackedObstaclesPanel
+                                                        obstacles={dynamicObstacles}
+                                                        obstacleAreaIndex={obstacleAreaIndex}
+                                                        areaNames={obstacleAreaNames}
+                                                        selectedObstacleId={selectedObstacleId}
+                                                        onHoverObstacle={setSelectedObstacleId}
+                                                    />
+                                                </div>
+                                            )}
+                                            {obstacleProposals.length > 0 && (
+                                                <div style={{borderTop: areasList.some(a => a.ftype === 'obstacle') || dynamicObstacles.length > 0 ? `1px solid ${colors.borderSubtle}` : undefined}}>
+                                                    <ObstacleProposalsPanel
+                                                        proposals={obstacleProposals}
+                                                        selectedProposalId={selectedProposalId}
+                                                        onHoverProposal={setSelectedProposalId}
+                                                    />
+                                                </div>
+                                            )}
+                                        </>
+                                    ),
+                                },
+                                {
+                                    key: 'lines',
+                                    title: t('mapSidebar.mowingLines'),
+                                    content: coveragePreview.enabled ? (
+                                        <CoveragePreviewPanel preview={coveragePreview} areaLabel={coveragePreviewAreaLabel} resumeAvailable={coverageResumeAvailable}/>
+                                    ) : (
+                                        <div style={{padding: '4px 12px 12px'}}>
+                                            <div style={{fontSize: 12, color: colors.textSecondary, marginBottom: 8}}>{t('mapSidebar.mowingLinesOff')}</div>
+                                            <Button size="small" onClick={() => coveragePreview.setEnabled(true)}>{t('mapSidebar.mowingLinesShow')}</Button>
+                                        </div>
+                                    ),
+                                },
+                                {
+                                    key: 'lidar',
+                                    title: t('mapLidarCorridors.header', {count: lidarCorridors.corridors.length}),
+                                    extra: <LidarCorridorsInfo editable={editMap}/>,
+                                    content: (
+                                        <LidarCorridorsPanel
+                                            hideHeader
+                                            corridors={lidarCorridors.corridors}
+                                            busy={lidarCorridors.busy}
+                                            editable={editMap}
+                                            drawing={corridorDrawing}
+                                            onFinishDraw={handleFinishDrawingCorridor}
+                                            onCancelDraw={handleCancelDrawingCorridor}
+                                            onSelect={(index) => {
+                                                const c = lidarCorridors.corridors[index];
+                                                if (c) handleAreaSelect(corridorDrawId(c));
+                                            }}
+                                            selectedIndex={selectedCorridorIndex >= 0 ? selectedCorridorIndex : null}
+                                            onSmooth={() => handleReshapeSelectedCorridor((pts) => smoothPolyline(pts))}
+                                            onSimplify={() => handleReshapeSelectedCorridor((pts) => simplifyPolyline(pts))}
+                                        />
+                                    ),
+                                },
+                                {
+                                    key: 'offset',
+                                    title: t('mapOffsetPanel.mapOffset'),
+                                    content: (
+                                        <div style={{padding: '4px 12px 12px'}}>
+                                            <MapOffsetPanel
+                                                offsetX={offsetX}
+                                                offsetY={offsetY}
+                                                onChangeX={handleOffsetX}
+                                                onChangeY={handleOffsetY}
+                                            />
+                                        </div>
+                                    ),
+                                },
+                                {
+                                    key: 'rotation',
+                                    title: t('mapOffsetPanel.mapRotation'),
+                                    content: (
+                                        <div style={{padding: '4px 12px 12px'}}>
+                                            <MapRotationPanel
+                                                bearing={bearing}
+                                                onChangeBearing={handleBearing}
+                                                rotationLocked={rotationLocked}
+                                                onChangeRotationLocked={setRotationLocked}
+                                            />
+                                        </div>
+                                    ),
+                                },
+                            ]}
                         />
                         {dynamicObstacles.length > 0 && (
                             <div style={{borderTop: `1px solid ${colors.borderSubtle}`}}>

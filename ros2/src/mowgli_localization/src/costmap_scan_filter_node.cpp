@@ -151,6 +151,12 @@ public:
     // launch passes the real ~π value for the 180°-rotated mount.
     lidar_mount_yaw_ = declare_parameter<double>("lidar_mount_yaw", 0.0);
     min_ground_run_ = declare_parameter<int>("min_ground_run", 8);
+    // Terrain reference for the ground filter (scan_ground_filter.hpp): the up
+    // vector averaged over this window is the slope the robot stands on; a
+    // return is ground only if it is below the floor relative to BOTH gravity
+    // and that slope. 0 restores the gravity-only filter.
+    terrain_tilt_time_constant_s_ = declare_parameter<double>("terrain_tilt_time_constant_s", 3.0);
+    terrain_tilt_ = TerrainTiltTracker(terrain_tilt_time_constant_s_);
     imu_max_age_s_ = declare_parameter<double>("imu_max_age_s", 0.5);
     accel_g_tolerance_ms2_ = declare_parameter<double>("accel_g_tolerance_ms2", 3.0);
     // LiDAR-ignore corridor filter geometry — see the header comment's item 3.
@@ -254,7 +260,7 @@ public:
                 "dock_blank_range=%.2f m, post_undock_blank_sec=%.1f s, "
                 "ground_filter=%s [Z range %.2f..%.2f m, lidar_height=%.2f m, "
                 "lidar_mount_yaw=%.3f rad, imu_max_age=%.2f s, "
-                "accel_g_tol=±%.2f m/s², source %s].",
+                "accel_g_tol=±%.2f m/s², terrain_tilt_tau=%.1f s, source %s].",
                 input_topic.c_str(),
                 output_topic.c_str(),
                 chassis_blank_range_,
@@ -267,42 +273,14 @@ public:
                 lidar_mount_yaw_,
                 imu_max_age_s_,
                 accel_g_tolerance_ms2_,
+                terrain_tilt_time_constant_s_,
                 imu_topic.c_str());
   }
 
   // --- Pure logic exposed for unit tests ---------------------------------
 
-  /// Three-component vector — used for the gravity-aligned "up" direction
-  /// expressed in the IMU/base_link frame.
-  struct Vec3
-  {
-    double x{0.0};
-    double y{0.0};
-    double z{1.0};
-  };
-
-  /// Ground-filter parameters bundled together so the test can call the
-  /// pure filter without a node.
-  struct GroundFilterConfig
-  {
-    bool enabled{false};
-    double min_obstacle_z_m{0.08};
-    double max_obstacle_z_m{1.5};
-    double lidar_height_m{0.30};
-    /// Yaw of the LIDAR frame relative to base_link/IMU (rad). A beam at
-    /// LIDAR index angle α points along base bearing α + lidar_mount_yaw.
-    double lidar_mount_yaw{0.0};
-    /// SAFETY: minimum run of consecutive ground-classified beams before any of
-    /// them is stripped as ground. A 2-D LiDAR can't tell a real vertical
-    /// obstacle from sloped ground at the same bearing/range — on a downslope a
-    /// leg/trunk/child projects BELOW min_obstacle_z and would be discarded. But
-    /// ground returns form LONG contiguous angular arcs while an obstacle
-    /// subtends only a few beams, so we only strip a "ground" return when it is
-    /// part of a run >= this length. A short ground-classified cluster is kept
-    /// (treated as a possible obstacle) — the planner/CostCritic then avoids it.
-    /// 0 disables the guard (legacy per-beam stripping).
-    int min_ground_run{8};
-  };
+  // Vec3, GroundFilterConfig and apply_ground_filter live in
+  // mowgli_localization/scan_ground_filter.hpp (shared with the unit tests).
 
   /// Apply the radial blank to a copy of @p in. Returns the result.
   /// `blank_active` is the cached output of `is_blank_active()` — passed
@@ -324,82 +302,278 @@ public:
     return out;
   }
 
-  /// Apply the gravity-aware ground filter to @p io in place. For each
-  /// beam at LIDAR index angle α, rotate into the base/IMU frame by the
-  /// LIDAR mount yaw (ψ = α + lidar_mount_yaw) before projecting onto the
-  /// IMU's measured "up" unit vector:
-  ///
-  ///     ψ        = α + cfg.lidar_mount_yaw
-  ///     z_dir    = up_in_imu.x · cos ψ + up_in_imu.y · sin ψ
-  ///     return_Z = lidar_height + range · z_dir
-  ///
-  /// where up_in_imu = accel / |accel| (the gravity reaction direction).
-  /// Returns whose Z is outside [min_obstacle_z_m, max_obstacle_z_m] get
-  /// pushed to +inf so obstacle_layer ignores them.
-  ///
-  /// `up_in_imu` is std::nullopt when no fresh sample exists (or the
-  /// filter is disabled). In that case the function is a no-op — better
-  /// to publish phantom obstacles than to silently strip real ones.
-  static void apply_ground_filter(sensor_msgs::msg::LaserScan& io,
-                                  const GroundFilterConfig& cfg,
-                                  const std::optional<Vec3>& up_in_imu)
+  // --- LiDAR-ignore corridor filter (pure) --------------------------------
+
+  /// A point in the MAP frame.
+  struct Point2D
   {
-    if (!cfg.enabled || !up_in_imu.has_value())
-      return;
-    const Vec3& u = *up_in_imu;
-    const float min_z = static_cast<float>(cfg.min_obstacle_z_m);
-    const float max_z = static_cast<float>(cfg.max_obstacle_z_m);
+    double x{0.0};
+    double y{0.0};
+  };
+
+  /// The robot's pose in the MAP frame (fused, from /odometry/filtered_map).
+  struct Pose2D
+  {
+    double x{0.0};
+    double y{0.0};
+    double yaw{0.0};
+  };
+
+  /// One LidarIgnoreCorridor, reduced to what the filter needs: a polyline
+  /// (>= 2 points) and the perpendicular reach to suppress within.
+  struct Corridor
+  {
+    std::vector<Point2D> polyline;
+    /// Perpendicular distance from the polyline within which a beam
+    /// endpoint is "close enough" — the FULL width_m the operator entered,
+    /// not halved (see on_corridors and the file header comment, item 3):
+    /// apply_corridor_ignore_filter also requires the point to land inside
+    /// a recorded area, so in practice this only ever matters on the
+    /// lawn/area side of the drawn line.
+    double reach_m{0.0};
+  };
+
+  /// LIDAR mount geometry relative to base_link — same lidar_x/lidar_y/
+  /// lidar_mount_yaw the ground filter above uses, but here the POSITION
+  /// matters too (the ground filter is angle-only).
+  struct LidarExtrinsics
+  {
+    double x_m{0.0};
+    double y_m{0.0};
+    double mount_yaw{0.0};
+  };
+
+  /// Perpendicular distance from (px, py) to the segment [a, b].
+  static double distance_point_to_segment(double px, double py, const Point2D& a, const Point2D& b)
+  {
+    const double dx = b.x - a.x;
+    const double dy = b.y - a.y;
+    const double len2 = dx * dx + dy * dy;
+    if (len2 < 1e-12)
+      return std::hypot(px - a.x, py - a.y);
+    double t = ((px - a.x) * dx + (py - a.y) * dy) / len2;
+    t = std::clamp(t, 0.0, 1.0);
+    return std::hypot(px - (a.x + t * dx), py - (a.y + t * dy));
+  }
+
+  /// True if (px, py) is within `corridor`'s reach_m of ANY of its
+  /// segments. A corridor with fewer than 2 points is degenerate and never
+  /// matches (map_server_node already rejects one on add, but a filter
+  /// consuming a stale/malformed message must not misbehave on it either).
+  static bool point_within_corridor(double px, double py, const Corridor& corridor)
+  {
+    if (corridor.polyline.size() < 2)
+      return false;
+    for (std::size_t i = 0; i + 1 < corridor.polyline.size(); ++i)
+    {
+      if (distance_point_to_segment(px, py, corridor.polyline[i], corridor.polyline[i + 1]) <=
+          corridor.reach_m)
+        return true;
+    }
+    return false;
+  }
+
+  /// True if the perpendicular FOOT of (px, py) onto segment [a, b] falls
+  /// strictly between a and b (t in [0, 1]) — i.e. (px, py) is somewhere
+  /// alongside the segment's own span, not off past either endpoint.
+  /// Distance-INDEPENDENT on purpose: see point_projects_onto_corridor.
+  static bool point_projects_onto_segment(double px, double py, const Point2D& a, const Point2D& b)
+  {
+    const double dx = b.x - a.x;
+    const double dy = b.y - a.y;
+    const double len2 = dx * dx + dy * dy;
+    if (len2 < 1e-12)
+      return false;  // degenerate (zero-length) segment: no span to fall alongside.
+    const double t = ((px - a.x) * dx + (py - a.y) * dy) / len2;
+    return t >= 0.0 && t <= 1.0;
+  }
+
+  /// True if (px, py) falls alongside ANY segment of `corridor` — same shape
+  /// as point_within_corridor, but with NO perpendicular-distance limit.
+  /// This is the "beyond the recorded boundary" half of item 3's rule: a
+  /// beam that lands outside every recorded area is suppressed whenever it
+  /// is anywhere alongside the drawn line's span, at ANY distance, because
+  /// nothing outside a recorded area is ever reachable by the robot anyway —
+  /// unlike the area-side reach_m limit, an unbounded far side costs nothing
+  /// in real collision-avoidance capability, and removes width_m entirely as
+  /// a knob the operator has to also get right for the side of the line that
+  /// was never load-bearing in the first place.
+  static bool point_projects_onto_corridor(double px, double py, const Corridor& corridor)
+  {
+    if (corridor.polyline.size() < 2)
+      return false;
+    for (std::size_t i = 0; i + 1 < corridor.polyline.size(); ++i)
+    {
+      if (point_projects_onto_segment(px, py, corridor.polyline[i], corridor.polyline[i + 1]))
+        return true;
+    }
+    return false;
+  }
+
+  /// True if (px, py) is inside the polygon `ring` — standard even-odd
+  /// ray-casting, with an IMPLICIT closing edge between the last and first
+  /// point (an explicit repeated first-as-last point is harmless). A ring
+  /// with fewer than 3 points is degenerate and never contains anything.
+  static bool point_in_polygon(double px, double py, const std::vector<Point2D>& ring)
+  {
+    if (ring.size() < 3)
+      return false;
+    bool inside = false;
+    for (std::size_t i = 0, j = ring.size() - 1; i < ring.size(); j = i++)
+    {
+      const Point2D& pi = ring[i];
+      const Point2D& pj = ring[j];
+      if ((pi.y > py) == (pj.y > py))
+        continue;
+      const double x_at_py = pi.x + (py - pi.y) * (pj.x - pi.x) / (pj.y - pi.y);
+      if (px < x_at_py)
+        inside = !inside;
+    }
+    return inside;
+  }
+
+  /// True if (px, py) falls inside ANY of the given recorded-area rings —
+  /// the corridor filter's area-side restriction (file header comment,
+  /// item 3). Each area's OUTER ring only: an obstacle hole inside a
+  /// recorded area is NOT subtracted, so a beam landing inside a mapped
+  /// obstacle that also happens to be within a corridor's reach is still
+  /// "on the area side" — a known, accepted simplification (see
+  /// RecordedAreaPolygonArray.msg).
+  static bool point_in_any_area(double px,
+                                double py,
+                                const std::vector<std::vector<Point2D>>& areas)
+  {
+    for (const auto& ring : areas)
+    {
+      if (point_in_polygon(px, py, ring))
+        return true;
+    }
+    return false;
+  }
+
+  /// Result of apply_corridor_ignore_filter — split by WHICH of the two
+  /// rules (item 3) actually suppressed a beam, so field debugging doesn't
+  /// have to reason about it by hand.
+  struct CorridorFilterStats
+  {
+    std::size_t suppressed{0};
+    /// Subset of `suppressed`: inside a recorded area, within reach_m.
+    std::size_t suppressed_area_side{0};
+    /// Subset of `suppressed`: outside every recorded area, alongside a
+    /// corridor's span at any distance (the robot can never be there).
+    std::size_t suppressed_beyond_boundary{0};
+  };
+
+  /// Apply the corridor-ignore filter to @p io in place: for each finite
+  /// beam, project its map-frame endpoint (LIDAR mount extrinsics + the
+  /// robot's current pose) and push the range to +inf per item 3's two
+  /// rules — INSIDE a recorded area, within reach_m of a corridor; OUTSIDE
+  /// every recorded area, alongside a corridor's span at ANY distance
+  /// (nothing there is ever reachable by the robot, so there is nothing to
+  /// bound). Which rule applies is decided ONLY by the true recorded-area
+  /// polygon (point_in_any_area), never by which side of the drawn LINE a
+  /// point falls on — so a sloppily-drawn line can never blind a beam that
+  /// is genuinely still inside a recorded area; it can only under- or
+  /// over-reach on the side where the robot is never physically present.
+  /// SAFETY: called on BOTH the /scan_costmap and /scan_collision paths —
+  /// this is the one filter in this node not restricted to the
+  /// costmap-only path, by explicit operator choice.
+  ///
+  /// `robot_pose_map` is std::nullopt when no fresh pose exists (stale or
+  /// never received) — the function is then a no-op, same rule as
+  /// apply_ground_filter's stale-IMU case: better to keep seeing a corridor's
+  /// hedge than to silently blind the robot near one while it doesn't
+  /// actually know where it is. An empty @p recorded_areas is the same
+  /// no-op: the "outside every recorded area" rule is only safe because the
+  /// polygon says where the robot can be, and with no polygon every beam
+  /// would fall under it.
+  static CorridorFilterStats apply_corridor_ignore_filter(
+      sensor_msgs::msg::LaserScan& io,
+      const std::vector<Corridor>& corridors,
+      const std::vector<std::vector<Point2D>>& recorded_areas,
+      const std::optional<Pose2D>& robot_pose_map,
+      const LidarExtrinsics& extrinsics)
+  {
+    CorridorFilterStats stats;
+    if (corridors.empty() || recorded_areas.empty() || !robot_pose_map.has_value())
+      return stats;
+    const Pose2D& pose = *robot_pose_map;
     const float inf = std::numeric_limits<float>::infinity();
     const double a0 = io.angle_min;
     const double da = io.angle_increment;
     const size_t n = io.ranges.size();
+    const double cy = std::cos(pose.yaw);
+    const double sy = std::sin(pose.yaw);
+    // LIDAR mount position in the map frame: rotate the base-frame offset by
+    // the robot's yaw, then translate by the robot's map-frame position.
+    const double lidar_map_x = pose.x + extrinsics.x_m * cy - extrinsics.y_m * sy;
+    const double lidar_map_y = pose.y + extrinsics.x_m * sy + extrinsics.y_m * cy;
 
-    // Pass 1: classify each finite beam. 0 = keep, 1 = ground (projects below
-    // min_z), 2 = overhead (above max_z). The overhead strip is per-beam (a
-    // canopy/overhang return is genuinely above the robot and safe to drop); the
-    // GROUND strip is gated below by a run-length test so a real obstacle that a
-    // downslope mis-projects below min_z is not silently discarded.
-    std::vector<uint8_t> klass(n, 0);
     for (size_t i = 0; i < n; ++i)
     {
-      const float r = io.ranges[i];
+      float& r = io.ranges[i];
       if (!std::isfinite(r))
         continue;
-      const double psi = a0 + da * static_cast<double>(i) + cfg.lidar_mount_yaw;
-      const double z_dir = u.x * std::cos(psi) + u.y * std::sin(psi);
-      const float return_z = static_cast<float>(cfg.lidar_height_m + r * z_dir);
-      if (return_z > max_z)
-        klass[i] = 2;
-      else if (return_z < min_z)
-        klass[i] = 1;
-    }
+      // Beam angle: LIDAR index angle -> base frame (mount yaw) -> map frame
+      // (robot yaw) — same rotation chain the ground filter uses for psi,
+      // extended with the robot's own yaw since this needs a MAP-frame point,
+      // not just a base-frame direction.
+      const double alpha = a0 + da * static_cast<double>(i);
+      const double psi = alpha + extrinsics.mount_yaw + pose.yaw;
+      const double px = lidar_map_x + static_cast<double>(r) * std::cos(psi);
+      const double py = lidar_map_y + static_cast<double>(r) * std::sin(psi);
 
-    // Pass 2: strip overhead returns outright; strip ground returns only where
-    // they form a contiguous run >= min_ground_run (a long sweep of ground),
-    // leaving short ground-classified clusters as possible obstacles.
-    const int min_run = std::max(1, cfg.min_ground_run);
-    for (size_t i = 0; i < n; ++i)
-    {
-      if (klass[i] == 2)
+      const bool inside_area = point_in_any_area(px, py, recorded_areas);
+      bool matched = false;
+      if (inside_area)
       {
-        io.ranges[i] = inf;
-        continue;
+        for (const auto& corridor : corridors)
+        {
+          if (point_within_corridor(px, py, corridor))
+          {
+            matched = true;
+            break;
+          }
+        }
       }
-      if (klass[i] != 1)
-        continue;
-      // Extent of the contiguous ground run containing i.
-      size_t j = i;
-      while (j < n && klass[j] == 1)
-        ++j;
-      const size_t run_len = j - i;
-      if (static_cast<int>(run_len) >= min_run)
+      else
       {
-        for (size_t k = i; k < j; ++k)
-          io.ranges[k] = inf;
+        for (const auto& corridor : corridors)
+        {
+          if (point_projects_onto_corridor(px, py, corridor))
+          {
+            matched = true;
+            break;
+          }
+        }
       }
-      // else: keep the short cluster (possible obstacle the slope mis-projected).
-      i = j - 1;  // skip past the run we just handled
+      if (!matched)
+        continue;
+      r = inf;
+      ++stats.suppressed;
+      if (inside_area)
+        ++stats.suppressed_area_side;
+      else
+        ++stats.suppressed_beyond_boundary;
     }
+    return stats;
+  }
+
+  /// Smallest distance from (px, py) to any corridor polyline; +inf if none.
+  /// Diagnostics only (tells whether the robot is anywhere near a drawn line).
+  static double distance_to_nearest_corridor(double px,
+                                             double py,
+                                             const std::vector<Corridor>& corridors)
+  {
+    double best = std::numeric_limits<double>::infinity();
+    for (const auto& corridor : corridors)
+    {
+      for (std::size_t i = 0; i + 1 < corridor.polyline.size(); ++i)
+        best = std::min(
+            best,
+            distance_point_to_segment(px, py, corridor.polyline[i], corridor.polyline[i + 1]));
+    }
+    return best;
   }
 
   // --- LiDAR-ignore corridor filter (pure) --------------------------------
@@ -874,7 +1048,8 @@ private:
                            lidar_height_m_,
                            lidar_mount_yaw_,
                            min_ground_run_};
-    apply_ground_filter(out, cfg, up);
+    const std::optional<Vec3> terrain_up = up ? terrain_tilt_.relative(*up) : std::nullopt;
+    apply_ground_filter(out, cfg, up, terrain_up);
 
     pub_scan_->publish(out);
   }
@@ -936,6 +1111,8 @@ private:
   /// Low-pass-filtered "up" direction in IMU frame, derived from the
   /// gravity component of linear_acceleration. Empty until first sample.
   std::optional<Vec3> last_up_in_imu_;
+  double terrain_tilt_time_constant_s_{3.0};
+  TerrainTiltTracker terrain_tilt_{};
   rclcpp::Time last_imu_stamp_{0, 0, RCL_ROS_TIME};
 
   // --- Corridor filter state ----------------------------------------------

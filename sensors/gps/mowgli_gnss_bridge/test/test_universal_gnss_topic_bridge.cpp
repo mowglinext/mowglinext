@@ -6,9 +6,11 @@
 // node end-to-end (publish Universal messages, assert the republished public
 // contract) so the port stays field-exact with the reference Python node.
 
+#include <array>
 #include <chrono>
 #include <memory>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -29,18 +31,18 @@ std::shared_ptr<mowgli_gnss_bridge::UniversalGnssTopicBridge> makeBridge()
 {
   rclcpp::NodeOptions options;
   options.parameter_overrides({
-    {"receiver_family", std::string("ublox")},
-    {"frame_id", std::string("gps_link")},
-    {"input_status_topic", std::string("/test/universal/status")},
-    {"output_status_topic", std::string("/test/gps/status")},
-    {"input_diagnostics_topic", std::string("/test/diagnostics")},
-    {"input_rtcm_topic", std::string("/test/universal/rtcm")},
-    {"output_rtcm_topic", std::string("/test/rtcm")},
+      {"receiver_family", std::string("ublox")},
+      {"frame_id", std::string("gps_link")},
+      {"input_status_topic", std::string("/test/universal/status")},
+      {"output_status_topic", std::string("/test/gps/status")},
+      {"input_diagnostics_topic", std::string("/test/diagnostics")},
+      {"input_rtcm_topic", std::string("/test/universal/rtcm")},
+      {"output_rtcm_topic", std::string("/test/rtcm")},
   });
   return std::make_shared<mowgli_gnss_bridge::UniversalGnssTopicBridge>(options);
 }
 
-template <typename PredT>
+template<typename PredT>
 bool spinUntil(rclcpp::executors::SingleThreadedExecutor & exec, PredT pred)
 {
   const auto deadline = std::chrono::steady_clock::now() + 5s;
@@ -99,8 +101,8 @@ TEST_F(BridgeTest, StatusIsMappedToPublicContract)
 
   // Republish until the reliable link is established.
   spinUntil(exec, [&]() {
-    status_pub->publish(in);
-    return got;
+      status_pub->publish(in);
+      return got;
   });
 
   ASSERT_TRUE(got);
@@ -117,6 +119,23 @@ TEST_F(BridgeTest, StatusIsMappedToPublicContract)
   // Unset upstream stays 0, which selects the receipt-stamp compatibility mode
   // in mowgli_interfaces/gnss_observation_freshness.hpp.
   EXPECT_EQ(received.position_observation_sequence, 0U);
+
+  const std::array<std::tuple<std::uint8_t, std::uint8_t, float>, 3> solution_cases{{
+    {UniversalGnssStatus::FIX_TYPE_2D_FIX, PublicGnssStatus::FIX_TYPE_2D_FIX, 20.0F},
+    {UniversalGnssStatus::FIX_TYPE_3D_FIX, PublicGnssStatus::FIX_TYPE_3D_FIX, 40.0F},
+    {UniversalGnssStatus::FIX_TYPE_DGPS, PublicGnssStatus::FIX_TYPE_DGPS, 60.0F},
+  }};
+  for (const auto & [universal_type, public_type, quality] : solution_cases) {
+    in.fix_type = universal_type;
+    in.rtk_mode = UniversalGnssStatus::RTK_MODE_NONE;
+    got = false;
+    ASSERT_TRUE(spinUntil(exec, [&]() {
+        status_pub->publish(in);
+        return got && received.fix_type == public_type;
+    }));
+    EXPECT_EQ(received.fix_type, public_type);
+    EXPECT_FLOAT_EQ(received.quality_percent, quality);
+  }
 
   exec.remove_node(helper);
   exec.remove_node(bridge);
@@ -148,8 +167,8 @@ TEST_F(BridgeTest, RtcmFrameIsForwardedByteExact)
   frame.data = std::vector<uint8_t>{0xD3, 0x00, 0x13, 0x3E, 0xD7};
 
   spinUntil(exec, [&]() {
-    rtcm_pub->publish(frame);
-    return got;
+      rtcm_pub->publish(frame);
+      return got;
   });
 
   ASSERT_TRUE(got);
@@ -190,20 +209,24 @@ TEST_F(BridgeTest, PositionObservationSequenceIsForwardedVerbatim)
   in.fix_type = UniversalGnssStatus::FIX_TYPE_RTK_FIXED;
   in.fix_valid = true;
   in.position_observation_sequence = 4242U;
+  in.source_id = "/dev/receiver";
+  in.source_incarnation = "session-a";
 
   spinUntil(exec, [&]() {
-    status_pub->publish(in);
-    return got;
+      status_pub->publish(in);
+      return got;
   });
   ASSERT_TRUE(got);
   EXPECT_EQ(received.position_observation_sequence, 4242U);
+  EXPECT_EQ(received.source_id, in.source_id);
+  EXPECT_EQ(received.source_incarnation, in.source_incarnation);
 
   // A numerically identical observation with a new upstream sequence must come
   // through as the NEW sequence — the payload is deliberately not the identity.
   in.position_observation_sequence = 4243U;
   const bool advanced = spinUntil(exec, [&]() {
-    status_pub->publish(in);
-    return received.position_observation_sequence == 4243U;
+        status_pub->publish(in);
+        return received.position_observation_sequence == 4243U;
   });
   EXPECT_TRUE(advanced) << "bridge latched the observation sequence instead of forwarding it";
 

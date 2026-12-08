@@ -1020,6 +1020,8 @@ func mergeGNSSWarnings(existing []string, additions []string) []string {
 }
 
 func persistGNSSRuntimeBaud(dbProvider pkgtypes.IDBProvider, runtimeBaud string) error {
+	settingsYAMLWriteMu.Lock()
+	defer settingsYAMLWriteMu.Unlock()
 	doc, err := loadGNSSSettingsDocument(dbProvider)
 	if err != nil {
 		return err

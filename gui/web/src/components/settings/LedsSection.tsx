@@ -1,15 +1,17 @@
+import {NumberWithAddon} from '../inputs/NumberWithAddon';
 import React from "react";
 import { Alert, Card, Col, Form, Input, InputNumber, Row, Space, Switch, Typography } from "antd";
 import { BulbOutlined } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
 import { useThemeMode } from "../../theme/ThemeContext.tsx";
 import { SettingFieldLabel } from "./SettingFieldLabel.tsx";
+import type {SettingsValues} from "../../types/settings.generated";
 
 const { Text, Paragraph } = Typography;
 
 type Props = {
-    values: Record<string, any>;
-    onChange: (key: string, value: any) => void;
+    values: SettingsValues;
+    onChange: (key: string, value: string | number | boolean | null) => void;
     isOverridden?: (key: string) => boolean;
     hasDefault?: (key: string) => boolean;
     onReset?: (key: string) => void;
@@ -141,7 +143,7 @@ export const LedsSection: React.FC<Props> = ({
                                             value={values.led_spi_speed_hz}
                                             onChange={(v) => onChange("led_spi_speed_hz", v)}
                                             min={1} step={100000} precision={0}
-                                            style={{ width: "100%" }} addonAfter="Hz"
+                                            style={{ width: "100%" }} after="Hz"
                                         />
                                     </Form.Item>
                                 </Col>
@@ -188,7 +190,7 @@ export const LedsSection: React.FC<Props> = ({
                                             value={values.led_refresh_hz}
                                             onChange={(v) => onChange("led_refresh_hz", v)}
                                             min={1} max={60} step={1}
-                                            style={{ width: "100%" }} addonAfter="Hz"
+                                            style={{ width: "100%" }} after="Hz"
                                         />
                                     </Form.Item>
                                 </Col>
@@ -209,7 +211,7 @@ export const LedsSection: React.FC<Props> = ({
                                             value={values.led_low_battery_percent}
                                             onChange={(v) => onChange("led_low_battery_percent", v)}
                                             min={0} max={100} step={1}
-                                            style={{ width: "100%" }} addonAfter="%"
+                                            style={{ width: "100%" }} after="%"
                                         />
                                     </Form.Item>
                                 </Col>
@@ -222,7 +224,7 @@ export const LedsSection: React.FC<Props> = ({
                                             value={values.led_charge_full_percent}
                                             onChange={(v) => onChange("led_charge_full_percent", v)}
                                             min={0} max={100} step={1}
-                                            style={{ width: "100%" }} addonAfter="%"
+                                            style={{ width: "100%" }} after="%"
                                         />
                                     </Form.Item>
                                 </Col>
@@ -235,7 +237,7 @@ export const LedsSection: React.FC<Props> = ({
                                             value={values.led_status_timeout_s}
                                             onChange={(v) => onChange("led_status_timeout_s", v)}
                                             min={0.5} step={0.5}
-                                            style={{ width: "100%" }} addonAfter="s"
+                                            style={{ width: "100%" }} after="s"
                                         />
                                     </Form.Item>
                                 </Col>
@@ -248,7 +250,7 @@ export const LedsSection: React.FC<Props> = ({
                                             value={values.led_keepalive_s}
                                             onChange={(v) => onChange("led_keepalive_s", v)}
                                             min={0.2} step={0.5}
-                                            style={{ width: "100%" }} addonAfter="s"
+                                            style={{ width: "100%" }} after="s"
                                         />
                                     </Form.Item>
                                 </Col>
@@ -261,7 +263,86 @@ export const LedsSection: React.FC<Props> = ({
                                             value={values.led_device_retry_s}
                                             onChange={(v) => onChange("led_device_retry_s", v)}
                                             min={1} step={5}
-                                            style={{ width: "100%" }} addonAfter="s"
+                                            style={{ width: "100%" }} after="s"
+                                        />
+                                    </Form.Item>
+                                </Col>
+                                <Col xs={12} sm={8}>
+                                    <Form.Item htmlFor="setting-led_charge_complete_timeout_s" data-setting-key="led_charge_complete_timeout_s"
+                                        label={label(
+                                            "led_charge_complete_timeout_s",
+                                            t("settingsLeds.chargeCompleteTimeout"),
+                                        )}
+                                        tooltip={t("settingsLeds.chargeCompleteTimeoutTooltip")}
+                                    >
+                                        <NumberWithAddon aria-label={t("settingsLeds.chargeCompleteTimeout") + ", s"} aria-description={t("settingsLeds.chargeCompleteTimeoutTooltip")}  id="setting-led_charge_complete_timeout_s"
+                                            value={values.led_charge_complete_timeout_s}
+                                            onChange={(v) => onChange("led_charge_complete_timeout_s", v)}
+                                            min={0} step={60}
+                                            style={{ width: "100%" }} after="s"
+                                        />
+                                    </Form.Item>
+                                </Col>
+                                <Col xs={12} sm={8}>
+                                    <Form.Item htmlFor="setting-led_charge_complete_dim_scale" data-setting-key="led_charge_complete_dim_scale"
+                                        label={label(
+                                            "led_charge_complete_dim_scale",
+                                            t("settingsLeds.chargeCompleteDim"),
+                                        )}
+                                        tooltip={t("settingsLeds.chargeCompleteDimTooltip")}
+                                    >
+                                        <InputNumber aria-label={t("settingsLeds.chargeCompleteDim")} aria-description={t("settingsLeds.chargeCompleteDimTooltip")}  id="setting-led_charge_complete_dim_scale"
+                                            value={values.led_charge_complete_dim_scale}
+                                            onChange={(v) => onChange("led_charge_complete_dim_scale", v)}
+                                            min={0} max={1} step={0.05}
+                                            style={{ width: "100%" }}
+                                        />
+                                    </Form.Item>
+                                </Col>
+                                <Col xs={12} sm={8}>
+                                    <Form.Item htmlFor="setting-led_charge_complete_indicator_count" data-setting-key="led_charge_complete_indicator_count"
+                                        label={label(
+                                            "led_charge_complete_indicator_count",
+                                            t("settingsLeds.chargeCompleteIndicatorCount"),
+                                        )}
+                                        tooltip={t("settingsLeds.chargeCompleteIndicatorCountTooltip")}
+                                    >
+                                        <InputNumber aria-label={t("settingsLeds.chargeCompleteIndicatorCount")} aria-description={t("settingsLeds.chargeCompleteIndicatorCountTooltip")}  id="setting-led_charge_complete_indicator_count"
+                                            value={values.led_charge_complete_indicator_count}
+                                            onChange={(v) => onChange("led_charge_complete_indicator_count", v)}
+                                            min={0} max={values.led_count ?? 512} step={1} precision={0}
+                                            style={{ width: "100%" }}
+                                        />
+                                    </Form.Item>
+                                </Col>
+                                <Col xs={12} sm={8}>
+                                    <Form.Item htmlFor="setting-led_charge_complete_indicator_scale" data-setting-key="led_charge_complete_indicator_scale"
+                                        label={label(
+                                            "led_charge_complete_indicator_scale",
+                                            t("settingsLeds.chargeCompleteIndicatorScale"),
+                                        )}
+                                        tooltip={t("settingsLeds.chargeCompleteIndicatorScaleTooltip")}
+                                    >
+                                        <InputNumber aria-label={t("settingsLeds.chargeCompleteIndicatorScale")} aria-description={t("settingsLeds.chargeCompleteIndicatorScaleTooltip")}  id="setting-led_charge_complete_indicator_scale"
+                                            value={values.led_charge_complete_indicator_scale}
+                                            onChange={(v) => onChange("led_charge_complete_indicator_scale", v)}
+                                            min={0} max={1} step={0.05}
+                                            style={{ width: "100%" }}
+                                        />
+                                    </Form.Item>
+                                </Col>
+                                <Col xs={24} sm={16}>
+                                    <Form.Item htmlFor="setting-led_charge_complete_indicator_ids" data-setting-key="led_charge_complete_indicator_ids"
+                                        label={label(
+                                            "led_charge_complete_indicator_ids",
+                                            t("settingsLeds.chargeCompleteIndicatorIds"),
+                                        )}
+                                        tooltip={t("settingsLeds.chargeCompleteIndicatorIdsTooltip")}
+                                    >
+                                        <Input id="setting-led_charge_complete_indicator_ids"
+                                            value={values.led_charge_complete_indicator_ids}
+                                            onChange={(e) => onChange("led_charge_complete_indicator_ids", e.target.value)}
+                                            placeholder="0,4,8,12"
                                         />
                                     </Form.Item>
                                 </Col>

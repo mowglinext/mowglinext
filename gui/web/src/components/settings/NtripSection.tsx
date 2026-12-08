@@ -1,5 +1,9 @@
+import {TextWithAddon} from '../inputs/TextWithAddon';
+import {NumberWithAddon} from '../inputs/NumberWithAddon';
+import {observeAsync} from "../../utils/async";
+import {useAsyncHandler} from "../../hooks/useAsyncHandler";
 import {useCallback, useEffect, useMemo, useState} from "react";
-import {Alert, Button, Card, Collapse, Input, InputNumber, Select, Space, Spin, Switch, Tag, Typography} from "antd";
+import {Alert, Button, Card, Collapse, Select, Space, Spin, Switch, Tag, Typography} from "antd";
 import {WifiOutlined, ReloadOutlined, EnvironmentOutlined} from "@ant-design/icons";
 import {useTranslation} from "react-i18next";
 import {useApi} from "../../hooks/useApi.ts";
@@ -7,6 +11,7 @@ import {useIsMobile} from "../../hooks/useIsMobile.ts";
 import {useThemeMode} from "../../theme/ThemeContext.tsx";
 import {NTRIP_PROVIDERS, NTRIP_PROVIDER_BY_ID, PUBLIC_SOURCETABLE_PROVIDERS, providerForHost, NtripProvider} from "./ntripProviders.ts";
 import {NtripStationMap, MapStation} from "./NtripStationMap.tsx";
+import type {SettingsValues} from "../../types/settings.generated";
 
 const {Text, Paragraph} = Typography;
 
@@ -20,14 +25,15 @@ interface SourcetableStation {
 }
 
 interface Props {
-  values: Record<string, any>;
-  onChange: (key: string, value: any) => void;
+  values: SettingsValues;
+  onChange: (key: string, value: string | number | boolean | null) => void;
 }
 
 // NtripSection: pick a provider, then a base station (from a map or list). The
 // caster host/port and free-network credentials are filled in automatically, so
 // the operator normally never types a host or a password.
 export const NtripSection: React.FC<Props> = ({values, onChange}) => {
+    const asyncHandler = useAsyncHandler();
   const guiApi = useApi();
   const {t} = useTranslation();
   const {colors} = useThemeMode();
@@ -63,7 +69,7 @@ export const NtripSection: React.FC<Props> = ({values, onChange}) => {
       }
     }
     return all;
-  }, [values.ntrip_host, values.ntrip_port, values.ntrip_user, values.ntrip_password]);
+  }, [guiApi, values.ntrip_host, values.ntrip_port, values.ntrip_user, values.ntrip_password]);
 
   const loadProvider = useCallback(async (p: NtripProvider) => {
     setLoading(true);
@@ -100,7 +106,7 @@ export const NtripSection: React.FC<Props> = ({values, onChange}) => {
     }
     onChange("ntrip_mountpoint", "");
     setStations([]);
-    if (p.host && !p.requiresOwnCreds) loadProvider(p);
+    if (p.host && !p.requiresOwnCreds) observeAsync(loadProvider(p));
   };
 
   const selectStation = (s: MapStation) => {
@@ -119,7 +125,7 @@ export const NtripSection: React.FC<Props> = ({values, onChange}) => {
 
   // Auto-load the initially-selected provider's stations on mount.
   useEffect(() => {
-    if (ntripEnabled && provider?.host && !provider.requiresOwnCreds) loadProvider(provider);
+    if (ntripEnabled && provider?.host && !provider.requiresOwnCreds) observeAsync(loadProvider(provider));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -159,7 +165,7 @@ export const NtripSection: React.FC<Props> = ({values, onChange}) => {
                 </button>
               );
             })}
-            <Button size="small" onClick={loadAllFree} icon={<EnvironmentOutlined/>} style={{alignSelf: "center"}}>
+            <Button size="small" onClick={asyncHandler(loadAllFree)} icon={<EnvironmentOutlined/>} style={{alignSelf: "center"}}>
               {t("settingsNtrip.showAllFreeNetworks")}
             </Button>
           </div>
@@ -183,7 +189,7 @@ export const NtripSection: React.FC<Props> = ({values, onChange}) => {
                                   onChange={(e) => onChange("ntrip_password", e.target.value)}/>
                 </>
               )}
-              <Button icon={<ReloadOutlined/>} onClick={() => provider && loadProvider(provider)}
+              <Button icon={<ReloadOutlined/>} onClick={asyncHandler(() => provider && loadProvider(provider))}
                       disabled={!values.ntrip_host}>{t("settingsNtrip.loadStations")}</Button>
             </Space>
           )}

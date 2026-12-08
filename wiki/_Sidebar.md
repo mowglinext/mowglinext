@@ -13,12 +13,14 @@
 - [Architecture](Architecture)
 - [Configuration](Configuration)
 - [Behavior Trees](Behavior-Trees)
+- [LiDAR Ignore Lines](LiDAR-Ignore-Lines)
 
 **Components**
 - [Sensors](Sensors)
 - [Firmware](Firmware)
 - [GUI](GUI)
 - [Simulation](Simulation)
+- [Diagnostics and Session Monitoring](Diagnostics-and-Session-Monitoring)
 - [E2E Testing](Simulation#end-to-end-e2e-test)
 
 **Community**

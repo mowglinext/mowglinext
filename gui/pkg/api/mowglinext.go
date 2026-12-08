@@ -97,7 +97,7 @@ func MowgliNextRoutes(r *gin.RouterGroup, provider types.IRosProvider) {
 // goroutines on bad input.
 func topicSubscribeInterval(topic string) (int, bool) {
 	switch topic {
-	case "gps", "gnssStatus", "pose", "imu", "ticks", "wheelOdom", "lidar":
+	case "gps", "gpsRaw", "gnssStatus", "pose", "imu", "ticks", "wheelOdom", "lidar", "cmdVel", "cmdVelApplied":
 		return 100, true
 	case "fusionRaw", "cogHeading", "magYaw", "obstacles":
 		return 200, true
@@ -141,6 +141,11 @@ func AddMapAreaRoute(group *gin.RouterGroup, provider types.IRosProvider) {
 		if CallReq.Area.Obstacles == nil {
 			CallReq.Area.Obstacles = []geometry.Polygon{}
 		}
+		if err := lockMapReplacement(ctx, nil); err != nil {
+			c.JSON(500, ErrorResponse{Error: err.Error()})
+			return
+		}
+		defer unlockMapReplacement()
 		err = provider.CallService(ctx, "/map_server_node/add_area", &CallReq, &mowgli.AddMowingAreaRes{}, "mowgli_interfaces/srv/AddMowingArea")
 		if err != nil {
 			c.JSON(500, ErrorResponse{Error: err.Error()})
@@ -165,6 +170,11 @@ func ClearMapRoute(group *gin.RouterGroup, provider types.IRosProvider) {
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
 		defer cancel()
 
+		if err := lockMapReplacement(ctx, nil); err != nil {
+			c.JSON(500, ErrorResponse{Error: err.Error()})
+			return
+		}
+		defer unlockMapReplacement()
 		err := provider.CallService(ctx, "/map_server_node/clear_map", &mowgli.ClearMapReq{}, &mowgli.ClearMapRes{}, "std_srvs/srv/Trigger")
 		if err != nil {
 			c.JSON(500, ErrorResponse{Error: err.Error()})
@@ -213,8 +223,9 @@ func ReplaceMapRoute(group *gin.RouterGroup, provider types.IRosProvider) {
 // converged…) with {success:false, message}: the dock pose was NOT
 // committed, so that is an error too, carrying map_server's reason (#703).
 func setDockingPointInternal(ctx context.Context, provider types.IRosProvider, req *mowgli.SetDockingPointReq) error {
-	if req == nil {
-		return errors.New("setDockingPointInternal: nil request")
+	res, err := requestDockingPoint(ctx, provider, req)
+	if err != nil {
+		return err
 	}
 	var res mowgli.SetDockingPointRes
 	if err := provider.CallService(ctx, "/map_server_node/set_docking_point", req, &res, "mowgli_interfaces/srv/SetDockingPoint"); err != nil {
@@ -247,6 +258,11 @@ func SetDockingPointRoute(group *gin.RouterGroup, provider types.IRosProvider) {
 			c.JSON(500, ErrorResponse{Error: err.Error()})
 			return
 		}
+		if err := lockMapReplacement(ctx, nil); err != nil {
+			c.JSON(500, ErrorResponse{Error: err.Error()})
+			return
+		}
+		defer unlockMapReplacement()
 		if err := setDockingPointInternal(ctx, provider, &CallReq); err != nil {
 			c.JSON(500, ErrorResponse{Error: err.Error()})
 			return
@@ -374,20 +390,26 @@ func compactMultiplexNumbers(value any) any {
 // @Router /mowglinext/multiplex [get]
 func MultiplexRoute(group *gin.RouterGroup, provider types.IRosProvider) {
 	group.GET("/multiplex", func(c *gin.Context) {
-		conn, err := upgrader.Upgrade(c.Writer, c.Request, nil)
+		conn, err := multiplexUpgrader.Upgrade(c.Writer, c.Request, nil)
 		if err != nil {
 			return
 		}
 		defer conn.Close()
+		// A no-op unless the browser negotiated permessage-deflate.
+		_ = conn.SetCompressionLevel(wsCompressionLevel)
 
 		type subState struct {
 			id string
+			// delta is set for the occupancy-grid topics the browser asked to receive as
+			// patches (see grid_delta.go); nil for every other subscription.
+			delta *gridDelta
 		}
 		var stateMu sync.Mutex
 		state := map[string]*subState{}
 
 		var writeMu sync.Mutex
-		writeFrame := func(topic string, data []byte) {
+		// seq is set (one value) only on the full frames of a delta subscription.
+		writeFrame := func(topic string, data []byte, seq ...uint64) {
 			// Re-encode the frame as MessagePack and send it as a BINARY frame.
 			// `data` is the per-message snake_case JSON produced upstream; we
 			// decode it to a generic value and msgpack-encode {topic, data:obj}
@@ -432,7 +454,48 @@ func MultiplexRoute(group *gin.RouterGroup, provider types.IRosProvider) {
 			}
 		}
 
-		subscribeTopic := func(topic string) {
+		writePatch := func(topic string, f gridFrame) {
+			var header interface{}
+			if len(f.Header) > 0 {
+				_ = json.Unmarshal(f.Header, &header)
+			}
+			var payload bytes.Buffer
+			encoder := msgpack.NewEncoder(&payload)
+			encoder.UseCompactInts(true)
+			if err := encoder.Encode(map[string]interface{}{
+				"topic": topic,
+				"patch": map[string]interface{}{
+					"base":   f.Base,
+					"seq":    f.Seq,
+					"header": compactMultiplexNumbers(header),
+					"gaps":   f.Gaps,
+					"vals":   f.Vals,
+				},
+			}); err != nil {
+				return
+			}
+			writeMu.Lock()
+			defer writeMu.Unlock()
+			_ = conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
+			if err := conn.WriteMessage(websocket.BinaryMessage, payload.Bytes()); err != nil {
+				_ = conn.Close()
+			}
+		}
+
+		// sendGrid sends one grid message of a delta subscription as a patch or in full.
+		sendGrid := func(topic string, d *gridDelta, msg []byte) {
+			f, ok := d.next(msg)
+			switch {
+			case !ok:
+				writeFrame(topic, msg)
+			case f.Full:
+				writeFrame(topic, f.Raw, f.Seq)
+			default:
+				writePatch(topic, f)
+			}
+		}
+
+		subscribeTopic := func(topic string, delta bool) {
 			interval, known := topicSubscribeInterval(topic)
 			if !known {
 				log.Printf("MultiplexRoute: ignoring unknown topic %q", topic)
@@ -444,13 +507,21 @@ func MultiplexRoute(group *gin.RouterGroup, provider types.IRosProvider) {
 				return
 			}
 			id := uuid.Generate().String()
-			state[topic] = &subState{id: id}
+			sub := &subState{id: id}
+			if delta && gridDeltaTopics[topic] {
+				sub.delta = &gridDelta{}
+			}
+			state[topic] = sub
 			stateMu.Unlock()
 
 			// Throttling is enforced inside the RosSubscriber (coalescing,
 			// non-blocking) — NOT with a time.Sleep here, which used to block
 			// the per-topic delivery goroutine.
 			err := provider.Subscribe(topic, id, interval, func(msg []byte) {
+				if sub.delta != nil {
+					sendGrid(topic, sub.delta, msg)
+					return
+				}
 				writeFrame(topic, msg)
 			})
 			if err != nil {
@@ -494,6 +565,8 @@ func MultiplexRoute(group *gin.RouterGroup, provider types.IRosProvider) {
 		type clientMsg struct {
 			Op    string `json:"op"`
 			Topic string `json:"topic"`
+			// Delta asks for the occupancy-grid topics as patches (grid_delta.go).
+			Delta bool `json:"delta"`
 		}
 		for {
 			_, payload, err := conn.ReadMessage()
@@ -506,9 +579,19 @@ func MultiplexRoute(group *gin.RouterGroup, provider types.IRosProvider) {
 			}
 			switch m.Op {
 			case "subscribe":
-				subscribeTopic(m.Topic)
+				subscribeTopic(m.Topic, m.Delta)
 			case "unsubscribe":
 				unsubscribeTopic(m.Topic)
+			case "resync":
+				// The browser saw a patch it could not apply: send the grid again in full.
+				stateMu.Lock()
+				sub := state[m.Topic]
+				stateMu.Unlock()
+				if sub != nil && sub.delta != nil {
+					if f, ok := sub.delta.resync(); ok {
+						writeFrame(m.Topic, f.Raw, f.Seq)
+					}
+				}
 			}
 		}
 	})
@@ -601,7 +684,7 @@ func ServiceRoute(group *gin.RouterGroup, provider types.IRosProvider) {
 				c.JSON(400, ErrorResponse{Error: err.Error()})
 				return
 			}
-			err = provider.CallService(ctx, "/hardware_bridge/emergency_stop", &CallReq, &mowgli.EmergencyStopRes{}, "mowgli_interfaces/srv/EmergencyStop")
+			err = providers.CallEmergencyStop(ctx, provider, &CallReq)
 		case "mow_enabled":
 			var CallReq mowgli.MowerControlReq
 			err = c.BindJSON(&CallReq)

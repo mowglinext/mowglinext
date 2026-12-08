@@ -108,8 +108,55 @@ def _node_parameter_keys(call: ast.Call) -> List[str]:
     return keys
 
 
+def _node_parameter_values(call: ast.Call, key: str) -> List[ast.expr]:
+    """Values assigned to one string key in a Node's parameter dicts."""
+    values: List[ast.expr] = []
+    for kw in call.keywords:
+        if kw.arg != "parameters" or not isinstance(kw.value, ast.List):
+            continue
+        for elt in kw.value.elts:
+            if not isinstance(elt, ast.Dict):
+                continue
+            for dict_key, dict_value in zip(elt.keys, elt.values):
+                if (
+                    isinstance(dict_key, ast.Constant)
+                    and dict_key.value == key
+                ):
+                    values.append(dict_value)
+    return values
+
+
 # ---------------------------------------------------------------------------
-# (a) num_headland_passes must reach coverage_server UNCLAMPED (issue #429).
+# (a) physical GNSS cadence must reach cog_to_imu (MGNSS-011).
+# ---------------------------------------------------------------------------
+
+
+def test_navigation_launch_wires_physical_gnss_rate_to_cog() -> None:
+    tree = _parse("navigation.launch.py")
+    assert _reads_robot_param(
+        tree,
+        "physical_gnss_observation_rate_hz",
+        "gnss_profile_rate_hz",
+    ), (
+        "navigation.launch.py must read the configured receiver-profile rate; "
+        "COG timing must not invent or infer a ROS publication rate."
+    )
+
+    call = _find_node_call(tree, "cog_to_imu")
+    assert call is not None, "navigation.launch.py no longer launches cog_to_imu"
+    values = _node_parameter_values(call, "physical_gnss_observation_rate_hz")
+    assert len(values) == 1
+    assert (
+        isinstance(values[0], ast.Name)
+        and values[0].id == "physical_gnss_observation_rate_hz"
+    ), (
+        "cog_to_imu must receive the bare physical GNSS rate loaded from "
+        "gnss_profile_rate_hz, not a publication-rate expression."
+    )
+
+
+# ---------------------------------------------------------------------------
+# (b) num_headland_passes must reach coverage_server UNCLAMPED (issue #429).
 # ---------------------------------------------------------------------------
 
 
@@ -162,7 +209,66 @@ def test_navigation_launch_does_not_clamp_num_headland_passes() -> None:
 
 
 # ---------------------------------------------------------------------------
-# (b) mowing_enabled must reach hardware_bridge_node (issue #195).
+# (b2) connector_max_headland_passes must reach coverage_server (issue #497).
+# ---------------------------------------------------------------------------
+
+
+def test_navigation_launch_injects_connector_max_headland_passes() -> None:
+    """navigation.launch.py must read connector_max_headland_passes from
+    mowgli_robot.yaml and write it into coverage_server's parameter dict.
+    Without the write the operator's Turn-Around Headland Limit setting does
+    nothing — coverage_server keeps its own declare_int default of 0
+    (unlimited) forever, and turn-around connectors keep using the whole
+    headland apron regardless of what the GUI shows.
+    """
+    tree = _parse("navigation.launch.py")
+    assert _reads_robot_param(
+        tree, "connector_max_headland_passes", "connector_max_headland_passes"
+    ), (
+        "navigation.launch.py no longer reads connector_max_headland_passes "
+        "from the robot config (rt_rp.get) — the GUI setting is orphaned."
+    )
+    values = _subscript_assign_values(tree, "cov_params", "connector_max_headland_passes")
+    assert values, (
+        'navigation.launch.py must assign cov_params["connector_max_headland_passes"] — '
+        "without it coverage_server keeps its own default and the setting is dead."
+    )
+
+
+# ---------------------------------------------------------------------------
+# (b3) pivot-join limits must reach coverage_server, DERIVED from the chassis.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "key, helper",
+    [
+        ("pivot_sweep_radius", "chassis_circumscribed_radius"),
+        ("boundary_soft_margin", "boundary_soft_margin"),
+        ("footprint_half_width", "chassis_half_width"),
+    ],
+)
+def test_navigation_launch_injects_pivot_join_limits(key: str, helper: str) -> None:
+    """coverage_server keeps pivot joins DISABLED (0.0 defaults) unless the
+    launch injects the pivot sweep radius and the soft-band width. Both must be
+    the robot_config_util derivation of the live chassis — a literal would go
+    stale the moment an operator edits chassis_* in the GUI (the 2026-09-16
+    hardcoded-width lesson), and a missing line silently brings back one
+    blade-off transit per row end (2026-09-21: 128 sub-paths on 152 m²).
+    """
+    tree = _parse("navigation.launch.py")
+    values = _subscript_assign_values(tree, "cov_params", key)
+    assert values, f'navigation.launch.py must assign cov_params["{key}"]'
+    for value in values:
+        assert (
+            isinstance(value, ast.Call)
+            and isinstance(value.func, ast.Name)
+            and value.func.id == helper
+        ), f'cov_params["{key}"] must be {helper}(rp), not a literal or another value'
+
+
+# ---------------------------------------------------------------------------
+# (c) mowing_enabled must reach hardware_bridge_node (issue #195).
 # ---------------------------------------------------------------------------
 
 
@@ -185,6 +291,118 @@ def test_mowgli_launch_passes_mowing_enabled_to_hardware_bridge() -> None:
         "hardware_bridge_node's parameters= list no longer carries mowing_enabled "
         f"(has: {sorted(set(keys))}) — the dry-run inhibit is orphaned (#195)."
     )
+
+
+@pytest.mark.parametrize(
+    "key,default,configured",
+    [
+        ("blade_ready_min_rpm", 1000.0, 1800.0),
+        ("blade_spinup_delay_sec", 1.5, 3.0),
+        ("blade_ready_timeout_sec", 6.0, 8.0),
+        ("mowing_enabled", True, False),
+    ],
+)
+def test_full_system_injects_blade_readiness(key, default, configured) -> None:
+    call = _find_node_call(_parse("full_system.launch.py"), "behavior_tree_node")
+    assert call is not None
+    values = _node_parameter_values(call, key)
+    assert len(values) == 1
+    expression = compile(ast.Expression(body=values[0]), "launch", "eval")
+    assert eval(expression, {"robot_params": {}}) == default
+    assert eval(expression, {"robot_params": {key: configured}}) == configured
+
+
+def test_full_system_injects_blade_auto_reverse() -> None:
+    call = _find_node_call(_parse("full_system.launch.py"), "behavior_tree_node")
+    assert call is not None
+    values = _node_parameter_values(call, "blade_auto_reverse")
+    assert len(values) == 1
+    # Exercise both values: losing the injection silently disables the setting,
+    # while bool("false") would mistakenly enable it for a string-based path.
+    for enabled in (False, True):
+        expression = ast.Expression(body=values[0])
+        assert eval(compile(expression, "launch", "eval"), {
+            "robot_params": {"blade_auto_reverse": enabled},
+        }) is enabled
+    assert eval(compile(ast.Expression(body=values[0]), "launch", "eval"), {
+        "robot_params": {},
+    }) is False
+
+
+def test_full_system_injects_goto_timeout() -> None:
+    """COMMAND_GOTO's NavigateToPose time bound: without the injection the BT
+    silently runs its compiled 300 s default whatever mowgli_robot.yaml says."""
+    call = _find_node_call(_parse("full_system.launch.py"), "behavior_tree_node")
+    assert call is not None
+    values = _node_parameter_values(call, "goto_timeout_sec")
+    assert len(values) == 1
+    expression = compile(ast.Expression(body=values[0]), "launch", "eval")
+    assert eval(expression, {"robot_params": {}}) == 300.0
+    assert eval(expression, {"robot_params": {"goto_timeout_sec": 0}}) == 0.0
+    assert eval(expression, {"robot_params": {"goto_timeout_sec": 120}}) == 120.0
+
+
+def test_full_system_injects_goto_deadline() -> None:
+    """The ~/goto action's overall bound, root-guard pauses included."""
+    call = _find_node_call(_parse("full_system.launch.py"), "behavior_tree_node")
+    assert call is not None
+    values = _node_parameter_values(call, "goto_deadline_sec")
+    assert len(values) == 1
+    expression = compile(ast.Expression(body=values[0]), "launch", "eval")
+    assert eval(expression, {"robot_params": {}}) == 1800.0
+    assert eval(expression, {"robot_params": {"goto_deadline_sec": 0}}) == 0.0
+    assert eval(expression, {"robot_params": {"goto_deadline_sec": 600}}) == 600.0
+
+
+@pytest.mark.parametrize(
+    "key,cast,default,configured",
+    [
+        ("rain_mode", "int", 2, 0),
+        ("rain_delay_minutes", "float", 30.0, 5.0),
+        ("rain_debounce_sec", "float", 0.0, 3.0),
+        ("external_rain_max_age_minutes", "float", 120.0, 30.0),
+        # Same trap: declared in behavior_tree_node.cpp and present in the
+        # template, but never injected, so a configured tail current (e.g. 0.3 A)
+        # was ignored and the charge hold kept waiting for the compiled 0.08 A.
+        ("battery_charge_tail_current_a", "float", 0.08, 0.3),
+    ],
+)
+def test_full_system_injects_rain_settings(
+    key: str, cast: str, default, configured
+) -> None:
+    """issue #757: #147 added rain_mode/rain_debounce_sec's declare_parameter
+    side in behavior_tree_node.cpp (rain_delay_minutes predates it) but never
+    added the launch-side injection anywhere, so the GUI's RainSection always
+    did nothing -- the node ran on its own compiled defaults forever. Without
+    this guard the injection could be silently dropped again the same way.
+    """
+    call = _find_node_call(_parse("full_system.launch.py"), "behavior_tree_node")
+    assert call is not None
+    values = _node_parameter_values(call, key)
+    assert len(values) == 1, f"behavior_tree_node must receive {key} exactly once"
+    expression = compile(ast.Expression(values[0]), "full_system.launch.py", "eval")
+    scope = {"__builtins__": {}, "int": int, "float": float}
+    for robot_params, expected in [({}, default), ({key: configured}, configured)]:
+        actual = eval(expression, scope, {"robot_params": robot_params})
+        assert actual == pytest.approx(expected)
+
+
+def test_full_system_injects_use_external_rain() -> None:
+    """use_external_rain is the master switch for the /external_rain verdict. A
+    bool, so exercise both values: bool("false") would mistakenly enable it for
+    a string-based path, and losing the injection silently ignores the GUI
+    toggle (the node then runs its compiled default of true).
+    """
+    call = _find_node_call(_parse("full_system.launch.py"), "behavior_tree_node")
+    assert call is not None
+    values = _node_parameter_values(call, "use_external_rain")
+    assert len(values) == 1, "behavior_tree_node must receive use_external_rain exactly once"
+    expression = compile(ast.Expression(values[0]), "full_system.launch.py", "eval")
+    scope = {"__builtins__": {}, "bool": bool}
+    for configured in (False, True):
+        actual = eval(expression, scope, {"robot_params": {"use_external_rain": configured}})
+        assert actual is configured
+    assert eval(expression, scope, {"robot_params": {}}) is True
 
 
 def test_mowing_enabled_is_not_wired_to_some_other_node() -> None:
@@ -213,7 +431,7 @@ def test_mowing_enabled_is_not_wired_to_some_other_node() -> None:
 
 
 # ---------------------------------------------------------------------------
-# (c) dock_max_retries / dock_use_charger_detection must reach docking_server
+# (d) dock_max_retries / dock_use_charger_detection must reach docking_server
 #     (issue #195). test_nav2_params.py only checks the keys exist in the static
 #     YAML — which was already true BEFORE they were wired up, so that test
 #     cannot fail if the injection is deleted. These can.
@@ -258,5 +476,242 @@ def test_navigation_launch_injects_dock_use_charger_detection() -> None:
         )
 
 
+@pytest.mark.parametrize(
+    "key,default,configured",
+    [
+        ("max_charge_voltage", 29.4, 28.5),
+        ("max_charge_current", 1.2, 1.8),
+        ("max_mps", 0.5, 0.35),
+        ("one_wheel_lift_emergency_ms", 2000, 1500),
+        ("both_wheels_lift_emergency_ms", 1000, 800),
+        ("tilt_emergency_ms", 500, 300),
+        ("stop_button_emergency_ms", 100, 50),
+        ("play_button_clear_emergency_ms", 2000, 3000),
+        ("imu_inclination_threshold", 56, 48),
+    ],
+)
+def test_mowgli_launch_passes_firmware_limits_to_hardware_bridge(
+    key: str, default: float, configured: float
+) -> None:
+    """Every runtime firmware limit the bridge pushes to the STM32 must come
+    from the robot config; missing keys keep the template default.
+
+    The bridge declares these parameters itself, so a key that is NOT injected
+    silently falls back to the bridge's hardcoded default and the operator's
+    setting never reaches the board (max_mps and the e-stop timings, until
+    this test existed)."""
+    call = _find_node_call(_parse("mowgli.launch.py"), "hardware_bridge_node")
+    assert call is not None
+    parameters = next(kw.value for kw in call.keywords if kw.arg == "parameters")
+    values = [
+        value
+        for entry in parameters.elts
+        if isinstance(entry, ast.Dict)
+        for name, value in zip(entry.keys, entry.values)
+        if isinstance(name, ast.Constant) and name.value == key
+    ]
+    assert len(values) == 1, f"hardware_bridge must receive {key} exactly once"
+    expression = compile(ast.Expression(values[0]), "mowgli.launch.py", "eval")
+    for robot_params, expected in [({}, default), ({key: configured}, configured)]:
+        actual = eval(
+            expression, {"__builtins__": {}, "float": float, "int": int},
+            {"robot_params": robot_params},
+        )
+        # The bridge declares the *_ms keys as integers and the rest as
+        # doubles; rclcpp rejects a value of the other type at startup.
+        assert type(actual) is type(default)
+        assert actual == pytest.approx(expected)
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+def test_cross_hatch_setting_reaches_behavior_tree() -> None:
+    call = _find_node_call(_parse("full_system.launch.py"), "behavior_tree_node")
+    assert call is not None
+    parameters = next(kw.value for kw in call.keywords if kw.arg == "parameters")
+    values = [value for entry in parameters.elts if isinstance(entry, ast.Dict)
+              for key, value in zip(entry.keys, entry.values)
+              if isinstance(key, ast.Constant) and key.value == "mow_cross_hatch"]
+    assert len(values) == 1
+    expression = compile(ast.Expression(values[0]), "full_system.launch.py", "eval")
+    for config, expected in [({}, False), ({"mow_cross_hatch": True}, True)]:
+        assert eval(expression, {"__builtins__": {}, "bool": bool},
+                    {"robot_params": config}) is expected
+
+
+def test_home_assistant_discovery_setting_reaches_mqtt_bridge() -> None:
+    """The GUI setting must reach the node that publishes discovery records."""
+    call = _find_node_call(_parse("full_system.launch.py"), "mqtt_bridge_node")
+    assert call is not None
+    values = _node_parameter_values(call, "home_assistant_discovery_enabled")
+    assert len(values) == 1
+    expression = compile(ast.Expression(values[0]), "full_system.launch.py", "eval")
+    for config, expected in [({}, False),
+                             ({"mqtt_home_assistant_discovery_enabled": True}, True)]:
+        assert eval(expression, {"__builtins__": {}, "bool": bool},
+                    {"robot_params": config}) is expected
+
+
+def test_datum_reaches_mqtt_bridge() -> None:
+    """<prefix>/area_boundary carries the datum its metre coordinates are relative to.
+
+    mqtt_bridge_node declares datum_lat/datum_lon with a 0.0 default, so if the
+    launch file stops injecting them every consumer that projects a real GPS
+    fix through the published datum places the mower thousands of km away
+    (found through the Home Assistant map camera, 2026-09-21).
+    """
+    tree = _parse("full_system.launch.py")
+    call = _find_node_call(tree, "mqtt_bridge_node")
+    assert call is not None
+    for key in ("datum_lat", "datum_lon"):
+        values = _node_parameter_values(call, key)
+        assert len(values) == 1, key
+        # It must be the variable the localizer / map_server are fed from (read once
+        # from robot_params near the WGS84 datum block), not a literal.
+        assert isinstance(values[0], ast.Name) and values[0].id == key, key
+        assert any(
+            isinstance(n, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == key for t in n.targets)
+            for n in ast.walk(tree)
+        ), key
+
+
+@pytest.mark.parametrize(
+    "launch_file", ["navigation.launch.py", "full_system.launch.py"])
+def test_no_closure_rebinds_a_name_of_its_enclosing_function(
+        launch_file: str) -> None:
+    """A nested function that ASSIGNS a name its enclosing function also owns
+    makes that name local to the closure, so any read of it there raises
+    UnboundLocalError — at LAUNCH time, not import time. That is what
+    crash-looped the stack on the robot on 2026-09-16 (`obstacle_margin`
+    re-assigned inside `_inject_dock_pose_and_speeds`), and no regex or yaml
+    test can see it. The symbol table can: a closure must use FRESH local names.
+    """
+    import symtable
+
+    with open(_launch_path(launch_file)) as fh:
+        table = symtable.symtable(fh.read(), launch_file, "exec")
+
+    offenders = []
+
+    def _walk(scope) -> None:
+        for child in scope.get_children():
+            if scope.get_type() == "function" and child.get_type() == "function":
+                outer = {sym.get_name() for sym in scope.get_symbols()
+                         if sym.is_local() or sym.is_parameter()}
+                offenders.extend(
+                    f"{scope.get_name()} -> {child.get_name()}: {sym.get_name()}"
+                    for sym in child.get_symbols()
+                    if sym.is_local() and not sym.is_parameter()
+                    and sym.get_name() in outer)
+            _walk(child)
+
+    _walk(table)
+    assert not offenders, (
+        "closure re-binds a name of its enclosing function (UnboundLocalError "
+        f"at launch): {offenders}"
+    )
+
+
+def test_foxglove_bridge_respawns() -> None:
+    """The bridge is the GUI's ONLY link to ROS (gui/pkg/providers/ros.go dials
+    ws://localhost:8765). On 2026-09-18 it segfaulted seconds after the GUI
+    backend connected and was never restarted, so the web UI showed no robot on
+    the map and "no GPS" for a whole run while the robot was RTK-Fixed and
+    mowing. It is outside the motion path, so respawning it can only restore
+    observability."""
+    tree = ast.parse(open(_launch_path("foxglove_bridge.launch.py")).read())
+
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or getattr(node.func, "id", None) != "Node":
+            continue
+        kwargs = {kw.arg: kw.value for kw in node.keywords}
+        name = kwargs.get("name")
+        if not isinstance(name, ast.Constant) or name.value != "foxglove_bridge":
+            continue
+        respawn = kwargs.get("respawn")
+        assert isinstance(respawn, ast.Constant) and respawn.value is True, (
+            "foxglove_bridge must respawn: without it a single crash leaves the "
+            "operator blind with no indication that the robot is fine."
+        )
+        delay = kwargs.get("respawn_delay")
+        assert isinstance(delay, ast.Constant) and delay.value > 0, (
+            "respawn_delay bounds a crash loop."
+        )
+        return
+
+    pytest.fail("no foxglove_bridge Node found in foxglove_bridge.launch.py")
+
+
+def test_full_system_launches_fleet_peer_obstacles_unconditionally() -> None:
+    """docs/MULTI_ROBOT.md: the peer → costmap point-cloud node is ALWAYS
+    launched (no condition=) so the Nav2 fleet source never goes stale — it
+    publishes an empty cloud when the robot is alone. It must also be an
+    installed program of mowgli_bringup or the launch fails at runtime."""
+    call = _find_node_call(_parse("full_system.launch.py"), "fleet_peer_obstacles.py")
+    assert call is not None, "full_system.launch.py no longer launches fleet_peer_obstacles.py"
+    assert not any(kw.arg == "condition" for kw in call.keywords), (
+        "fleet_peer_obstacles must be unconditional: the costmap fleet source relies on "
+        "its continuous (possibly empty) cloud"
+    )
+    cmake = os.path.join(os.path.dirname(__file__), "..", "CMakeLists.txt")
+    with open(cmake, encoding="utf-8") as fh:
+        assert "scripts/fleet_peer_obstacles.py" in fh.read(), (
+            "fleet_peer_obstacles.py is launched but not installed by CMakeLists.txt"
+        )
+
+
+def test_dock_pose_reaches_mqtt_bridge() -> None:
+    """<prefix>/area_boundary carries the dock pose, so the bridge must be given it.
+
+    mqtt_bridge_node declares dock_pose_x/y/yaw with a 0.0 default, which it treats
+    as "no dock calibrated" and then publishes no dock at all.
+    """
+    call = _find_node_call(_parse("full_system.launch.py"), "mqtt_bridge_node")
+    assert call is not None
+    for key in ("dock_pose_x", "dock_pose_y", "dock_pose_yaw"):
+        values = _node_parameter_values(call, key)
+        assert len(values) == 1, key
+        expression = compile(ast.Expression(values[0]), "full_system.launch.py", "eval")
+        scope = {"__builtins__": {}, "float": float}
+        assert eval(expression, scope, {"robot_params": {key: 1.25}}) == 1.25, key
+        assert eval(expression, scope, {"robot_params": {}}) == 0.0, key
+
+
+# ---------------------------------------------------------------------------
+# coverage_entry_tolerance_m must reach FTC (navigation) AND the BT (full_system)
+# as the SAME derivation, or FollowStrip and FTC's gates disagree about whether
+# a boundary start may be entered (field 2026-11-08: mowing looped at 0 %).
+# ---------------------------------------------------------------------------
+
+
+def _dict_values(tree: ast.Module, key: str) -> List[ast.expr]:
+    """Values of every `{"key": <value>}` dict literal in `tree`."""
+    out: List[ast.expr] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Dict):
+            for k, v in zip(node.keys, node.values):
+                if isinstance(k, ast.Constant) and k.value == key:
+                    out.append(v)
+    return out
+
+
+def _is_helper_call(value: ast.expr, helper: str) -> bool:
+    return (isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
+            and value.func.id == helper)
+
+
+def test_navigation_launch_injects_coverage_entry_tolerance_into_ftc() -> None:
+    tree = _parse("navigation.launch.py")
+    values = _subscript_assign_values(tree, "fcp", "coverage_entry_tolerance_m")
+    assert values, 'navigation.launch.py must assign fcp["coverage_entry_tolerance_m"]'
+    assert all(_is_helper_call(v, "coverage_entry_tolerance") for v in values)
+
+
+def test_full_system_injects_coverage_entry_tolerance_into_behavior_tree() -> None:
+    tree = _parse("full_system.launch.py")
+    values = _dict_values(tree, "coverage_entry_tolerance_m")
+    assert values, "full_system.launch.py must pass coverage_entry_tolerance_m to the BT"
+    assert all(_is_helper_call(v, "coverage_entry_tolerance") for v in values)

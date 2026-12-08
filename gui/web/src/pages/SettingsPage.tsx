@@ -18,7 +18,12 @@ import { SettingsSection, useSettingsManager } from "../hooks/useSettingsManager
 import { restartRos2 } from "../utils/containers.ts";
 import { useContainerRestart } from "../hooks/useContainerRestart.ts";
 import { SettingsNav } from "../components/settings/SettingsNav.tsx";
+import { SettingsLeaveGuard } from "../components/settings/SettingsLeaveGuard.tsx";
 import { HardwareSection } from "../components/settings/HardwareSection.tsx";
+import { HardwareBackendSection } from "../components/settings/HardwareBackendSection.tsx";
+import { HardwareBackendCard } from "../components/settings/HardwareBackendCard.tsx";
+import { HardwareViewSwitcher } from "../components/settings/HardwareViewSwitcher.tsx";
+import { FcuFeatureTool } from "../components/settings/FcuFeatureTool.tsx";
 import { DriveMotorSection } from "../components/settings/DriveMotorSection.tsx";
 import { NtripSection } from "../components/settings/NtripSection.tsx";
 import { PositioningSection } from "../components/settings/PositioningSection.tsx";
@@ -58,8 +63,10 @@ import {
 } from "../components/settings/settingsFieldGroups.ts";
 
 const { Text } = Typography;
+const EXTERNAL_DRAFT_SECTIONS: SettingsSection[] = ["weather", "remote_access", "notifications"];
 
 export const SettingsPage = () => {
+    const asyncHandler = useAsyncHandler();
     const { t } = useTranslation();
     const { modal } = App.useApp();
     const guiApi = useApi();
@@ -80,16 +87,17 @@ export const SettingsPage = () => {
         dirtyCount,
         registerExternalSaver,
         unregisterExternalSaver,
-        dirtyKeys,
         restartRequired,
         acknowledgeRestart,
         searchQuery,
         advancedKeys,
+        validateAdvancedKey,
         setSearchQuery,
         matchesSearch,
         handleChange,
         handleBulkChange,
         isSectionDirty,
+        isSectionPending,
         hasDefault,
         isOverridden,
         resetToDefault,
@@ -97,8 +105,13 @@ export const SettingsPage = () => {
         savePartialValues,
         saveAndRestartGps,
         acceptPersistedValues,
+        acceptPersistedDockPose,
+        beginDockCapture,
+        finishDockCapture,
         revert,
         gpsRestarting,
+        hardwareBackend,
+        backendDefaultOverrides,
     } = useSettingsManager();
 
     // Long-running: container restart + rosbridge reconnect. Disable button
@@ -197,6 +210,13 @@ export const SettingsPage = () => {
                     />
                 );
             case "drive_motor":
+                if (hardwareBackend.authority !== "confirmed") return <HardwareBackendCard info={hardwareBackend}/>;
+                // Each backend exposes its own drive controls; never show
+                // Mowgli STM32 or OpenMower xESC controls on MAVROS.
+                if (hardwareBackend.backend === "openmower") {
+                    return <>{renderFieldCards(OPENMOWER_WHEEL_LOOP_GROUP)}</>;
+                }
+
                 return (
                     <>
                         <DriveMotorSection
@@ -226,7 +246,7 @@ export const SettingsPage = () => {
                     />
                 );
             case "sensors":
-                return <SensorsSection values={values} onChange={handleChange} />;
+                return <SensorsSection values={values} onChange={handleChange} onDockPosePersisted={acceptPersistedDockPose} onDockCaptureStart={beginDockCapture} onDockCaptureFinished={finishDockCapture} />;
             case "localization":
                 return (
                     <>
@@ -356,7 +376,7 @@ export const SettingsPage = () => {
                     />
                 );
             case "advanced":
-                return <AdvancedSection values={values} advancedKeys={advancedKeys} onChange={handleChange} />;
+                return <AdvancedSection values={values} advancedKeys={advancedKeys} onChange={handleChange} validateNewKey={validateAdvancedKey} />;
             default:
                 return null;
         }
@@ -388,7 +408,7 @@ export const SettingsPage = () => {
                     />
                     <div style={{ flex: 1 }} />
                     {isDirty && (
-                        <Badge count={dirtyKeys.size} size="small" offset={[-4, 0]}>
+                        <Badge count={dirtyCount} size="small" offset={[-4, 0]}>
                             <Text type="secondary" style={{ fontSize: 11 }}>{t("settingsPage.unsavedChanges")}</Text>
                         </Badge>
                     )}
@@ -489,7 +509,15 @@ export const SettingsPage = () => {
                         </div>
                     )}
 
-                    {visibleSections.length > 0 && renderSection()}
+                    {/* Keep pending integration drafts and their registered savers
+                        alive even when navigation or search hides the section. */}
+                    {EXTERNAL_DRAFT_SECTIONS.map(section => (
+                        <div key={section} hidden={activeSection !== section || visibleSections.length === 0}>
+                            {(activeSection === section && visibleSections.length > 0 || isSectionDirty(section) || isSectionPending(section))
+                                && renderSection(section)}
+                        </div>
+                    ))}
+                    {visibleSections.length > 0 && !EXTERNAL_DRAFT_SECTIONS.includes(activeSection) && renderSection()}
                 </div>
 
                 {/* Live preview rail (desktop only) */}
@@ -500,7 +528,7 @@ export const SettingsPage = () => {
                         position: "sticky",
                         top: 8,
                         alignSelf: "flex-start",
-                    }}>
+                    }} className="settings-preview-rail">
                         <SettingsPreview values={values} section={activeSection}/>
                     </div>
                 )}
@@ -525,7 +553,7 @@ export const SettingsPage = () => {
                 <Button
                     type="primary"
                     icon={<SaveOutlined />}
-                    onClick={save}
+                    onClick={asyncHandler(save)}
                     loading={saving}
                     disabled={!isDirty || ros2Restart.pending}
                 >

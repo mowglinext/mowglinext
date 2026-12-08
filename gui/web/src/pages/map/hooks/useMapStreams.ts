@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from "react";
+import {settingsCoordinate} from '../../../utils/settingsContract';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Map as MapboxMap } from "mapbox-gl";
 import { useWS } from "../../../hooks/useWS.ts";
 import { useHighLevelStatus } from "../../../hooks/useHighLevelStatus.ts";
@@ -32,7 +33,7 @@ export type MowProgressImage = GridImage;
 
 interface UseMapStreamsOptions {
     editMap: boolean;
-    settings: Record<string, string>;
+    settings: Record<string, unknown>;
     offsetX: number;
     offsetY: number;
     datum: [number, number, number];
@@ -121,13 +122,13 @@ export function useMapStreams({
         });
     }, renderBudget.poseIntervalMs);
 
-    const poseStream = useWS<string>(
+    const poseStream = useWS<AbsolutePose>(
         () => {
         },
         () => {
         },
         (e) => {
-            const pose = (e as any) as AbsolutePose;
+            const pose = e;
             robotPoseRef.current = {
                 x: pose.pose?.pose?.position?.x ?? 0,
                 y: pose.pose?.pose?.position?.y ?? 0,
@@ -137,19 +138,19 @@ export function useMapStreams({
         }
     );
 
-    const mapStream = useWS<string>(
+    const mapStream = useWS<MapType>(
         () => {
         },
         () => {
         },
         (e) => {
-            const parse = (e as any) as MapType;
+            const parse = e;
             setMap(parse);
             setMapKey("live");
         }
     );
 
-    const pathStream = useWS<string>(
+    const pathStream = useWS<CoveragePlanPreview>(
         () => {
         },
         () => {
@@ -160,24 +161,48 @@ export function useMapStreams({
         }
     );
 
-    const planStream = useWS<string>(
+    const planStream = useWS<Path>(
         () => {
         },
         () => {
         },
         (e) => {
-            const parse = (e as any) as Path;
+            const parse = e;
             setPlan(parse);
         }
     );
 
-    const joyStream = useWS<string>(
-        () => {
-        },
-        () => {
-        },
-        () => {}
+    const motionSession = useRef({connected: false, generation: 0});
+    const rawJoyStream = useWS<string>(
+        () => { motionSession.current.connected = false; motionSession.current.generation++; },
+        () => { motionSession.current.connected = true; motionSession.current.generation++; },
+        () => {},
     );
+    const {sendJsonMessage: sendRawJoy} = rawJoyStream;
+    const readMotionSession = useCallback(() => motionSession.current, []);
+    const sendJoyMessage = useCallback((message: unknown) => {
+        if (motionSession.current.connected) sendRawJoy(message, false);
+    }, [sendRawJoy]);
+    const joyStream = useMemo(() => ({
+        ...rawJoyStream,
+        motionSession: readMotionSession,
+        // Commands are live input, never a queue to replay after reconnect.
+        sendJsonMessage: sendJoyMessage,
+    }), [rawJoyStream, sendJoyMessage, readMotionSession]);
+
+    // Mow-progress overlay and the LiDAR anchor map are both OccupancyGrids
+    // rasterized off the message handler (see useGridImageStream).
+    const mowProgress = useGridImageStream(rasterizeMowProgress, offsetX, offsetY, datum);
+    const lidarMap = useGridImageStream(rasterizeLidarMap, offsetX, offsetY, datum);
+    // Once fusion_graph publishes its LiDAR map the map REPLACES the raw scan
+    // points: the points are what the map is built from, and drawing both just
+    // hides the walls under a moving cloud. Ref, not state, so the WebSocket
+    // handler closure below never reads a stale value.
+    const lidarMapPresentRef = useRef(false);
+    useEffect(() => {
+        lidarMapPresentRef.current = lidarMap.image != null;
+        if (lidarMap.image != null) setLidarCollection({type: "FeatureCollection", features: []});
+    }, [lidarMap.image]);
 
     // Mow-progress overlay and the LiDAR anchor map are both OccupancyGrids
     // rasterized off the message handler (see useGridImageStream).
@@ -208,9 +233,9 @@ export function useMapStreams({
         // mowgli_robot.yaml). Compose that mount transform with the robot
         // pose so points land at their true map position instead of being
         // drawn as if the lidar sat at base_footprint with zero yaw.
-        const lidarX = parseFloat(settings["lidar_x"]) || 0;
-        const lidarY = parseFloat(settings["lidar_y"]) || 0;
-        const lidarYaw = parseFloat(settings["lidar_yaw"]) || 0;
+        const lidarX = settingsCoordinate(settings["lidar_x"]) || 0;
+        const lidarY = settingsCoordinate(settings["lidar_y"]) || 0;
+        const lidarYaw = settingsCoordinate(settings["lidar_yaw"]) || 0;
         const cosH = Math.cos(pose.heading);
         const sinH = Math.sin(pose.heading);
 
@@ -247,7 +272,7 @@ export function useMapStreams({
         });
     }, renderBudget.lidarIntervalMs);
 
-    const lidarStream = useWS<string>(
+    const lidarStream = useWS<LaserScan>(
         () => {
         },
         () => {
@@ -256,15 +281,15 @@ export function useMapStreams({
             if (lidarMapPresentRef.current) return;
             const pose = robotPoseRef.current;
             if (!pose) return;
-            lidarRender.push({scan: (e as any) as LaserScan, pose});
+            lidarRender.push({scan: e, pose});
         }
     );
 
-    const obstaclesStream = useWS<string>(
+    const obstaclesStream = useWS<ObstacleArray>(
         () => {},
         () => {},
         (e) => {
-            const parsed = (e as any) as ObstacleArray;
+            const parsed = e;
             if (parsed.obstacles) {
                 // Only show persistent obstacles (status=1)
                 setDynamicObstacles(parsed.obstacles.filter(o => o.status === 1));
@@ -303,7 +328,7 @@ export function useMapStreams({
         () => {
         },
         (e) => {
-            const path = (e as any) as Path;
+            const path = e;
             if (!path.poses || path.poses.length === 0) {
                 // Recording cleared — remove trajectory feature
                 setFeatures((oldFeatures) => {
@@ -329,6 +354,27 @@ export function useMapStreams({
         }
     );
 
+    const {start: poseStart, stop: poseStop} = poseStream;
+    const {start: mapStart, stop: mapStop} = mapStream;
+    const {start: pathStart, stop: pathStop} = pathStream;
+    const {start: joyStart, stop: joyStop} = joyStream;
+    const {start: planStart, stop: planStop} = planStream;
+    const {start: lidarStart, stop: lidarStop} = lidarStream;
+    const {start: obstaclesStart, stop: obstaclesStop} = obstaclesStream;
+    const {start: recordingStart, stop: recordingStop} = recordingTrajectoryStream;
+    const {start: highLevelStart, stop: highLevelStop} = highLevelStatus;
+    const {start: progressStart, stop: progressStop} = mowProgress.stream;
+    const {start: lidarMapStart, stop: lidarMapStop} = lidarMap.stream;
+    const {cancel: cancelProgress} = mowProgress;
+    const {cancel: cancelLidarMap} = lidarMap;
+    const stateName = highLevelStatus.highLevelStatus.state_name;
+    useEffect(() => {
+        // A later socket reopen cannot authorize a gesture from an old mode.
+        motionSession.current.generation++;
+    }, [stateName]);
+
+    const datumLongitude = settings["datum_lon"];
+    const datumLatitude = settings["datum_lat"];
     // Keep lidar layer on top of draw layers
     useEffect(() => {
         const m = mapInstanceRef.current;
@@ -338,7 +384,7 @@ export function useMapStreams({
                 m.moveLayer("lidar-points");
             }
         } catch { /* layer may not exist yet */ }
-    }, [lidarCollection]);
+    }, [lidarCollection, mapInstanceRef]);
 
     // Start/stop the view-mode streams. Triggered by EITHER editMap leaving
     // edit mode OR the datum becoming available — deliberately ONE effect,
@@ -357,16 +403,16 @@ export function useMapStreams({
     // see the removed effect's own comment for why that distinction matters.
     useEffect(() => {
         if (editMap) {
-            mapStream.stop();
-            poseStream.stop();
-            pathStream.stop();
-            planStream.stop();
-            lidarStream.stop();
+            mapStop();
+            poseStop();
+            pathStop();
+            planStop();
+            lidarStop();
             poseRender.cancel();
             lidarRender.cancel();
-            obstaclesStream.stop();
-            recordingTrajectoryStream.stop();
-            highLevelStatus.stop();
+            obstaclesStop();
+            recordingStop();
+            highLevelStop();
             setPath(undefined);
             setPlan(undefined);
             setLidarCollection({ type: "FeatureCollection", features: [] });
@@ -392,19 +438,18 @@ export function useMapStreams({
 
     // Start joy + recording trajectory streams on RECORDING state
     useEffect(() => {
-        const stateName = highLevelStatus.highLevelStatus.state_name;
         if (stateName === "RECORDING") {
             clearTimeout(joyStopTimerRef.current);
             joyStopTimerRef.current = undefined;
-            joyStream.start("/api/mowglinext/publish/joy");
-            recordingTrajectoryStream.start("/api/mowglinext/subscribe/recordingTrajectory");
+            joyStart("/api/mowglinext/publish/joy");
+            recordingStart("/api/mowglinext/subscribe/recordingTrajectory");
             setEditMap(false);
             return;
         }
         if (stateName === "MANUAL_MOWING") {
             clearTimeout(joyStopTimerRef.current);
             joyStopTimerRef.current = undefined;
-            joyStream.start("/api/mowglinext/publish/joy");
+            joyStart("/api/mowglinext/publish/joy");
             return;
         }
         // Leaving a joy-eligible state: DEBOUNCE the joy teardown so a single
@@ -414,17 +459,17 @@ export function useMapStreams({
         if (joyStopTimerRef.current === undefined) {
             joyStopTimerRef.current = setTimeout(() => {
                 joyStopTimerRef.current = undefined;
-                joyStream.stop();
+                joyStop();
             }, 1200);
         }
-        recordingTrajectoryStream.stop();
+        recordingStop();
         // Clear trajectory feature when leaving recording mode
         setFeatures((oldFeatures) => {
             const newFeatures = { ...oldFeatures };
             delete newFeatures["recording-trajectory"];
             return newFeatures;
         });
-    }, [highLevelStatus.highLevelStatus.state_name]);
+    }, [stateName, joyStart, joyStop, recordingStart, recordingStop, setEditMap, setFeatures]);
 
     // Clear the joy-stop debounce on unmount so it can't fire after teardown.
     useEffect(() => {
@@ -434,12 +479,12 @@ export function useMapStreams({
     // Cleanup all streams on unmount
     useEffect(() => {
         return () => {
-            poseStream.stop();
-            mapStream.stop();
-            pathStream.stop();
-            joyStream.stop();
-            planStream.stop();
-            lidarStream.stop();
+            poseStop();
+            mapStop();
+            pathStop();
+            joyStop();
+            planStop();
+            lidarStop();
             poseRender.cancel();
             lidarRender.cancel();
             obstaclesStream.stop();
@@ -450,7 +495,7 @@ export function useMapStreams({
             recordingTrajectoryStream.stop();
             highLevelStatus.stop();
         };
-    }, []);
+    }, [poseStop, mapStop, pathStop, joyStop, planStop, lidarStop, obstaclesStop, recordingStop, highLevelStop, progressStop, lidarMapStop, poseRender, lidarRender, cancelProgress, cancelLidarMap]);
 
     return {
         map,

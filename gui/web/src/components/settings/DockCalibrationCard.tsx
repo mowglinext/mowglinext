@@ -1,3 +1,4 @@
+import {useAsyncHandler} from "../../hooks/useAsyncHandler";
 import React from "react";
 import {useTranslation} from "react-i18next";
 import { Alert, Button, Card, Progress, Space, Typography } from "antd";
@@ -51,7 +52,7 @@ export const DockCalibrationCard: React.FC = () => {
                     icon={<AimOutlined />}
                     loading={starting || running}
                     disabled={running}
-                    onClick={start}
+                    onClick={asyncHandler(start)}
                 >
                     {t(running ? 'dockCalibration.running' : 'dockCalibration.start')}
                 </Button>

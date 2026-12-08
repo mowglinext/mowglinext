@@ -5,11 +5,14 @@
 """
 sim_navsat_rtk_fix.py — SIMULATION ONLY.
 
-Programmable GPS-quality controller for the simulator. Subscribes to the
-raw Webots GPS NavSatFix (/gps/fix_raw) and republishes on the
-production topic (/gps/fix) with
-status, covariance, and position noise consistent with one of three
-quality regimes:
+Programmable GPS-quality controller for the simulator. Uses the raw
+Webots NavSatFix as a clock/header source, but derives antenna position
+from the simulator's authoritative native ground-truth chassis pose.
+It republishes on the production topic with status, covariance, and
+position noise consistent with one of three quality regimes. It also
+publishes the matching typed GnssStatus used
+by the GUI and other consumers that cannot safely infer RTK mode from
+NavSatFix.status alone:
 
   RTK_FIXED  status=GBAS_FIX (4), sigma_xy ~3 mm, no position noise
   RTK_FLOAT  status=SBAS_FIX (1), sigma_xy ~30 cm, Gaussian position noise
@@ -48,6 +51,8 @@ import math
 import random
 from typing import List, Optional, Tuple
 
+from geometry_msgs.msg import PoseStamped
+from mowgli_interfaces.msg import GnssStatus
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import (
@@ -66,6 +71,17 @@ QUALITY_REGIMES: dict[str, Tuple[int, float, float]] = {
     'RTK_FLOAT': (NavSatStatus.STATUS_SBAS_FIX, 0.30, 0.60),
     'NO_FIX': (NavSatStatus.STATUS_NO_FIX, 2.0, 4.0),
 }
+
+EARTH_RADIUS_M = 6378137.0
+METERS_PER_DEG = EARTH_RADIUS_M * math.pi / 180.0
+
+GNSS_STATUS_CAPABILITIES = (
+    GnssStatus.CAP_RTK_MODE
+    | GnssStatus.CAP_HORIZONTAL_ACCURACY
+    | GnssStatus.CAP_VERTICAL_ACCURACY
+    | GnssStatus.CAP_DIFFERENTIAL_CORRECTIONS
+    | GnssStatus.CAP_CORRECTIONS_ACTIVE
+)
 
 
 @dataclass(frozen=True)
@@ -87,7 +103,7 @@ def _parse_pattern(spec: str) -> List[_Segment]:
     for raw in spec.split(';'):
         part = raw.strip()
         if not part:
-            continue
+            raise ValueError('quality_pattern contains an empty segment')
         if ',' not in part:
             raise ValueError(f"bad segment '{part}': expected 'duration,REGIME'")
         dur_s, name = part.split(',', 1)
@@ -96,10 +112,75 @@ def _parse_pattern(spec: str) -> List[_Segment]:
             raise ValueError(
                 f"unknown regime '{regime}'; valid: {sorted(QUALITY_REGIMES)}"
             )
-        out.append(_Segment(float(dur_s.strip()), regime))
-    if any(s.duration_s <= 0.0 for s in out):
-        raise ValueError('segment durations must be > 0')
+        try:
+            duration_s = float(dur_s.strip())
+        except ValueError as exc:
+            raise ValueError(
+                f"bad segment '{part}': duration must be a finite number"
+            ) from exc
+        if not math.isfinite(duration_s) or duration_s <= 0.0:
+            raise ValueError('segment durations must be finite and > 0')
+        out.append(_Segment(duration_s, regime))
+    if not math.isfinite(sum(segment.duration_s for segment in out)):
+        raise ValueError('quality_pattern total duration must be finite')
     return out
+
+
+def _build_gnss_status(
+    header, regime: str, sigma_xy: float, sigma_z: float
+) -> GnssStatus:
+    status = GnssStatus()
+    status.header = header
+    status.backend = 'simulation'
+    status.receiver_vendor = 'Webots'
+    status.fix_valid = regime != 'NO_FIX'
+    status.differential_corrections = regime != 'NO_FIX'
+    status.corrections_active = regime != 'NO_FIX'
+    status.capability_flags = GNSS_STATUS_CAPABILITIES
+    status.value_flags = GNSS_STATUS_CAPABILITIES
+    status.horizontal_accuracy_m = sigma_xy
+    status.vertical_accuracy_m = sigma_z
+
+    if regime == 'RTK_FIXED':
+        status.fix_type = GnssStatus.FIX_TYPE_RTK_FIXED
+        status.rtk_mode = GnssStatus.RTK_MODE_FIXED
+        status.quality_percent = 100.0
+    elif regime == 'RTK_FLOAT':
+        status.fix_type = GnssStatus.FIX_TYPE_RTK_FLOAT
+        status.rtk_mode = GnssStatus.RTK_MODE_FLOAT
+        status.quality_percent = 70.0
+    else:
+        status.fix_type = GnssStatus.FIX_TYPE_NO_FIX
+        status.rtk_mode = GnssStatus.RTK_MODE_NONE
+        status.quality_percent = 0.0
+
+    return status
+
+
+def _antenna_wgs84(
+    base_x: float,
+    base_y: float,
+    yaw: float,
+    datum_lat: float,
+    datum_lon: float,
+    lever_arm_x: float,
+    lever_arm_y: float,
+) -> Tuple[float, float]:
+    antenna_x = (
+        base_x
+        + math.cos(yaw) * lever_arm_x
+        - math.sin(yaw) * lever_arm_y
+    )
+    antenna_y = (
+        base_y
+        + math.sin(yaw) * lever_arm_x
+        + math.cos(yaw) * lever_arm_y
+    )
+    latitude = datum_lat + antenna_y / METERS_PER_DEG
+    longitude = datum_lon + antenna_x / (
+        METERS_PER_DEG * math.cos(math.radians(datum_lat))
+    )
+    return latitude, longitude
 
 
 class SimNavSatRtkFix(Node):
@@ -113,6 +194,24 @@ class SimNavSatRtkFix(Node):
         self._output_topic = self.declare_parameter(
             'output_topic', '/gps/fix'
         ).value
+        self._status_topic = self.declare_parameter(
+            'status_topic', '/gps/status'
+        ).value
+        self._ground_truth_topic = self.declare_parameter(
+            'ground_truth_topic', '/sim/ground_truth_pose'
+        ).value
+        self._datum_lat = float(
+            self.declare_parameter('datum_lat', 0.0).value
+        )
+        self._datum_lon = float(
+            self.declare_parameter('datum_lon', 0.0).value
+        )
+        self._lever_arm_x = float(
+            self.declare_parameter('lever_arm_x', 0.30).value
+        )
+        self._lever_arm_y = float(
+            self.declare_parameter('lever_arm_y', 0.0).value
+        )
         # Programmable cycle. Empty means always RTK_FIXED (legacy mode).
         pattern_spec = str(
             self.declare_parameter('quality_pattern', '').value
@@ -126,11 +225,10 @@ class SimNavSatRtkFix(Node):
         try:
             self._segments = _parse_pattern(pattern_spec)
         except ValueError as exc:
-            self.get_logger().error(
-                "Bad quality_pattern '%s': %s — falling back to always-FIXED"
-                % (pattern_spec, exc)
-            )
-            self._segments = []
+            message = f'Invalid quality_pattern {pattern_spec!r}: {exc}'
+            self.get_logger().error(message)
+            self.destroy_node()
+            raise ValueError(message) from exc
 
         self._cycle_total_s = sum(s.duration_s for s in self._segments) or 0.0
         self._start_t: Optional[float] = None  # ros time at first fix
@@ -156,12 +254,28 @@ class SimNavSatRtkFix(Node):
         self._pub = self.create_publisher(
             NavSatFix, self._output_topic, pub_qos
         )
+        self._status_pub = self.create_publisher(
+            GnssStatus, self._status_topic, pub_qos
+        )
         self._sub = self.create_subscription(
             NavSatFix, self._input_topic, self._on_fix, sub_qos
         )
+        self._ground_truth_sub = self.create_subscription(
+            PoseStamped,
+            self._ground_truth_topic,
+            self._on_ground_truth,
+            sub_qos,
+        )
+        self._ground_truth: Optional[PoseStamped] = None
+        self._pending_ground_truth: Optional[PoseStamped] = None
+        self._last_truth_stamp_ns: Optional[int] = None
+        self._last_published_truth_stamp_ns: Optional[int] = None
+        self._last_fix_stamp_ns: Optional[int] = None
+        self._last_ros_now_ns: Optional[int] = None
+        self._position_observation_sequence = 0
 
         # Diagnostics — surface the regime distribution observed.
-        self._regime_counts: dict[str, int] = {k: 0 for k in QUALITY_REGIMES}
+        self._regime_counts: dict[str, int] = dict.fromkeys(QUALITY_REGIMES, 0)
         self.create_timer(15.0, self._log_stats)
 
         if self._segments:
@@ -215,6 +329,59 @@ class SimNavSatRtkFix(Node):
     # Callback
     # ------------------------------------------------------------------
 
+    def _check_clock_epoch(self) -> int:
+        now_ns = self.get_clock().now().nanoseconds
+        if self._last_ros_now_ns is not None and now_ns < self._last_ros_now_ns:
+            self._ground_truth = None
+            self._pending_ground_truth = None
+            self._last_truth_stamp_ns = None
+            self._last_fix_stamp_ns = None
+            self._last_published_truth_stamp_ns = None
+        self._last_ros_now_ns = now_ns
+        return now_ns
+
+    def _accept_ground_truth(self, msg: PoseStamped) -> None:
+        self._last_truth_stamp_ns = (
+            msg.header.stamp.sec * 1_000_000_000 + msg.header.stamp.nanosec
+        )
+        self._ground_truth = msg
+
+    def _promote_pending_truth(self, now_ns: int) -> None:
+        pending = self._pending_ground_truth
+        if pending is None:
+            return
+        stamp_ns = pending.header.stamp.sec * 1_000_000_000 + pending.header.stamp.nanosec
+        if self._last_truth_stamp_ns is not None and stamp_ns <= self._last_truth_stamp_ns:
+            self._pending_ground_truth = None
+        elif stamp_ns <= now_ns:
+            self._pending_ground_truth = None
+            self._accept_ground_truth(pending)
+
+    def _on_ground_truth(self, msg: PoseStamped) -> None:
+        now_ns = self._check_clock_epoch()
+        self._promote_pending_truth(now_ns)
+        stamp_ns = msg.header.stamp.sec * 1_000_000_000 + msg.header.stamp.nanosec
+        pose = msg.pose
+        if (stamp_ns <= 0 or msg.header.stamp.nanosec >= 1_000_000_000
+                or msg.header.frame_id != 'map'
+                or not all(math.isfinite(value) for value in (
+                pose.position.x, pose.position.y,
+                pose.orientation.x, pose.orientation.y,
+                pose.orientation.z, pose.orientation.w))
+                or (self._last_truth_stamp_ns is not None
+                    and stamp_ns <= self._last_truth_stamp_ns)):
+            return
+        if stamp_ns > now_ns:
+            # Native acquisition may arrive before the asynchronous /clock.
+            # Keep one nearest pending sample; never let it advance authority
+            # or prevent a valid current acquisition from being accepted.
+            pending = self._pending_ground_truth
+            if (pending is None or stamp_ns < (
+                    pending.header.stamp.sec * 1_000_000_000 + pending.header.stamp.nanosec)):
+                self._pending_ground_truth = msg
+            return
+        self._accept_ground_truth(msg)
+
     def _on_fix(self, msg: NavSatFix) -> None:
         lat = msg.latitude
         lon = msg.longitude
@@ -236,7 +403,11 @@ class SimNavSatRtkFix(Node):
             lon += self._rng.gauss(0.0, sigma_xy) / m_per_deg_lon
 
         out = NavSatFix()
-        out.header = msg.header
+        # Preserve the antenna frame, but pair coordinates and acquisition time.
+        # Copy fields separately so neither input header is mutated.
+        out.header.frame_id = msg.header.frame_id
+        out.header.stamp.sec = truth.header.stamp.sec
+        out.header.stamp.nanosec = truth.header.stamp.nanosec
         out.status.status = status_code
         out.status.service = msg.status.service or NavSatStatus.SERVICE_GPS
         out.latitude = lat
@@ -247,6 +418,9 @@ class SimNavSatRtkFix(Node):
             NavSatFix.COVARIANCE_TYPE_DIAGONAL_KNOWN
         )
         self._pub.publish(out)
+        status = _build_gnss_status(out.header, regime, sigma_xy, sigma_z)
+        status.position_observation_sequence = self._position_observation_sequence
+        self._status_pub.publish(status)
 
     def _log_stats(self) -> None:
         total = sum(self._regime_counts.values())

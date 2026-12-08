@@ -25,6 +25,13 @@ interface Schedule {
   lastSkippedAt?: string;
 }
 
+function isConfirmedSchedule(value: unknown): value is Schedule {
+  if (typeof value !== 'object' || value === null) return false;
+  const row = value as Partial<Schedule>;
+  return typeof row.id === 'string' && typeof row.enabled === 'boolean' &&
+    typeof row.time === 'string' && Array.isArray(row.daysOfWeek);
+}
+
 const DAY_KEYS = ["dayMon", "dayTue", "dayWed", "dayThu", "dayFri", "daySat", "daySun"] as const;
 const DAY_LETTER_KEYS = ["letterSun", "letterMon", "letterTue", "letterWed", "letterThu", "letterFri", "letterSat"] as const;
 
@@ -48,6 +55,7 @@ function errorMessage(e: unknown): string | undefined {
 }
 
 export const SchedulePage = () => {
+  const asyncHandler = useAsyncHandler();
   const {t} = useTranslation();
   const {colors} = useThemeMode();
   const {settings} = useSettings();
@@ -66,23 +74,31 @@ export const SchedulePage = () => {
   const [areaChoice, setAreaChoice] = useState(0);
 
   const fetchSchedules = useCallback(async () => {
+    const generation = ++loadGenerationRef.current;
     try {
       const response = await guiApi.request<{ schedules: Schedule[] }>({
         path: "/schedules", method: "GET", format: "json",
       });
-      setSchedules(response.data.schedules ?? []);
+      if (generation !== loadGenerationRef.current) return false;
+      const confirmed = response.data?.schedules;
+      if (!Array.isArray(confirmed) || !confirmed.every(isConfirmedSchedule)) throw new Error('Invalid schedule response');
+      confirmedRef.current = confirmed;
+      needsRefreshRef.current = false;
+      setSchedules(confirmed);
+      return true;
     } catch {
       notification.error({message: t('schedulePage.failedToLoad')});
+      return false;
     }
   }, [guiApi, notification, t]);
 
   useEffect(() => {
     if (fetchedRef.current) return;
     fetchedRef.current = true;
-    fetchSchedules();
+    observeAsync(fetchSchedules());
   }, [fetchSchedules]);
 
-  const handleCreate = async (body?: Partial<Schedule>) => {
+  const handleCreate = (body?: Partial<Schedule>) => {
     setLoading(true);
     try {
       await guiApi.request({
@@ -102,6 +118,7 @@ export const SchedulePage = () => {
     } finally {
       setLoading(false);
     }
+    });
   };
 
   const STARTER_TEMPLATES: { name: string; subtitle: string; body: Partial<Schedule>; icon: string }[] = [
@@ -133,7 +150,7 @@ export const SchedulePage = () => {
         return (
           <button
             key={tpl.name}
-            onClick={() => handleCreate(tpl.body)}
+            onClick={asyncHandler(() => handleCreate(tpl.body))}
             disabled={loading}
             style={{
               textAlign: 'left',
@@ -163,10 +180,30 @@ export const SchedulePage = () => {
     </div>
   );
 
-  const handleUpdate = async (sched: Schedule) => {
+  const handleUpdate = (id: string, edit: (confirmed: Schedule) => Schedule | null) => queueWrite(async () => {
     try {
-      await guiApi.request({path: `/schedules/${sched.id}`, method: "PUT", body: sched, format: "json"});
-      await fetchSchedules();
+      // A failed write might have reached the server. Do not base another
+      // full PUT on an unconfirmed enabled value if the readback also fails.
+      if (needsRefreshRef.current && !await fetchSchedules()) return;
+      const current = confirmedRef.current.find(s => s.id === id);
+      if (!current) return;
+      const next = edit(current);
+      if (!next) return;
+      ++loadGenerationRef.current;
+      needsRefreshRef.current = true;
+      const response = await guiApi.request<Schedule>({path: `/schedules/${id}`, method: "PUT", body: next, format: "json"});
+      ++loadGenerationRef.current;
+      const confirmed = response.data;
+      if (isConfirmedSchedule(confirmed) && confirmed.id === id) {
+        const rows = confirmedRef.current.map(s => s.id === id ? confirmed : s);
+        confirmedRef.current = rows;
+        needsRefreshRef.current = false;
+        setSchedules(rows);
+      } else {
+        // Compatibility with clients/proxies returning an empty success body:
+        // only a successful readback may make subsequent writes admissible.
+        await fetchSchedules();
+      }
     } catch (e) {
       // 409 = the change would make two enabled schedules overlap; the server's
       // message names the clashing start time.
@@ -175,6 +212,23 @@ export const SchedulePage = () => {
         description: errorMessage(e),
       });
     }
+  });
+
+  // Mowing areas the operator can pick (navigation areas are never mowed).
+  const areaOptions = (map.working_area ?? [])
+    .filter(a => typeof a.id === "number" && a.id > 0)
+    .map(a => ({id: a.id as number, name: a.name || t('schedulePage.areaFallback', {id: a.id})}));
+  const mapLoaded = map.working_area !== undefined;
+
+  // What a schedule's area chip says. `missing` = the map is loaded and no longer has the area.
+  const areaLabel = (s: Schedule): {text: string; missing: boolean} => {
+    if (!s.areaId) return {text: t('schedulePage.appliesToAllAreas'), missing: false};
+    const live = areaOptions.find(a => a.id === s.areaId);
+    if (live) return {text: live.name, missing: false};
+    const name = s.areaName || t('schedulePage.areaFallback', {id: s.areaId});
+    return mapLoaded
+      ? {text: t('schedulePage.areaRemoved', {name}), missing: true}
+      : {text: name, missing: false};
   };
 
   // Mowing areas the operator can pick (navigation areas are never mowed).
@@ -209,12 +263,14 @@ export const SchedulePage = () => {
 
   const handleDelete = async (id: string) => {
     try {
+      ++loadGenerationRef.current;
+      needsRefreshRef.current = true;
       await guiApi.request({path: `/schedules/${id}`, method: "DELETE", format: "json"});
       await fetchSchedules();
     } catch (e) {
       notification.error({message: t('schedulePage.failedToDelete'), description: errorMessage(e)});
     }
-  };
+  });
 
   const confirmDelete = (id: string) => {
     modal.confirm({
@@ -228,23 +284,21 @@ export const SchedulePage = () => {
   };
 
   const toggleDay = (sched: Schedule, day: number) => {
-    const isRemoving = sched.daysOfWeek.includes(day);
-    // A schedule with zero days is meaningless and the backend rejects it with
-    // a generic 400. Block un-toggling the last remaining day client-side.
-    if (isRemoving && sched.daysOfWeek.length <= 1) return;
-    const days = isRemoving
-      ? sched.daysOfWeek.filter(d => d !== day)
-      : [...sched.daysOfWeek, day];
-    handleUpdate({...sched, daysOfWeek: days});
+    observeAsync(handleUpdate(sched.id, current => {
+      const isRemoving = current.daysOfWeek.includes(day);
+      if (isRemoving && current.daysOfWeek.length <= 1) return null;
+      const days = isRemoving ? current.daysOfWeek.filter(d => d !== day) : [...current.daysOfWeek, day];
+      return {...current, daysOfWeek: days};
+    }));
   };
 
   // Color per schedule index
   const schedColors = [colors.accent, colors.sky, colors.amber, colors.pink];
 
   // Build grid runs from schedules for weekly view
-  const hours = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19];
+  const hours = Array.from({length: 24}, (_, h) => h);
   const gridRuns = schedules.flatMap((sched, si) => {
-    const startH = parseInt(sched.time.split(':')[0]);
+    const startH = Number(sched.time.split(':')[0]);
     return sched.daysOfWeek
       .filter(d => d >= 0 && d <= 6)
       .map(dayIndex => ({
@@ -269,7 +323,7 @@ export const SchedulePage = () => {
           <Switch
             aria-label={t("schedulePage.enableSchedule", {index: idx + 1})}
             checked={sched.enabled}
-            onChange={(checked) => handleUpdate({...sched, enabled: checked})}
+            onChange={asyncHandler((checked) => handleUpdate(sched.id, current => ({...current, enabled: checked})))}
           />
           <Tag color={sched.enabled ? "success" : "default"}>{t(sched.enabled ? "schedulePage.on" : "schedulePage.inactive")}</Tag>
           {/* One area or all: "all" is a plain Start, a specific area goes through
@@ -293,7 +347,7 @@ export const SchedulePage = () => {
           aria-label={t("schedulePage.startTime")}
           value={dayjs(sched.time, "HH:mm")}
           format="HH:mm"
-          onChange={(val) => { if (val) handleUpdate({...sched, time: val.format("HH:mm")}); }}
+          onChange={(val) => { if (val) observeAsync(handleUpdate(sched.id, current => ({...current, time: val.format("HH:mm")}))); }}
           style={{width: '100%'}}
           size="large"
         />
@@ -414,7 +468,7 @@ export const SchedulePage = () => {
       <div style={{display: 'flex', flexDirection: 'column', gap: 12, paddingBottom: 8}}>
         <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', gap: 12}}>
           {pageHeader}
-          <ActionButton primary icon={<IconPlus size={14}/>} label={t('schedulePage.newRun')} onClick={() => handleCreate()} disabled={loading}/>
+          <ActionButton primary icon={<IconPlus size={14}/>} label={t('schedulePage.newRun')} onClick={asyncHandler(() => handleCreate())} disabled={loading}/>
         </div>
         {schedules.length === 0 && (
           <>
@@ -442,7 +496,10 @@ export const SchedulePage = () => {
       {areaDialog}
       {/* Weekly grid */}
       <DashCard>
-        <div style={{display: 'grid', gridTemplateColumns: '48px repeat(7, 1fr)', gap: 6}}>
+        <div style={{fontSize: 12, color: colors.textSecondary, marginBottom: 12}}>
+          {t('schedulePage.startSpacingHint')}
+        </div>
+        <div role="region" aria-label={t('schedulePage.weeklyOverview')} style={{display: 'grid', gridTemplateColumns: '48px repeat(7, 1fr)', gap: 6}}>
           <div/>
           {DAY_KEYS.map(dKey => (
             <div key={dKey} style={{textAlign: 'center', fontSize: 11, color: colors.textDim, fontWeight: 600, padding: '2px 0 10px'}}>
@@ -455,8 +512,8 @@ export const SchedulePage = () => {
                 {h}:00
               </div>
               {DAY_KEYS.map((_, di) => {
-                const run = gridRuns.find(r => r.day === di && h >= r.start && h < r.end);
-                const isStart = run && run.start === h;
+                const runs = gridRuns.filter(r => r.day === di && r.hour === h)
+                  .sort((a, b) => a.time.localeCompare(b.time));
                 return (
                   <div key={di} style={{
                     minHeight: 32,
@@ -517,7 +574,7 @@ export const SchedulePage = () => {
           <div style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12}}>
             <div style={{fontSize: 13, fontWeight: 600}}>{t('schedulePage.schedules')}</div>
             <ActionButton primary icon={<IconPlus size={14}/>} label={t('schedulePage.newRun')}
-                     onClick={() => handleCreate()} disabled={loading}
+                     onClick={asyncHandler(() => handleCreate())} disabled={loading}
                      style={{padding: '8px 14px', fontSize: 12}}/>
           </div>
           <div style={{fontSize: 13, color: colors.textDim, lineHeight: 1.6}}>

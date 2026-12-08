@@ -78,8 +78,29 @@ func NewSchedulerProvider(rosProvider types.IRosProvider, dbProvider types.IDBPr
 	return s
 }
 
+// schedulerField requires a present, non-null value of the exact JSON type.
+// Supported aliases must agree; malformed fields never default to safe zeros.
+func schedulerField[T comparable](fields map[string]json.RawMessage, names ...string) (value T, known bool) {
+	for _, name := range names {
+		raw, present := fields[name]
+		if !present {
+			continue
+		}
+		var candidate *T
+		if err := json.Unmarshal(raw, &candidate); err != nil || candidate == nil {
+			return value, false
+		}
+		if known && value != *candidate {
+			return value, false
+		}
+		value, known = *candidate, true
+	}
+	return value, known
+}
+
 // subscribeToStatus subscribes to highLevelStatus and emergency so that the
 // scheduler can perform pre-flight safety checks without an extra service call.
+// Malformed frames revoke knowledge without clearing a stored positive guard.
 func (s *SchedulerProvider) subscribeToStatus() {
 	// highLevelStatus — tracks robot operational state and its co-reported
 	// emergency snapshot. Keep it separate from the hardware emergency topic so
@@ -117,22 +138,10 @@ func (s *SchedulerProvider) subscribeToStatus() {
 	}); err != nil {
 		logrus.Warnf("Scheduler: failed to subscribe to highLevelStatus: %v", err)
 	}
-
-	// emergency — safety-critical, no throttle on this topic
-	if err := s.rosProvider.Subscribe("emergency", "scheduler-emg", 0, func(msg []byte) {
-		var emg mowgli.Emergency
-		if err := json.Unmarshal(msg, &emg); err != nil {
-			var raw map[string]json.RawMessage
-			if jsonErr := json.Unmarshal(msg, &raw); jsonErr != nil {
-				return
-			}
-			for _, k := range []string{"active_emergency", "ActiveEmergency"} {
-				if v, ok := raw[k]; ok {
-					_ = json.Unmarshal(v, &emg.ActiveEmergency)
-					break
-				}
-			}
-		}
+	subscribe("highLevelStatus", "scheduler-hls", func(fields map[string]json.RawMessage) {
+		state, stateKnown := schedulerField[uint8](fields, "state", "State")
+		name, nameKnown := schedulerField[string](fields, "state_name", "StateName")
+		emergency, emergencyKnown := schedulerField[bool](fields, "emergency", "Emergency")
 		s.mu.Lock()
 		s.lastEmergency = emg.ActiveEmergency
 		s.mu.Unlock()
@@ -184,6 +193,14 @@ func (s *SchedulerProvider) wakeStartupRetry() {
 	case s.statusUpdates <- struct{}{}:
 	default:
 	}
+}
+
+// describeScheduleClock names the clock schedules are matched against. A schedule's
+// HH:mm is compared with this process's local time, so a container left on UTC
+// fires an 08:15 schedule at 10:15 CEST; logging it once at startup makes that
+// visible without having to run `date` inside the container.
+func describeScheduleClock(now time.Time) string {
+	return fmt.Sprintf("evaluating schedules in time zone %s (now %s)", now.Location(), now.Format("15:04 MST"))
 }
 
 func (s *SchedulerProvider) run() {

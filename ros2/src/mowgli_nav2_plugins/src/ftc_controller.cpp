@@ -29,12 +29,36 @@
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 #include <tf2_ros/transform_listener.hpp>
 
+#include "mowgli_interfaces/ftc_abort_reason.hpp"
+#include "mowgli_nav2_plugins/ftc_carrot_lead.hpp"
+#include "mowgli_nav2_plugins/ftc_lattice_solver.hpp"
+#include "mowgli_nav2_plugins/ftc_obstacle_wait.hpp"
+#include "mowgli_nav2_plugins/ftc_offset_lattice.hpp"
+#include "mowgli_nav2_plugins/ftc_pivot.hpp"
+#include "mowgli_nav2_plugins/ftc_resync.hpp"
 #include "mowgli_nav2_plugins/ftc_stall.hpp"
 #include "mowgli_nav2_plugins/ftc_start_index.hpp"
+#include "mowgli_nav2_plugins/ftc_zone_grid.hpp"
 #include "mowgli_nav2_plugins/obstacle_deviation.hpp"
 
 namespace mowgli_nav2_plugins
 {
+
+namespace
+{
+// Command horizon when controller_server's controller_frequency cannot be
+// read (unit tests that configure FTC on a bare node): the shipped 10 Hz.
+constexpr double kDefaultCommandHorizonSec = 0.1;
+constexpr double kMaxControlIntervalSec = 0.5;  // existing supported PID interval
+constexpr double kStoppedTranslationMps = 0.01;
+// Once a PRE_ROTATE/PIVOT episode has seen the translation settled, only motion
+// above this re-inhibits the rotation. The in-place rotation itself makes the
+// wheel odometry read +-0.027 m/s (one tick of difference between the wheels
+// per 66 ms sample); against kStoppedTranslationMps every such sample zeroed
+// the command, the robot stuttered and 6 of 13 pivots hit the 10 s timeout
+// (field 2026-11-09, bag 113449Z). Real coasting (>= 2 ticks) still holds it.
+constexpr double kRotationTranslationNoiseMps = 0.05;
+}  // namespace
 
 // ── Lifecycle ─────────────────────────────────────────────────────────────────
 
@@ -64,42 +88,116 @@ void FTCController::configure(const nav2::LifecycleNode::WeakPtr& parent,
   clock_ = node->get_clock();
 
   declareParameters(node);
+  // The pivot stopping budgets reserve whole command intervals: derive them
+  // from the rate controller_server actually ticks at, not a literal 10 Hz.
+  command_horizon_s_ = kDefaultCommandHorizonSec;
+  if (node->has_parameter("controller_frequency"))
+  {
+    const rclcpp::Parameter frequency = node->get_parameter("controller_frequency");
+    const double hz = frequency.get_type() == rclcpp::ParameterType::PARAMETER_INTEGER
+                          ? static_cast<double>(frequency.as_int())
+                          : (frequency.get_type() == rclcpp::ParameterType::PARAMETER_DOUBLE
+                                 ? frequency.as_double()
+                                 : 0.0);
+    if (std::isfinite(hz) && hz > 0.0)
+    {
+      command_horizon_s_ = 1.0 / hz;
+    }
+  }
+  RCLCPP_INFO(logger_, "FTCController: command horizon %.3f s.", command_horizon_s_);
+  corner_geometry_sub_ = node->create_subscription<visualization_msgs::msg::MarkerArray>(
+      "/map_server_node/transit_geometry",
+      [this](visualization_msgs::msg::MarkerArray::ConstSharedPtr message)
+      {
+        auto parsed = CornerGeometry::parse(*message);
+        parsed.entry_tolerance = config_.coverage_entry_tolerance_m;
+        auto geometry = std::make_shared<const CornerGeometry>(std::move(parsed));
+        std::lock_guard lock(corner_geometry_mutex_);
+        corner_geometry_ = std::move(geometry);
+      },
+      rclcpp::QoS(1).transient_local());
 
   // Publishers (created as lifecycle-aware, activated/deactivated with the node).
   global_point_pub_ =
-      node->create_publisher<geometry_msgs::msg::PoseStamped>(plugin_name_ + "/global_point", 1);
+      node->create_publisher<geometry_msgs::msg::PoseStamped>(plugin_name_ + "/global_point",
+                                                              rclcpp::QoS(1));
   global_plan_pub_ = node->create_publisher<nav_msgs::msg::Path>(plugin_name_ + "/global_plan",
                                                                  rclcpp::QoS(1).transient_local());
+  // Same QoS as FollowStrip's publisher on that topic and the goal checker's
+  // subscription (reliable + transient_local, depth 1).
+  progress_plan_pub_ =
+      node->create_publisher<nav_msgs::msg::Path>("~/" + plugin_name_ + "/global_plan",
+                                                  rclcpp::QoS(1).transient_local());
   obstacle_marker_pub_ =
-      node->create_publisher<visualization_msgs::msg::Marker>(plugin_name_ + "/costmap_marker", 10);
+      node->create_publisher<visualization_msgs::msg::Marker>(plugin_name_ + "/costmap_marker",
+                                                              rclcpp::QoS(10));
 
   // Subscribe to the GLOBAL costmap (map frame, latched). It carries the
   // mowing-zone boundary as lethal cells (keepout / lethal_outside_areas
-  // filter). We rebuild boundary_costmap_ from each update so the lateral-
-  // OFFSET deviation checks can refuse to skirt out of the zone.
+  // filter), binarised into boundary_costmap_ so the lateral-OFFSET deviation
+  // checks can refuse to skirt out of the zone. The full grid only arrives on
+  // connect and on a resize; every later change comes as a delta on
+  // costmap_updates and must be applied too, or the zone stays frozen at the
+  // first snapshot (occupancy_grid_update.hpp).
   boundary_costmap_sub_ = node->create_subscription<nav_msgs::msg::OccupancyGrid>(
       "/global_costmap/costmap",
-      rclcpp::QoS(1).transient_local(),
       [this](const nav_msgs::msg::OccupancyGrid::SharedPtr og)
       {
-        auto cm = std::make_unique<nav2_costmap_2d::Costmap2D>(og->info.width,
-                                                               og->info.height,
-                                                               og->info.resolution,
-                                                               og->info.origin.position.x,
-                                                               og->info.origin.position.y);
-        unsigned char* char_map = cm->getCharMap();
-        const std::size_t n = static_cast<std::size_t>(og->info.width) * og->info.height;
-        for (std::size_t i = 0; i < n; ++i)
-        {
-          // OccupancyGrid 100/99 = lethal/inscribed (keepout boundary or a
-          // global obstacle — both are things we must not skirt into);
-          // unknown (-1) and free → 0.
-          char_map[i] = (og->data[i] >= 99) ? 254u : 0u;
-        }
+        auto cm = ZoneCostmapFromGrid(*og);
         std::lock_guard<std::mutex> lock(boundary_mutex_);
         boundary_costmap_ = std::move(cm);
         boundary_frame_ = og->header.frame_id;
-      });
+      },
+      rclcpp::QoS(1).transient_local());
+  boundary_update_sub_ = node->create_subscription<map_msgs::msg::OccupancyGridUpdate>(
+      "/global_costmap/costmap_updates",
+      [this](const map_msgs::msg::OccupancyGridUpdate::SharedPtr update)
+      {
+        std::lock_guard<std::mutex> lock(boundary_mutex_);
+        if (boundary_costmap_ == nullptr || !ApplyZoneGridUpdate(*boundary_costmap_, *update))
+        {
+          // No base grid yet, or a delta for a resized grid: the full grid
+          // that a resize republishes replaces it.
+          RCLCPP_DEBUG(logger_,
+                       "FTCController: dropped a global costmap update that does not fit.");
+        }
+      },
+      rclcpp::QoS(10));
+
+  // Blade telemetry for the blade-load slowdown (ftc_blade_load.hpp). Always
+  // subscribed — the feature can be switched on live via the
+  // blade_load_slowdown_enabled parameter — and cheap: one struct copy per
+  // status message. Reliable QoS matches the bridge's publisher (QoS(10)).
+  blade_status_sub_ = node->create_subscription<mowgli_interfaces::msg::Status>(
+      "/hardware_bridge/status",
+      [this](const mowgli_interfaces::msg::Status::SharedPtr msg)
+      {
+        std::lock_guard<std::mutex> lock(blade_mutex_);
+        blade_active_ = msg->mower_esc_status != 0u;
+        blade_rpm_ = static_cast<double>(msg->mower_motor_rpm);
+        blade_status_time_ = rclcpp::Time(msg->blade_status_stamp, RCL_ROS_TIME);
+      },
+      rclcpp::QoS(1));
+
+  // collision_monitor's verdict (its state_topic), published on change only:
+  // the last value is the current one. Lets FTC tell "collision_monitor holds
+  // the wheels" from "the robot is slow" (ftc_collision_monitor_hold.hpp).
+  cm_state_sub_ = node->create_subscription<nav2_msgs::msg::CollisionMonitorState>(
+      "/collision_monitor_state",
+      [this](const nav2_msgs::msg::CollisionMonitorState::SharedPtr msg)
+      {
+        cm_action_.store(msg->action_type);
+      },
+      rclcpp::QoS(10));
+
+  // The robot is outside every recorded area (map_server, undebounced). Reverse refuses while true.
+  outside_area_sub_ = node->create_subscription<std_msgs::msg::Bool>(
+      "/map_server_node/outside_area",
+      [this](const std_msgs::msg::Bool::SharedPtr msg)
+      {
+        outside_area_.store(msg->data);
+      },
+      rclcpp::QoS(1));
 
   current_state_ = PlannerState::PRE_ROTATE;
   last_time_ = clock_->now();
@@ -116,8 +214,21 @@ void FTCController::cleanup()
   RCLCPP_INFO(logger_, "FTCController: cleanup.");
   global_point_pub_.reset();
   global_plan_pub_.reset();
+  progress_plan_pub_.reset();
   obstacle_marker_pub_.reset();
+  corner_geometry_sub_.reset();
+  {
+    std::lock_guard lock(corner_geometry_mutex_);
+    corner_geometry_.reset();
+    checked_corner_geometry_.reset();
+    tick_corner_geometry_.reset();
+  }
+  pivot_pose_epoch_.reset();
   boundary_costmap_sub_.reset();
+  boundary_update_sub_.reset();
+  outside_area_sub_.reset();
+  blade_status_sub_.reset();
+  cm_state_sub_.reset();
   {
     std::lock_guard<std::mutex> lock(boundary_mutex_);
     boundary_costmap_.reset();
@@ -129,6 +240,7 @@ void FTCController::activate()
   RCLCPP_INFO(logger_, "FTCController: activate.");
   global_point_pub_->on_activate();
   global_plan_pub_->on_activate();
+  progress_plan_pub_->on_activate();
   obstacle_marker_pub_->on_activate();
 }
 
@@ -137,6 +249,7 @@ void FTCController::deactivate()
   RCLCPP_INFO(logger_, "FTCController: deactivate.");
   global_point_pub_->on_deactivate();
   global_plan_pub_->on_deactivate();
+  progress_plan_pub_->on_deactivate();
   obstacle_marker_pub_->on_deactivate();
 }
 
@@ -620,28 +733,62 @@ rcl_interfaces::msg::SetParametersResult FTCController::onParameterChange(
 void FTCController::newPathReceived(const nav_msgs::msg::Path& path)
 //void FTCController::setPlan(const nav_msgs::msg::Path& path)
 {
+  applyPendingConfig();
+  pivot_approach_start_.reset();
   current_state_ = PlannerState::PRE_ROTATE;
   state_entered_time_ = clock_->now();
+  ++state_entry_seq_;
   is_crashed_ = false;
+  rotation_hold_reason_.clear();
 
   // Reset deviation state with the new path so a previous strip's avoidance
   // doesn't leak into the new one.
   is_avoiding_ = false;
   target_lateral_deviation_ = 0.0;
   lateral_deviation_ = 0.0;
+  obstacle_wait_start_.reset();
+  obstacle_waiting_ = false;
+  obstacle_followable_time_ = 0.0;
+  obstacle_recovery_active_ = false;
+  last_recovery_angular_cmd_ = 0.0;
+  avoidance_clear_start_.reset();
 
   // Reset reverse-escape sub-state — a new strip must never inherit a
   // mid-reverse budget from the previous one.
   reverse_escape_active_ = false;
   reverse_distance_done_ = 0.0;
+  reverse_elapsed_s_ = 0.0;
+  reverse_followable_time_ = 0.0;
+  reverse_budget_touched_ = false;
+  reverse_engaged_index_ = 0;
+
+  // A new plan never inherits a fallback of the previous one.
+  turn_fallback_ = TurnFallbackState{};
+  turn_fallback_engaged_now_ = false;
+  plan_header_ = path.header;
 
   // Reset angle unwrapping state — the new path's first pose orientation
   // is the new reference; nothing prior to setPlan informs continuity.
   angle_error_raw_prev_ = std::numeric_limits<double>::quiet_NaN();
+  resetOscillation();
 
   global_plan_ = path.poses;
   current_index_ = 0;
   current_progress_ = 0.0;
+
+  // Pivot corners the coverage planner encoded in this plan (two poses at the
+  // same position, incoming then outgoing heading). Found on the plan AS
+  // RECEIVED: the tail duplication below appends and re-orients only the last
+  // pose, which FindPivotCorners never counts as a corner's outgoing pose.
+  {
+    std::vector<PlanPose2D> poses;
+    poses.reserve(path.poses.size());
+    for (const auto& ps : path.poses)
+    {
+      poses.push_back({ps.pose.position.x, ps.pose.position.y, tf2::getYaw(ps.pose.orientation)});
+    }
+    pivot_corners_ = FindPivotCorners(poses);
+  }
 
   // Start at the BEGINNING of a freshly dispatched plan.
   //
@@ -722,11 +869,26 @@ void FTCController::newPathReceived(const nav_msgs::msg::Path& path)
       current_index_ = 0;
     }
   }
+  // A plan that opens ON a pivot corner (FollowStrip trimmed it there) starts
+  // at the corner's outgoing pose, so PRE_ROTATE turns straight to it.
+  current_index_ = static_cast<uint32_t>(PivotAwareStartIndex(pivot_corners_, current_index_));
+  if (!pivot_corners_.empty())
+  {
+    RCLCPP_INFO(logger_,
+                "FTCController: plan has %zu pivot corner(s) — rotating in place at each.",
+                pivot_corners_.size());
+  }
 
   last_time_ = clock_->now();
   current_movement_speed_ = config_.speed_slow;
   stall_time_ = 0.0;
   is_stalled_ = false;
+  last_cmd_fwd_speed_ = 0.0;
+  cm_held_s_ = 0.0;
+  cm_stalled_s_ = 0.0;
+  last_cm_hold_arc_.reset();
+  is_blade_limited_ = false;
+  blade_load_scale_ = 1.0;
 
   lat_error_ = 0.0;
   lon_error_ = 0.0;
@@ -762,6 +924,7 @@ void FTCController::newPathReceived(const nav_msgs::msg::Path& path)
                 global_plan_.size());
     current_state_ = PlannerState::FINISHED;
     state_entered_time_ = clock_->now();
+    ++state_entry_seq_;
   }
 
   global_plan_pub_->publish(pub_path);
@@ -771,37 +934,94 @@ void FTCController::newPathReceived(const nav_msgs::msg::Path& path)
               path.poses.size());
 }
 
+// ── applyBladeLoad ────────────────────────────────────────────────────────────
+
+double FTCController::applyBladeLoad(double target_speed)
+{
+  bool active = false;
+  double rpm = 0.0;
+  double age_s = -1.0;  // never received
+  {
+    std::lock_guard<std::mutex> lock(blade_mutex_);
+    active = blade_active_;
+    rpm = blade_rpm_;
+    if (blade_status_time_.nanoseconds() > 0)
+    {
+      age_s = (clock_->now() - blade_status_time_).seconds();
+    }
+  }
+
+  const FtcBladeLoadCfg cfg{config_.blade_load_slowdown_enabled,
+                            config_.blade_load_rpm_full,
+                            config_.blade_load_rpm_min,
+                            config_.blade_load_min_speed_ratio,
+                            config_.blade_load_telemetry_max_age_s};
+  const bool fresh = age_s >= 0.0 && age_s <= cfg.telemetry_max_age_s;
+  const bool armed =
+      BladeLoadArmed(blade_spin_up_, active, fresh, rpm, clock_->now().seconds(), cfg);
+  const FtcBladeLoadResult out =
+      armed ? BladeLoadDecision(target_speed, active, rpm, age_s, config_.stall_crawl_speed, cfg)
+            : FtcBladeLoadResult{target_speed, 1.0, false};
+
+  if (out.is_limited != is_blade_limited_)
+  {
+    if (out.is_limited)
+    {
+      RCLCPP_INFO(logger_,
+                  "FTCController: blade load slowdown ENGAGED — blade %.0f rpm (ramp %.0f..%.0f), "
+                  "speed scale %.2f → %.3f m/s.",
+                  rpm,
+                  cfg.rpm_min,
+                  cfg.rpm_full,
+                  out.scale,
+                  out.target_speed);
+    }
+    else
+    {
+      RCLCPP_INFO(logger_,
+                  "FTCController: blade load slowdown released — blade %.0f rpm, full speed.",
+                  rpm);
+    }
+  }
+  is_blade_limited_ = out.is_limited;
+  blade_load_scale_ = out.scale;
+  return out.target_speed;
+}
+
 // ── setSpeedLimit ─────────────────────────────────────────────────────────────
 
 void FTCController::setSpeedLimit(const double& speed_limit, const bool& percentage)
 {
-  speed_limit_ = speed_limit;
-  speed_limit_is_percentage_ = percentage;
-
-  if (speed_limit_ < 0.0)
+  if (!std::isfinite(speed_limit))
   {
-    // Negative means "no limit" — restore the configured max speed. Without
-    // this, a once-applied limit (e.g. from collision_monitor's speed gate)
-    // stayed latched on config_.max_cmd_vel_speed forever, permanently
-    // capping the robot below its configured speed after the limit cleared.
-    config_.max_cmd_vel_speed = base_max_cmd_vel_speed_;
+    RCLCPP_WARN(logger_, "FTCController: ignoring non-finite speed limit.");
     return;
   }
-
-  if (speed_limit_is_percentage_)
   {
-    // Treat limit as a fraction [0, 1] of the configured max speed.
-    config_.max_cmd_vel_speed = config_.speed_fast * std::clamp(speed_limit_, 0.0, 1.0);
-  }
-  else
-  {
-    config_.max_cmd_vel_speed = speed_limit_;
+    std::lock_guard<std::mutex> lock(speed_limit_mutex_);
+    // Zero is Nav2's no-limit sentinel. Preserve legacy negative clears too.
+    speed_limit_ = std::max(nav2_costmap_2d::NO_SPEED_LIMIT, speed_limit);
+    speed_limit_is_percentage_ = percentage;
   }
 
   RCLCPP_INFO(logger_,
               "FTCController: speed limit set to %.3f (percentage=%s).",
-              speed_limit_,
+              speed_limit,
               percentage ? "true" : "false");
+}
+
+double FTCController::maxLinearSpeed() const
+{
+  std::lock_guard<std::mutex> lock(speed_limit_mutex_);
+  if (speed_limit_ == nav2_costmap_2d::NO_SPEED_LIMIT)
+  {
+    return base_max_cmd_vel_speed_;
+  }
+  const double external_cap =
+      speed_limit_is_percentage_
+          ? base_max_cmd_vel_speed_ * std::clamp(speed_limit_, 0.0, 100.0) / 100.0
+          : speed_limit_;
+  return std::min(base_max_cmd_vel_speed_, external_cap);
 }
 
 // ── computeVelocityCommands ───────────────────────────────────────────────────
@@ -816,6 +1036,8 @@ geometry_msgs::msg::TwistStamped FTCController::computeVelocityCommands(
     const geometry_msgs::msg::Twist& velocity,
     nav2_core::GoalChecker* goal_checker)*/
 {
+  // FTC owns the complete coverage path and its monotonic carrot cursor.
+  // Do not replace it with the path handler's pruned local path each tick.
   geometry_msgs::msg::TwistStamped cmd_vel;
   cmd_vel.header.frame_id = "base_link";
   cmd_vel.header.stamp = clock_->now();
@@ -835,11 +1057,23 @@ geometry_msgs::msg::TwistStamped FTCController::computeVelocityCommands(
   //     controller_server logs `Velocity message contains NaNs or Infs!`
   //     and silently drops it — leaving the strip un-driven for the
   //     entire goal_timeout window.
-  const double safe_dt = std::clamp(dt, 0.01, 0.5);
+  const double safe_dt = std::clamp(dt, 0.01, kMaxControlIntervalSec);
 
   // Cache the measured forward speed (odom feedback) for update_control_point's
   // anti-wheelspin stall detection.
   last_measured_fwd_speed_ = velocity.linear.x;
+
+  // Remember the ground the robot has just driven (odom frame): a reverse may only undo that.
+  if (config_.reverse_boundary_safe && !reverse_escape_active_ && !turnFallbackReversing())
+  {
+    geometry_msgs::msg::PoseStamped crumb_pose;
+    if (costmap_ros_->getRobotPose(crumb_pose))
+    {
+      reverse_crumbs_.add({crumb_pose.pose.position.x,
+                           crumb_pose.pose.position.y,
+                           tf2::getYaw(crumb_pose.pose.orientation)});
+    }
+  }
 
   if (is_crashed_)
   {
@@ -849,7 +1083,7 @@ geometry_msgs::msg::TwistStamped FTCController::computeVelocityCommands(
   if (current_state_ == PlannerState::FINISHED)
   {
     // Zero velocity — goal reached.
-    return cmd_vel;
+    return bounded_command();
   }
 
   // NOTE: do NOT reset the goal checker here. controller_server already
@@ -862,6 +1096,10 @@ geometry_msgs::msg::TwistStamped FTCController::computeVelocityCommands(
   // via FTC's own state-machine timeout/abort. The stateless SimpleGoalChecker
   // (transit FollowPath) is unaffected either way. (void) the unused arg.
   (void)goal_checker;
+
+  pivot_pose_epoch_.reset();
+  checked_corner_geometry_.reset();
+  checked_corner_turn_.reset();
 
   // 1. Advance the carrot; compute lat/lon/angle errors in base_link.
   update_control_point(safe_dt);
@@ -883,7 +1121,47 @@ geometry_msgs::msg::TwistStamped FTCController::computeVelocityCommands(
                        local_control_point_.translation().y());
 
   // 2. Update the state machine.
-  const PlannerState new_state = update_planner_state();
+  PlannerState new_state = update_planner_state();
+  // Timeouts are terminal before any recovery path can emit another command.
+  if (is_crashed_)
+  {
+    throw nav2_core::ControllerException(
+        "FTCController: terminal failure in planner state machine.");
+  }
+  const bool rotating_state =
+      current_state_ == PlannerState::PRE_ROTATE || current_state_ == PlannerState::PIVOT;
+  const double measured_translation = std::hypot(velocity.linear.x, velocity.linear.y);
+  if (rotating_state && measured_translation <= kStoppedTranslationMps)
+    rotation_settled_entry_ = state_entry_seq_;
+  const bool settled_this_episode =
+      rotation_settled_entry_ && *rotation_settled_entry_ == state_entry_seq_;
+  const bool settling_rotation =
+      rotating_state &&
+      !(measured_translation <=
+        (settled_this_episode ? kRotationTranslationNoiseMps : kStoppedTranslationMps));
+  if ((current_state_ == PlannerState::PRE_ROTATE || current_state_ == PlannerState::PIVOT) &&
+      new_state == PlannerState::FOLLOWING)
+  {
+    departure_lock.lock();
+    const char* hold = settling_rotation ? nullptr
+                       : !corner_geometry_ || !corner_geometry_->valid
+                           ? "no valid mowing geometry to depart against"
+                       : !rotationDeparturePermitted(*corner_geometry_)
+                           ? "the straight departure after the rotation leaves the mowing area or "
+                             "is blocked"
+                           : nullptr;
+    if (settling_rotation || hold != nullptr)
+    {
+      if (hold != nullptr)
+      {
+        noteRotationHold(hold);
+      }
+      new_state = current_state_;
+      departure_lock.unlock();
+    }
+  }
+  const bool entering_pivot =
+      new_state == PlannerState::PIVOT && current_state_ != PlannerState::PIVOT;
   if (new_state != current_state_)
   {
     RCLCPP_INFO(logger_,
@@ -892,8 +1170,49 @@ geometry_msgs::msg::TwistStamped FTCController::computeVelocityCommands(
                 static_cast<int>(new_state),
                 current_index_,
                 angle_error_ * 180.0 / M_PI);
+    if (new_state == PlannerState::PIVOT)
+    {
+      enterPivot();
+    }
+    else if (current_state_ == PlannerState::PIVOT && new_state == PlannerState::FOLLOWING)
+    {
+      leavePivot();
+    }
     state_entered_time_ = clock_->now();
+    ++state_entry_seq_;
     current_state_ = new_state;
+    rotation_hold_reason_.clear();
+  }
+
+  // A running turn fallback ends once FOLLOWING has reached its rejoin pose,
+  // and is bounded in time (throws past turn_fallback_timeout_s).
+  if (turn_fallback_.phase != TurnFallbackPhase::kIdle)
+  {
+    turnFallbackProgress();
+  }
+
+  // The tick that enters a pivot only STOPS. Its heading error was measured
+  // against the corner's incoming pose (update_control_point ran before the
+  // transition); the rotation, and the sweep check that must precede it, start
+  // next tick from the outgoing pose enterPivot() retargeted to.
+  if (entering_pivot)
+  {
+    return bounded_command();  // zero velocity
+  }
+
+  // Retain the original PRE/PIVOT timer while measured translation settles.
+  // This applies to both obstacle overlays and never enters FOLLOWING to wait.
+  if (settling_rotation)
+    return bounded_command();
+
+  // Rotation/departure also applies with the shipped no-LiDAR overlay. Do
+  // not enable deviation, its lattice or its sensors to reach this gate.
+  if (current_state_ == PlannerState::PRE_ROTATE || current_state_ == PlannerState::PIVOT)
+  {
+    if (!cornerRotationGate(safe_dt))
+      return bounded_command();
+    calculate_velocity_commands(safe_dt, cmd_vel);
+    return bounded_command();
   }
 
   // 3. Collision check + lateral-deviation update.
@@ -915,12 +1234,28 @@ geometry_msgs::msg::TwistStamped FTCController::computeVelocityCommands(
     // a real contact throws → the BT aborts the strip and the detour net
     // routes around). Skipped while reverse-escaping — backing OUT of the
     // contact is exactly what we want then.
-    if (!reverse_escape_active_ && currentBodyInLethal())
+    if (!reverse_escape_active_ && !turnFallbackReversing() && currentBodyInLethal())
     {
       waitOrThrowForObstacle("chassis footprint overlaps a lethal obstacle cell");
-      return cmd_vel;  // zero-velocity hold (waitOrThrow throws after timeout)
+      return bounded_command();  // zero-velocity hold (waitOrThrow throws after timeout)
+    }
+    // Turn fallback, straight reverse before its first pivot: a pure straight
+    // reverse (like the reverse-escape), rear footprint probed every tick,
+    // bounded in distance and time; then the pivots are spliced in.
+    if (turnFallbackReversing())
+    {
+      turnFallbackReverseTick(safe_dt, cmd_vel);
+      return bounded_command();
     }
     updateLateralDeviation(safe_dt);
+    // The lattice found no profile and a turn fallback engaged instead of the
+    // WEDGED path: this tick only stops; its reverse or first pivot starts
+    // next tick.
+    if (turn_fallback_engaged_now_)
+    {
+      turn_fallback_engaged_now_ = false;
+      return bounded_command();  // zero velocity
+    }
     // updateLateralDeviation engaged the bounded reverse-escape sub-state
     // (both sides of an obstacle blocked / skirt over cap, rear footprint
     // clear). Emit a PURE STRAIGHT reverse (no rotation, distance hard-capped
@@ -931,7 +1266,7 @@ geometry_msgs::msg::TwistStamped FTCController::computeVelocityCommands(
     {
       cmd_vel.twist.linear.x = -config_.obstacle_reverse_speed_mps;
       cmd_vel.twist.angular.z = 0.0;
-      return cmd_vel;
+      return bounded_command();
     }
     // updateLateralDeviation flipped on the wait-before-abort gate (the
     // costmap is blocked beyond max_lateral_deviation and we're holding
@@ -939,7 +1274,36 @@ geometry_msgs::msg::TwistStamped FTCController::computeVelocityCommands(
     // costmap clears or the helper throws on timeout.
     if (obstacle_waiting_)
     {
-      return cmd_vel;
+      return bounded_command();
+    }
+    // Every check above reads the local costmap and says "clear", yet
+    // collision_monitor (raw /scan_collision points, downstream of us) can
+    // hold the wheels at zero. Following a stopped robot only ends on the
+    // progress checker, an abort FollowStrip cannot tell from a non-obstacle
+    // one (field 2026-10-10, the dock spike of the boundary). Hand it to the
+    // WEDGED handling instead: bounded reverse-escape, then hold, then an
+    // obstacle-marked abort.
+    if (turn_fallback_.phase == TurnFallbackPhase::kIdle && collisionMonitorHoldConfirmed(safe_dt))
+    {
+      const double arc = planArcLength(current_index_);
+      if (CmHoldRepeats(last_cm_hold_arc_, arc))
+      {
+        is_crashed_ = true;
+        throw nav2_core::ControllerException(
+            std::string(mowgli_interfaces::ftc_abort_reason::kObstacleAbortMarker) +
+            "FTCController: collision_monitor held the robot again within " +
+            std::to_string(kCmHoldRepeatProgressM) + " m of path, aborting strip.");
+      }
+      last_cm_hold_arc_ = arc;
+      reverseEscapeOrWait("collision_monitor holds the robot while the path reads clear",
+                          costmap_ros_->getRobotFootprint(),
+                          safe_dt);
+      if (reverse_escape_active_)
+      {
+        cmd_vel.twist.linear.x = -config_.obstacle_reverse_speed_mps;
+        cmd_vel.twist.angular.z = 0.0;
+      }
+      return bounded_command();
     }
     applyLateralDeviationToCarrot();
     // Re-derive the base_link PID errors from the NOW-deviated carrot.
@@ -973,7 +1337,12 @@ geometry_msgs::msg::TwistStamped FTCController::computeVelocityCommands(
   else if (checkCollision(config_.obstacle_lookahead))
   {
     is_crashed_ = true;
-    throw nav2_core::ControllerException("FTCController: collision detected along lookahead path.");
+    // Issue #743: marked as obstacle-caused (mowgli_interfaces/ftc_abort_
+    // reason.hpp) so FollowStrip's detour confirmation does not have to
+    // re-derive "was this an obstacle" from a different costmap/body model.
+    throw nav2_core::ControllerException(
+        std::string(mowgli_interfaces::ftc_abort_reason::kObstacleAbortMarker) +
+        "FTCController: collision detected along lookahead path.");
   }
 
   // 4. PID velocity computation.
@@ -985,7 +1354,7 @@ geometry_msgs::msg::TwistStamped FTCController::computeVelocityCommands(
         "FTCController: collision detected during velocity computation.");
   }
 
-  return cmd_vel;
+  return bounded_command();
 }
 
 // ── State machine ─────────────────────────────────────────────────────────────
@@ -1004,8 +1373,10 @@ FTCController::PlannerState FTCController::update_planner_state()
       if (time_in_current_state() > config_.goal_timeout)
       {
         RCLCPP_ERROR(logger_,
-                     "FTCController: timeout (%.1fs) in PRE_ROTATE.",
-                     config_.goal_timeout);
+                     "FTCController: timeout (%.1fs) in PRE_ROTATE%s%s.",
+                     config_.goal_timeout,
+                     rotation_hold_reason_.empty() ? "" : " — held: ",
+                     rotation_hold_reason_.c_str());
         is_crashed_ = true;
         return PlannerState::FINISHED;
       }
@@ -1025,6 +1396,29 @@ FTCController::PlannerState FTCController::update_planner_state()
 
     case PlannerState::FOLLOWING:
     {
+      const auto corner = nextPivotCorner();
+      const auto approach = stopCornerApproach();
+      if (pivot_approach_start_ && (!corner || pivot_approach_start_->first != *corner))
+        pivot_approach_start_.reset();
+      if (corner && !pivot_approach_start_)
+      {
+        // The carrot can enter the approach window well before the body.
+        // local_control_point_ is the corner transformed at the same supported
+        // pose epoch used for the approach speed and response limits.
+        const double window =
+            maxLinearSpeed() * (config_.pivot_coast_time_bound_s + 3 * command_horizon_s_);
+        const double distance = local_control_point_.translation().norm();
+        if (plan_header_.frame_id != "map" ||
+            (approach && (!std::isfinite(distance) || distance <= window)))
+          pivot_approach_start_ = std::pair{*corner, clock_->now()};
+      }
+      // Once armed, leaving the window or temporarily losing approach
+      // ownership cannot extend the deadline for the same corner.
+      if (pivot_approach_start_)
+      {
+        if ((clock_->now() - pivot_approach_start_->second).seconds() > config_.goal_timeout)
+          throw nav2_core::ControllerException("FTCController: timeout approaching pivot corner.");
+      }
       const double distance = local_control_point_.translation().norm();
       if (distance > config_.max_follow_distance)
       {
@@ -1039,19 +1433,33 @@ FTCController::PlannerState FTCController::update_planner_state()
           const double rx = base_to_map.transform.translation.x;
           const double ry = base_to_map.transform.translation.y;
 
-          double best_dist = std::numeric_limits<double>::max();
-          uint32_t best_idx = current_index_;
-          for (uint32_t i = 0; i < global_plan_.size(); ++i)
+          // Bounded to a window of PATH LENGTH around the carrot: the nearest
+          // pose of the whole plan is, on concentric rings 0.16 m apart, a pose
+          // on a NEIGHBOURING ring tens of metres further on (ftc_resync.hpp).
+          // And bounded to the current LEG between pivot corners: re-anchoring
+          // past a corner would skip its pivot (the robot would then chase a
+          // carrot 90° off its heading), re-anchoring before the last one would
+          // pivot twice.
+          const auto [leg_first, leg_last] =
+              PivotLeg(pivot_corners_, current_index_, global_plan_.size());
+          std::vector<std::pair<double, double>> plan_xy;
+          plan_xy.reserve(leg_last - leg_first + 1);
+          for (std::size_t i = leg_first; i <= leg_last; ++i)
           {
-            const double dx = global_plan_[i].pose.position.x - rx;
-            const double dy = global_plan_[i].pose.position.y - ry;
-            const double d = std::sqrt(dx * dx + dy * dy);
-            if (d < best_dist)
-            {
-              best_dist = d;
-              best_idx = i;
-            }
+            plan_xy.emplace_back(global_plan_[i].pose.position.x, global_plan_[i].pose.position.y);
           }
+          const ResyncResult resync =
+              FindResyncIndex(plan_xy,
+                              current_index_ - leg_first,
+                              rx,
+                              ry,
+                              kResyncWindowFactor * config_.max_follow_distance);
+          const double best_dist = resync.distance_m;
+          // The carrot interpolates towards index + 1, so never anchor on the
+          // very last pose.
+          const uint32_t best_idx = static_cast<uint32_t>(
+              std::min(leg_first + resync.index,
+                       global_plan_.size() >= 2 ? global_plan_.size() - 2 : 0));
           if (best_dist < config_.max_follow_distance)
           {
             RCLCPP_WARN(logger_,
@@ -1081,10 +1489,45 @@ FTCController::PlannerState FTCController::update_planner_state()
           return PlannerState::FINISHED;
         }
       }
+      // Pivot corner: the carrot is capped on its incoming pose (see
+      // update_control_point), so the robot drives straight at it; once
+      // base_link is there, stop and rotate. Never mid reverse-escape or
+      // mid obstacle hold — those own the output until they release.
+      if (corner.has_value() && current_index_ == *corner && !reverse_escape_active_ &&
+          !obstacle_waiting_ && !turnFallbackReversing() &&
+          PivotArrived(local_control_point_.translation().x(),
+                       local_control_point_.translation().y(),
+                       kPivotArrivalToleranceM,
+                       config_.pivot_arrival_lateral_tolerance_m))
+      {
+        return PlannerState::PIVOT;
+      }
       if (current_index_ == global_plan_.size() - 2)
       {
         RCLCPP_INFO(logger_, "FTCController: switching to WAITING_FOR_GOAL_APPROACH.");
         return PlannerState::WAITING_FOR_GOAL_APPROACH;
+      }
+    }
+    break;
+
+    case PlannerState::PIVOT:
+    {
+      if (time_in_current_state() > config_.goal_timeout)
+      {
+        // Same bound and same escalation as PRE_ROTATE: the BT sees an aborted
+        // goal and runs its detour / resume logic.
+        RCLCPP_ERROR(logger_,
+                     "FTCController: timeout (%.1fs) pivoting at corner idx=%u%s%s.",
+                     config_.goal_timeout,
+                     current_index_,
+                     rotation_hold_reason_.empty() ? "" : " — held: ",
+                     rotation_hold_reason_.c_str());
+        is_crashed_ = true;
+        return PlannerState::FINISHED;
+      }
+      if (PivotAligned(angle_error_, config_.pivot_angle_tolerance_deg * (M_PI / 180.0)))
+      {
+        return PlannerState::FOLLOWING;
       }
     }
     break;
@@ -1186,28 +1629,79 @@ double FTCController::distanceLookahead() const
 
 void FTCController::update_control_point(double dt)
 {
+  if (!pivot_corners_.empty() && plan_header_.frame_id != "map")
+    throw nav2_core::ControllerException("FTCController: pivot requires a map-frame path.");
   switch (current_state_)
   {
     case PlannerState::PRE_ROTATE:
+    case PlannerState::PIVOT:
+      // Rotate in place towards the pose under the cursor: the plan start, or
+      // a pivot corner's outgoing-heading pose (enterPivot moved the cursor).
       tf2::fromMsg(global_plan_[current_index_].pose, current_control_point_);
       break;
 
     case PlannerState::FOLLOWING:
     {
-      // Don't advance the carrot if it's already too far ahead of the robot.
-      // This prevents the carrot from running away when an external component
-      // (e.g. collision_monitor) slows the robot below the carrot's speed.
-      const double carrot_dist = local_control_point_.translation().norm();
-      const double carrot_max_lead = 1.0;  // max metres the carrot may lead
-      if (carrot_dist > carrot_max_lead)
+      // Rebuild the carrot from the plan (SLERP between the two bounding poses).
+      // EVERY exit of this case must go through it: applyLateralDeviationToCarrot
+      // shifts current_control_point_ in place, so a tick that leaves the
+      // previous value standing re-applies the skirt offset on top of itself.
+      const auto interpolate_carrot = [this]()
       {
-        break;  // skip advancement, let robot catch up
+        Eigen::Affine3d currentPose, nextPose;
+        tf2::fromMsg(global_plan_[current_index_].pose, currentPose);
+        tf2::fromMsg(global_plan_[current_index_ + 1].pose, nextPose);
+
+        const Eigen::Quaternion<double> rot1(currentPose.linear());
+        const Eigen::Quaternion<double> rot2(nextPose.linear());
+        const Eigen::Vector3d trans1 = currentPose.translation();
+        const Eigen::Vector3d trans2 = nextPose.translation();
+
+        Eigen::Affine3d result;
+        result.translation() = (1.0 - current_progress_) * trans1 + current_progress_ * trans2;
+        result.linear() = rot1.slerp(current_progress_, rot2).toRotationMatrix();
+        current_control_point_ = result;
+      };
+
+      // A zero-velocity obstacle hold owns the output. Keep the virtual carrot
+      // fixed as well; otherwise it walks away from the stationary robot and
+      // creates a catch-up surge as soon as one scan looks clear. The same
+      // while a turn fallback backs up before its first pivot.
+      if (obstacle_waiting_ || turnFallbackReversing())
+      {
+        current_movement_speed_ = 0.0;
+        stall_time_ = 0.0;
+        is_stalled_ = false;
+        interpolate_carrot();
+        break;
       }
+
+      // Don't advance the carrot once it leads the robot by more than the
+      // longitudinal loop needs. Something the controller cannot see may be
+      // holding the chassis (dig hard-stop + reverse, collision_monitor
+      // slowdown); a far carrot is then steered at along a chord that cuts the
+      // INSIDE of a curved path. The cap is derived, see ftc_carrot_lead.hpp.
+      //
+      // HOLDING the carrot must not skip the interpolation at the bottom of this
+      // case: current_control_point_ still carries LAST tick's lateral deviation
+      // (applyLateralDeviationToCarrot shifts it in place), so leaving it
+      // untouched made the skirt offset accumulate tick after tick — 0.45 m per
+      // 100 ms — until the carrot sat > max_follow_distance away and the resync
+      // re-anchored on a neighbouring ring (2026-09-17: 96 m of plan skipped).
+      const double carrot_max_lead =
+          CarrotMaxLead(config_.carrot_max_lead, config_.speed_fast, config_.kp_lon);
+      const bool hold_carrot =
+          CarrotLeadExceeded(local_control_point_.translation().x(), carrot_max_lead);
 
       // Compute target speed based on how much straight path lies ahead.
       const double straight_dist = distanceLookahead();
       double target_speed =
           (straight_dist >= config_.speed_fast_threshold) ? config_.speed_fast : config_.speed_slow;
+      // A mower obeying a low external cap is not slipping. Keep the carrot
+      // and stall detector's expected speed within the same hard limit.
+      const double max_speed = maxLinearSpeed();
+      target_speed = std::min(target_speed, max_speed);
+      current_movement_speed_ = std::min(current_movement_speed_, max_speed);
 
       // Anti-wheelspin traction control. If the carrot is already commanding a
       // meaningful forward speed but the robot's ACTUAL forward speed (odom
@@ -1234,6 +1728,12 @@ void FTCController::update_control_point(double dt)
       // at the crawl speed (bypassing the min_speed_mps floor) while blocked.
       is_stalled_ = stall.in_stall;
 
+      // Blade-load slowdown: scale the (possibly stall-eased) target by the
+      // blade motor's RPM sag so a bogged blade gets fed slower. Sets
+      // is_blade_limited_ for calculate_velocity_commands. Pure decision +
+      // unit tests in ftc_blade_load.hpp / test_ftc_blade_load.cpp.
+      target_speed = std::min(applyBladeLoad(target_speed), max_speed);
+
       // Smooth speed ramp (acceleration / deceleration).
       if (target_speed > current_movement_speed_)
       {
@@ -1259,16 +1759,23 @@ void FTCController::update_control_point(double dt)
       // robot isn't moving, so advancing the carrot would only grow lon_error
       // ahead of the chassis and make the lon PID push harder into the
       // obstruction — the runaway that dug holes.
-      if (is_stalled_)
+      if (is_stalled_ || hold_carrot)
       {
         distance_to_move = 0.0;
         angle_to_move = 0.0;
       }
 
-      // Advance the carrot along path segments.
+      // Advance the carrot along path segments — but never past the next pivot
+      // corner: the carrot stops ON the corner's incoming pose so the robot
+      // drives straight to it and pivots there (update_planner_state). A
+      // carrot allowed round a zero-radius corner is what made the heading
+      // error change side and the angular command flip at its clamp
+      // (2026-09-09: 29 sign flips in 3.3 s).
+      const std::size_t carrot_cap =
+          std::min<std::size_t>(global_plan_.size() - 2,
+                                nextPivotCorner().value_or(global_plan_.size() - 2));
       Eigen::Affine3d nextPose, currentPose;
-      while (angle_to_move > 0.0 && distance_to_move > 0.0 &&
-             current_index_ < global_plan_.size() - 2)
+      while (angle_to_move > 0.0 && distance_to_move > 0.0 && current_index_ < carrot_cap)
       {
         tf2::fromMsg(global_plan_[current_index_].pose, currentPose);
         tf2::fromMsg(global_plan_[current_index_ + 1].pose, nextPose);
@@ -1315,20 +1822,7 @@ void FTCController::update_control_point(double dt)
         }
       }
 
-      // SLERP interpolation between the two bounding path points.
-      tf2::fromMsg(global_plan_[current_index_].pose, currentPose);
-      tf2::fromMsg(global_plan_[current_index_ + 1].pose, nextPose);
-
-      const Eigen::Quaternion<double> rot1(currentPose.linear());
-      const Eigen::Quaternion<double> rot2(nextPose.linear());
-      const Eigen::Vector3d trans1 = currentPose.translation();
-      const Eigen::Vector3d trans2 = nextPose.translation();
-
-      Eigen::Affine3d result;
-      result.translation() = (1.0 - current_progress_) * trans1 + current_progress_ * trans2;
-      result.linear() = rot1.slerp(current_progress_, rot2).toRotationMatrix();
-
-      current_control_point_ = result;
+      interpolate_carrot();
     }
     break;
 
@@ -1353,15 +1847,56 @@ void FTCController::update_control_point(double dt)
     global_point_pub_->publish(viz);
   }
 
-  // Transform carrot from map into base_link to get the PID errors.
+  pivot_approach_speed_limit_.reset();
+  pivot_approach_response_limit_.reset();
+  const auto approach = stopCornerApproach(current_state_ == PlannerState::PRE_ROTATE);
+  const auto corner = nextPivotCorner();
+  const bool corner_pose = approach || current_state_ == PlannerState::PRE_ROTATE ||
+                           current_state_ == PlannerState::PIVOT ||
+                           (corner && current_index_ == *corner);
+  Eigen::Affine3d target = current_control_point_;
+  if (approach)
+    tf2::fromMsg(global_plan_[*approach].pose, target);
   try
   {
-    const auto map_to_base = tf_buffer_->lookupTransform("base_link",
-                                                         "map",
-                                                         tf2::TimePointZero,
-                                                         tf2::durationFromSec(1.0));
-
-    tf2::doTransform(current_control_point_, local_control_point_, map_to_base);
+    geometry_msgs::msg::TransformStamped map_to_base;
+    if (corner_pose)
+    {
+      const auto latest = tf_buffer_->lookupTransform("base_link", "map", tf2::TimePointZero);
+      const auto now = clock_->now();
+      const rclcpp::Time stamp(latest.header.stamp, now.get_clock_type());
+      const auto epoch = stamp.nanoseconds() == 0 ? now : std::min(now, stamp);
+      if ((now - epoch).seconds() > kMaxControlIntervalSec)
+        throw nav2_core::ControllerException("FTCController: stale pivot pose.");
+      map_to_base = tf_buffer_->lookupTransform("base_link", "map", epoch);
+      pivot_pose_epoch_ = epoch;
+    }
+    else
+      map_to_base = tf_buffer_->lookupTransform("base_link",
+                                                "map",
+                                                tf2::TimePointZero,
+                                                tf2::durationFromSec(1.0));
+    tf2::doTransform(target, local_control_point_, map_to_base);
+    if (approach)
+    {
+      // Invert this same transform: arrival, point bearing and closing travel
+      // must describe one actual pose epoch, never a forecast or map/odom mix.
+      tf2::Transform base_to_map;
+      tf2::fromMsg(map_to_base.transform, base_to_map);
+      base_to_map = base_to_map.inverse();
+      const double travel = stopCornerTravel(*approach,
+                                             base_to_map.getOrigin().x(),
+                                             base_to_map.getOrigin().y(),
+                                             tf2::getYaw(base_to_map.getRotation()));
+      // One future sample beyond the 2*T+C reserve avoids alternating STOP
+      // pulses as a slowing request becomes the next tick's measured speed.
+      pivot_approach_speed_limit_ =
+          travel / (config_.pivot_coast_time_bound_s + 3 * command_horizon_s_);
+      // Reserve one pending and one next intended interval before the
+      // declared residual STOP travel; measured speed must fit this reserve.
+      pivot_approach_response_limit_ =
+          travel / (config_.pivot_coast_time_bound_s + 2 * command_horizon_s_);
+    }
   }
   catch (const tf2::TransformException& ex)
   {
@@ -1371,10 +1906,13 @@ void FTCController::update_control_point(double dt)
 
   lat_error_ = local_control_point_.translation().y();
   lon_error_ = local_control_point_.translation().x();
-  // Extract yaw from rotation matrix using atan2 (reliable for 2D, unlike
-  // Eigen::eulerAngles which can give ambiguous results near singularities).
   const Eigen::Matrix3d& rot = local_control_point_.rotation();
-  const double angle_error_raw = std::atan2(rot(1, 0), rot(0, 0));
+  // On an interrupted incoming approach PRE_ROTATE aligns to the point too;
+  // at an already reached tip retain the plan heading instead of atan2(0,0).
+  const bool point_bearing =
+      approach && std::hypot(lon_error_, lat_error_) > kPivotArrivalToleranceM;
+  const double angle_error_raw =
+      point_bearing ? std::atan2(lat_error_, lon_error_) : std::atan2(rot(1, 0), rot(0, 0));
 
   // Unwrap angle_error_ across the ±π discontinuity (issue #200).
   //
@@ -1411,6 +1949,57 @@ void FTCController::update_control_point(double dt)
     angle_error_ += delta;
   }
   angle_error_raw_prev_ = angle_error_raw;
+}
+
+std::optional<std::size_t> FTCController::stopCornerApproach(bool starting) const
+{
+  const auto corner = nextPivotCorner();
+  const bool approach_state = current_state_ == PlannerState::FOLLOWING ||
+                              (starting && current_state_ == PlannerState::PRE_ROTATE);
+  if (!approach_state || !corner || plan_header_.frame_id != "map" || is_avoiding_ ||
+      lateral_deviation_ != 0.0 || reverse_escape_active_ || obstacle_waiting_ ||
+      turn_fallback_.phase != TurnFallbackPhase::kIdle)
+    return std::nullopt;
+  const auto& end = global_plan_[*corner].pose.position;
+  double px = current_control_point_.translation().x();
+  double py = current_control_point_.translation().y();
+  const double ax = end.x - px, ay = end.y - py;
+  if (!std::isfinite(ax) || !std::isfinite(ay))
+    return std::nullopt;
+  const double window =
+      maxLinearSpeed() * (config_.pivot_coast_time_bound_s + 3 * command_horizon_s_);
+  double arc = 0.0;
+  for (std::size_t i = current_index_ + 1; i <= *corner; ++i)
+  {
+    const auto& point = global_plan_[i].pose.position;
+    const double dx = point.x - px, dy = point.y - py;
+    const double yaw = tf2::getYaw(global_plan_[i - 1].pose.orientation);
+    arc += std::hypot(dx, dy);
+    if (!std::isfinite(arc) || arc > window ||
+        !((dx == 0 && dy == 0) ||
+          (dx * ax + dy * ay > 0 && dx * std::cos(yaw) + dy * std::sin(yaw) > 0)))
+      return std::nullopt;
+    px = point.x;
+    py = point.y;
+  }
+  return corner;
+}
+
+double FTCController::stopCornerTravel(std::size_t corner, double x, double y, double yaw) const
+{
+  const auto& goal = global_plan_[corner].pose.position;
+  const double dx = goal.x - x, dy = goal.y - y;
+  const double outgoing = tf2::getYaw(global_plan_[corner + 1].pose.orientation);
+  yaw -= outgoing;
+  // Bound radial travel and closing components in the outgoing leg's
+  // tangent/normal basis for the actual point approach.
+  double travel = std::hypot(dx, dy);
+  for (const auto& component :
+       {std::pair{dx * std::cos(outgoing) + dy * std::sin(outgoing), std::cos(yaw)},
+        std::pair{-dx * std::sin(outgoing) + dy * std::cos(outgoing), std::sin(yaw)}})
+    if (component.first * component.second > 0.0)
+      travel = std::min(travel, component.first / component.second);
+  return std::max(0.0, travel);
 }
 
 // ── PID velocity computation ──────────────────────────────────────────────────
@@ -1475,7 +2064,8 @@ void FTCController::calculate_velocity_commands(double dt,
     }
     else
     {
-      lin_speed = std::clamp(lin_speed, -config_.max_cmd_vel_speed, config_.max_cmd_vel_speed);
+      const double max_speed = maxLinearSpeed();
+      lin_speed = std::clamp(lin_speed, -max_speed, max_speed);
     }
 
     if (is_stalled_)
@@ -1501,11 +2091,21 @@ void FTCController::calculate_velocity_commands(double dt,
       // settles" the operator sees. Clamping the forward output to the
       // acceleration-limited current_movement_speed_ closes the lag at the ramp
       // rate instead of leaping; max_cmd_vel_speed stays as the absolute cap only.
-      if (lin_speed > current_movement_speed_)
-        lin_speed = current_movement_speed_;
-      if (lin_speed > 0.0 && lin_speed < config_.min_speed_mps)
-        lin_speed = config_.min_speed_mps;
-      cmd_vel.twist.linear.x = lin_speed;
+      // ClampForwardToMovementRamp bounds the PID output by the acceleration-
+      // limited carrot speed and floors at min(min_speed_mps, movement speed).
+      // That floor is also what the blade-load slowdown needs: while the blade
+      // load is limiting, current_movement_speed_ is the slowed carrot speed,
+      // so the min_speed_mps floor cannot undo a slowdown below 0.15 m/s
+      // (0.20 x 0.4 = 0.08); BladeLoadDecision never goes below
+      // stall_crawl_speed, which still clears the firmware wheel deadband.
+      cmd_vel.twist.linear.x =
+          ClampForwardToMovementRamp(lin_speed, current_movement_speed_, config_.min_speed_mps);
+      // Point-bearing corner approach must be able to rotate toward an aside
+      // target without the normal driving floor forcing a pursuit orbit.
+      if (cmd_vel.twist.linear.x > 0.0 && stopCornerApproach())
+      {
+        cmd_vel.twist.linear.x = std::min(cmd_vel.twist.linear.x, lin_speed);
+      }
     }
   }
   else
@@ -1538,14 +2138,12 @@ void FTCController::calculate_velocity_commands(double dt,
   else
   {
     // Pure angle PID during rotation states (no lateral contribution).
-    // Use the GEOMETRIC angle wrapped to (-π, π] for the proportional
-    // term. angle_error_ is the unwrap accumulator — useful for
-    // derivative continuity around the ±π boundary (issue #200), but
-    // catastrophic for the P term if the robot's net rotation since
-    // setPlan exceeds π: kp_ang × (-3π) saturates angular cmd at the
-    // wrong sign, so the robot keeps spinning the wrong way and the
-    // accumulator drifts further away from zero each tick.
-    const double angle_for_pid = std::atan2(std::sin(angle_error_), std::cos(angle_error_));
+    // P follows this tick's checked directed arc, which may exceed pi. Keep
+    // the original geometric error for I/D and handoff tolerances; its unwrap
+    // accumulator must never become an unbounded proportional turn target.
+    const bool directed_long = checked_corner_turn_ && std::abs(*checked_corner_turn_) > M_PI;
+    const double angle_for_pid =
+        directed_long ? *checked_corner_turn_ : WrapPivotAngle(angle_error_);
     double ang_speed =
         angle_for_pid * config_.kp_ang + i_angle_error_ * config_.ki_ang + d_angle * config_.kd_ang;
 
@@ -1565,9 +2163,18 @@ void FTCController::calculate_velocity_commands(double dt,
     const bool is_oscillating = checkOscillation(cmd_vel);
     if (is_oscillating)
     {
-      const double sign = (angle_error_ >= 0.0) ? 1.0 : -1.0;
+      const double sign = ((directed_long ? angle_for_pid : angle_error_) >= 0.0) ? 1.0 : -1.0;
       cmd_vel.twist.angular.z = sign * config_.max_cmd_vel_ang;
     }
+  }
+
+  if (obstacle_recovery_active_)
+  {
+    cmd_vel.twist.angular.z = ClampCommandSlew(last_recovery_angular_cmd_,
+                                               cmd_vel.twist.angular.z,
+                                               config_.obstacle_restart_angular_acceleration,
+                                               dt);
+    last_recovery_angular_cmd_ = cmd_vel.twist.angular.z;
   }
 
   if (config_.debug_pid)
@@ -1583,726 +2190,347 @@ void FTCController::calculate_velocity_commands(double dt,
   }
 }
 
-// ── Collision checking ────────────────────────────────────────────────────────
+// ── Pivot corners (ftc_pivot.hpp) ─────────────────────────────────────────────
 
-bool FTCController::checkCollision(int max_points)
+std::optional<std::size_t> FTCController::nextPivotCorner() const
 {
-  if (!config_.check_obstacles)
-  {
+  return NextPivotCorner(pivot_corners_, current_index_);
+}
+
+void FTCController::enterPivot()
+{
+  const std::size_t corner = current_index_;
+  const auto& in = global_plan_[corner].pose;
+  const double turn_deg = WrapPivotAngle(tf2::getYaw(global_plan_[corner + 1].pose.orientation) -
+                                         tf2::getYaw(in.orientation)) *
+                          180.0 / M_PI;
+  RCLCPP_INFO(logger_,
+              "FTCController: PIVOT at corner idx=%zu (%.2f, %.2f), turning %.0f deg in place "
+              "(lateral error %.3f m, residual offset %.3f m).",
+              corner,
+              in.position.x,
+              in.position.y,
+              turn_deg,
+              lat_error_,
+              lateral_deviation_);
+  // Aim at the corner's outgoing-heading twin: update_control_point's rotation
+  // case keeps the carrot there until the heading matches.
+  current_index_ = static_cast<uint32_t>(corner + 1);
+  current_progress_ = 0.0;
+  tf2::fromMsg(global_plan_[current_index_].pose, current_control_point_);
+
+  // No lateral offset through a pivot: the offset is defined against the path
+  // heading, which is discontinuous here. The next leg's avoidance starts
+  // fresh, from the line, once the robot is aligned with it.
+  is_avoiding_ = false;
+  target_lateral_deviation_ = 0.0;
+  lateral_deviation_ = 0.0;
+  avoidance_clear_start_.reset();
+  lattice_return_start_.reset();
+  lattice_switch_start_.reset();
+
+  // Stop: rotation states emit no linear velocity. The speed ramp restarts in
+  // leavePivot; the stall detector must not read the stop as a stall.
+  current_movement_speed_ = 0.0;
+  stall_time_ = 0.0;
+  is_stalled_ = false;
+
+  // The PID history belongs to the leg just finished; the heading error jumps
+  // by the corner's turn when the carrot switches twin. Same reset as a fresh
+  // plan, so the rotation starts exactly like PRE_ROTATE's.
+  i_lon_error_ = 0.0;
+  i_lat_error_ = 0.0;
+  i_angle_error_ = 0.0;
+  last_lat_error_ = 0.0;
+  last_lon_error_ = 0.0;
+  last_angle_error_ = 0.0;
+  d_lat_filt_ = 0.0;
+  d_lon_filt_ = 0.0;
+  d_angle_filt_ = 0.0;
+  angle_error_raw_prev_ = std::numeric_limits<double>::quiet_NaN();
+  resetOscillation();
+}
+
+void FTCController::leavePivot()
+{
+  RCLCPP_INFO(logger_,
+              "FTCController: pivot done at idx=%u (heading error %.1f deg), following.",
+              current_index_,
+              WrapPivotAngle(angle_error_) * 180.0 / M_PI);
+  // Resume FOLLOWING from the corner's outgoing pose, exactly as PRE_ROTATE
+  // hands a fresh plan over: carrot on the cursor, slow speed, no stall debt.
+  current_progress_ = 0.0;
+  current_movement_speed_ = config_.speed_slow;
+  stall_time_ = 0.0;
+  is_stalled_ = false;
+  i_lat_error_ = 0.0;
+  i_lon_error_ = 0.0;
+  i_angle_error_ = 0.0;
+}
+
+geometry_msgs::msg::Pose FTCController::pivotMapPose() const
+{
+  if (!pivot_pose_epoch_ || plan_header_.frame_id != "map")
+    throw nav2_core::ControllerException("FTCController: no supported rotation pose");
+  const auto tf = tf_buffer_->lookupTransform("map", "base_link", *pivot_pose_epoch_);
+  const auto& t = tf.transform;
+  const auto& q = t.rotation;
+  const double norm = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
+  if (!std::isfinite(t.translation.x) || !std::isfinite(t.translation.y) ||
+      !std::isfinite(t.translation.z) || !std::isfinite(norm) || std::abs(norm - 1) > 1e-3)
+    throw nav2_core::ControllerException("FTCController: invalid rotation pose");
+  geometry_msgs::msg::Pose pose;
+  pose.position.x = t.translation.x;
+  pose.position.y = t.translation.y;
+  pose.orientation = q;
+  return pose;
+}
+
+bool FTCController::rotationRestartPermitted(const geometry_msgs::msg::Pose& pose,
+                                             const CornerGeometry& geometry) const
+{
+  const transit::Point start{pose.position.x, pose.position.y};
+  if (!geometry.valid || !geometry.mowing.authorizedWithin(start, geometry.entry_tolerance))
     return false;
-  }
-
-  // Lock the costmap while reading cells — the costmap is updated from the
-  // costmap_ros_ thread, so getCost()/getOrientedFootprint() here would
-  // otherwise race the update and read torn/half-written cells (TOCTOU).
-  std::lock_guard<nav2_costmap_2d::Costmap2D::mutex_t> costmap_lock(*costmap_map_->getMutex());
-
-  unsigned int mx = 0;
-  unsigned int my = 0;
-
-  visualization_msgs::msg::Marker obstacle_marker;
-
-  // Clamp lookahead to the available plan length.
-  if (static_cast<std::size_t>(max_points) > global_plan_.size())
+  const double yaw = tf2::getYaw(pose.orientation);
+  if (const auto corner = stopCornerApproach(true))
   {
-    max_points = static_cast<int>(global_plan_.size());
+    // An interrupted approach is still capped by B's actual closing travel.
+    // At zero travel this is a stopped handoff to PIVOT, not a cruise restart.
+    const double travel = stopCornerTravel(*corner, start.x, start.y, yaw);
+    if (travel == 0)
+      return std::abs(last_measured_fwd_speed_) <= kStoppedTranslationMps;
+    return geometry.mowing.segmentAuthorized(start,
+                                             {start.x + travel * std::cos(yaw),
+                                              start.y + travel * std::sin(yaw)});
   }
-
-  // Check robot footprint at current pose.
-  if (config_.obstacle_footprint)
+  // PRE_ROTATE also owns the initial rendezvous with a distant path. That
+  // ordinary FOLLOWING correction is outside the local corner contract. Apply
+  // the outgoing-prefix rule once the axle is on this leg (the same existing
+  // radial arrival band), or when B owns an interrupted corner approach above.
+  if (current_state_ == PlannerState::PRE_ROTATE && current_index_ + 1 < global_plan_.size())
   {
-    std::vector<geometry_msgs::msg::Point> footprint;
-    costmap_ros_->getOrientedFootprint(footprint);
-
-    for (const auto& fp_pt : footprint)
-    {
-      if (costmap_map_->worldToMap(fp_pt.x, fp_pt.y, mx, my))
-      {
-        const unsigned char cost = costmap_map_->getCost(mx, my);
-        if (cost >= nav2_costmap_2d::LETHAL_OBSTACLE)
-        {
-          RCLCPP_WARN(logger_, "FTCController: lethal footprint collision at current pose.");
-          return true;
-        }
-      }
-    }
+    const auto& a = global_plan_[current_index_].pose.position;
+    const auto& b = global_plan_[current_index_ + 1].pose.position;
+    if (transit::edgeDistance(start, {a.x, a.y}, {b.x, b.y}) > kPivotArrivalToleranceM)
+      return true;
   }
-
-  // Check costmap cells along the lookahead path segments.
-  // NOTE: this loop samples global_plan_ poses (plan/map frame) directly
-  // against costmap_map_ (odom frame) — the same map->odom frame bug fixed in
-  // updateLateralDeviation. It is only exercised when enable_obstacle_deviation
-  // is false (not the deployed coverage config), and the footprint check above
-  // is frame-correct, so it is left as-is; transform the window here too if the
-  // deviation-disabled path is ever used in production.
-  for (int i = 0; i < max_points; ++i)
+  const auto& origin = global_plan_[current_index_].pose.position;
+  const double heading = tf2::getYaw(global_plan_[current_index_].pose.orientation);
+  const auto next_stop = nextPivotCorner();
+  double straight = 0;
+  for (std::size_t i = current_index_ + 1; i < global_plan_.size(); ++i)
   {
-    std::size_t index = current_index_ + static_cast<std::size_t>(i);
-    if (index >= global_plan_.size())
-    {
-      index = global_plan_.size() - 1;
-    }
-
-    const auto& pose = global_plan_[index];
-
-    if (costmap_map_->worldToMap(pose.pose.position.x, pose.pose.position.y, mx, my))
-    {
-      const unsigned char cost = costmap_map_->getCost(mx, my);
-
-      if (config_.debug_obstacle)
-      {
-        debugObstacle(
-            obstacle_marker, static_cast<double>(mx), static_cast<double>(my), cost, max_points);
-      }
-
-      // Only abort on lethal-or-inscribed cells: the robot footprint will hit
-      // the obstacle. Inflation-gradient cells (128..252) are routinely
-      // crossed by coverage strips that intentionally pass near obstacles —
-      // collision_monitor's PolygonStop is the runtime guard for those (see
-      // CLAUDE.md invariant 5).
-      if (cost >= 253u)
-      {
-        RCLCPP_WARN(logger_, "FTCController: lethal obstacle on path (cost=%u).", cost);
-        return true;
-      }
-    }
+    const auto& next = global_plan_[i].pose;
+    const double dx = next.position.x - origin.x, dy = next.position.y - origin.y;
+    const double along = dx * std::cos(heading) + dy * std::sin(heading);
+    const double lateral = -dx * std::sin(heading) + dy * std::cos(heading);
+    // Same construction-noise allowance as IsStraightForwardPlan.
+    if (!std::isfinite(along) || !std::isfinite(lateral) || std::abs(lateral) > 1e-6 ||
+        along + 1e-6 < straight ||
+        std::abs(WrapPivotAngle(tf2::getYaw(next.orientation) - heading)) > 1e-6)
+      break;
+    straight = along;
+    if (next_stop && i == *next_stop)
+      break;
   }
+  const double direction = std::cos(yaw - heading);
+  if (!(direction > 0))
+    return false;
+  const double advanced =
+      (start.x - origin.x) * std::cos(heading) + (start.y - origin.y) * std::sin(heading);
+  // The actual axle can be ahead of the outgoing twin. Never restart a whole
+  // leg at that pose, or demand a cruise response across a millimetre bevel.
+  const double remaining =
+      std::min(config_.avoidance_horizon_m, std::max(0.0, straight - advanced) / direction);
+  return geometry.mowing.segmentAuthorized(start,
+                                           {start.x + remaining * std::cos(yaw),
+                                            start.y + remaining * std::sin(yaw)});
+}
 
+bool FTCController::rotationDeparturePermitted(const CornerGeometry& geometry)
+{
+  // Caller retains corner_geometry_mutex_ through the state/output handoff.
+  const auto pose = pivotMapPose();
+  transit::Ring body;
+  for (const auto& p : costmap_ros_->getRobotFootprint())
+    body.push_back({p.x, p.y});
+  return rotationRestartPermitted(pose, geometry) &&
+         geometry.rotationClear({pose.position.x, pose.position.y},
+                                tf2::getYaw(pose.orientation),
+                                0,
+                                body) &&
+         !localRotationBlocked(0);
+}
+
+bool FTCController::localRotationBlocked(double turn)
+{
+  if (!costmap_ros_ || !costmap_map_ || !pivot_pose_epoch_)
+    return true;
+  const auto footprint = costmap_ros_->getRobotFootprint();
+  if (footprint.size() < 3)
+    return true;
+  // Same supported epoch as map readiness, rather than getRobotPose's latest
+  // (possibly future) transform. Keep the existing filled-footprint raster.
+  const auto tf = tf_buffer_->lookupTransform(costmap_ros_->getGlobalFrameID(),
+                                              "base_link",
+                                              *pivot_pose_epoch_);
+  geometry_msgs::msg::PoseStamped probe;
+  probe.header = tf.header;
+  probe.pose.position.x = tf.transform.translation.x;
+  probe.pose.position.y = tf.transform.translation.y;
+  double reach = 0;
+  for (const auto& p : footprint)
+    reach = std::max(reach, std::hypot(p.x, p.y));
+  const double yaw_now = tf2::getYaw(tf.transform.rotation);
+  std::lock_guard<nav2_costmap_2d::Costmap2D::mutex_t> lock(*costmap_map_->getMutex());
+  const double step = costmap_map_->getResolution() / reach;
+  const auto yaws = std::abs(turn) > M_PI ? DirectedPivotSweepYaws(yaw_now, turn, step)
+                                          : PivotSweepYaws(yaw_now, yaw_now + turn, step);
+  if (yaws.empty())
+    return true;
+  for (double yaw : yaws)
+  {
+    tf2::Quaternion q;
+    q.setRPY(0, 0, yaw);
+    probe.pose.orientation = tf2::toMsg(q);
+    if (ObstacleDeviation::footprintBlocked(
+            *costmap_map_, probe, 0, footprint, {}, ObstacleDeviation::kLethalOnlyThreshold))
+      return true;
+  }
   return false;
 }
 
-bool FTCController::currentBodyInLethal()
+bool FTCController::cornerRotationGate(double dt)
 {
-  if (costmap_map_ == nullptr || costmap_ros_ == nullptr)
+  std::shared_ptr<const CornerGeometry> geometry;
   {
+    std::lock_guard lock(corner_geometry_mutex_);
+    geometry = corner_geometry_;
+  }
+  if (!geometry || !geometry->valid)
+  {
+    // Original PRE/PIVOT deadline remains authoritative; say why it runs.
+    noteRotationHold(!geometry ? "no mowing geometry received on /map_server_node/transit_geometry"
+                               : "the mowing geometry on /map_server_node/transit_geometry is "
+                                 "invalid");
     return false;
   }
-  const ObstacleDeviation::Footprint footprint = costmap_ros_->getRobotFootprint();
-  if (footprint.size() < 3)
+  const auto pose = pivotMapPose();
+  // Missing positional mowing authority is not an observed obstacle. Keep
+  // zero under the original PRE/PIVOT deadline without arming obstacle wait.
+  // A previously observed, still-active obstacle retains its own deadline.
+  if (!geometry->mowing.authorizedWithin({pose.position.x, pose.position.y},
+                                         geometry->entry_tolerance))
   {
-    return false;  // no polygon to rasterise — cannot assert
+    noteRotationHold("the robot is outside the mowing area it may rotate in");
+    if (obstacle_waiting_)
+      waitOrThrowForObstacle("waiting for mowing authority during an obstacle hold");
+    return false;
   }
-  geometry_msgs::msg::PoseStamped robot_pose;
-  if (!costmap_ros_->getRobotPose(robot_pose))
+  const double yaw = tf2::getYaw(pose.orientation);
+  transit::Ring body;
+  for (const auto& p : costmap_ros_->getRobotFootprint())
+    body.push_back({p.x, p.y});
+  const auto clear = [&](double turn)
   {
-    return false;  // pose unavailable this tick
-  }
-  // getRobotPose returns the pose in the costmap's global frame (odom), the
-  // same frame as costmap_map_ — no transform needed. Lock against the costmap
-  // update thread for the rasterised read.
-  std::lock_guard<nav2_costmap_2d::Costmap2D::mutex_t> lock(*costmap_map_->getMutex());
-  return ObstacleDeviation::footprintBlocked(*costmap_map_,
-                                             robot_pose,
-                                             0.0,
-                                             footprint,
-                                             ObstacleDeviation::BoundaryGuard{},
-                                             ObstacleDeviation::kLethalOnlyThreshold);
-}
-
-// ── Lateral deviation (skirt obstacles) ───────────────────────────────────────
-
-// Decide whether to stall the controller for `obstacle_wait_timeout_s` or
-// throw and let the BT escalate. Called from updateLateralDeviation when
-// the AVOIDANCE search runs out of headroom inside max_lateral_deviation
-// (both sides blocked at the obstacle pose, OR growDeviationUntilClear
-// exceeded the cap). Returns true if the caller should bail out of
-// updateLateralDeviation for this tick (keeps lateral_deviation_ at its
-// current value, output is zeroed in computeVelocityCommands). Returns
-// false when the timeout has elapsed — caller proceeds as if the throw
-// were direct, EXCEPT we still throw from inside here to consolidate the
-// log message + is_crashed_ latch.
-bool FTCController::waitOrThrowForObstacle(const std::string& reason)
-{
-  if (!obstacle_wait_start_.has_value())
+    return geometry->rotationClear({pose.position.x, pose.position.y}, yaw, turn, body) &&
+           !localRotationBlocked(turn);
+  };
+  const double original = WrapPivotAngle(angle_error_);
+  const double tolerance =
+      (current_state_ == PlannerState::PIVOT ? config_.pivot_angle_tolerance_deg
+                                             : config_.max_goal_angle_error) *
+      M_PI / 180;
+  double turn = original;
+  if (std::abs(original) < tolerance && !rotationRestartPermitted(pose, *geometry))
   {
-    obstacle_wait_start_ = clock_->now();
-    RCLCPP_INFO(logger_,
-                "FTCController: %s — holding zero velocity up to %.1fs for the costmap to clear.",
-                reason.c_str(),
-                config_.obstacle_wait_timeout_s);
-  }
-  const double elapsed = (clock_->now() - obstacle_wait_start_.value()).seconds();
-  if (elapsed > config_.obstacle_wait_timeout_s)
-  {
-    is_crashed_ = true;
-    throw nav2_core::ControllerException(std::string("FTCController: ") + reason +
-                                         ", aborting strip after " +
-                                         std::to_string(static_cast<int>(elapsed)) + "s wait.");
-  }
-  obstacle_waiting_ = true;
-  return true;
-}
-
-// Bounded straight reverse-escape for the WEDGED case. SAFETY-CRITICAL: this is
-// the only code path that drives the (bladed) robot backwards. It runs ONLY
-// when the deviation search found no skirt this tick, and it fails safe — any
-// missing precondition (feature off, no footprint, budget spent, rear obstacle)
-// falls straight through to the existing waitOrThrowForObstacle behaviour.
-bool FTCController::reverseEscapeOrWait(const std::string& reason,
-                                        const ObstacleDeviation::Footprint& footprint,
-                                        double dt)
-{
-  ReverseEscapeCfg cfg;
-  cfg.enabled = config_.obstacle_reverse_enabled;
-  cfg.max_dist_m = config_.obstacle_reverse_max_dist_m;
-  cfg.speed_mps = config_.obstacle_reverse_speed_mps;
-
-  // The rear-clear safety check needs an explicit footprint AND the ACTUAL robot
-  // pose in the costmap frame — NOT a path pose. On a laterally-deviated
-  // approach the path pose differs from the real robot pose by the deviation, so
-  // probing there could check the wrong spot. getRobotPose() is the same source
-  // getOrientedFootprint uses for the current-pose collision check; it returns
-  // the pose in the costmap's global frame (odom), matching costmap_map_. If
-  // either the footprint or the pose is missing, refuse to reverse (fail safe →
-  // wait/abort).
-  const bool have_footprint = footprint.size() >= 3;
-  geometry_msgs::msg::PoseStamped robot_pose;
-  const bool have_pose = have_footprint && costmap_ros_->getRobotPose(robot_pose);
-
-  // Integrate any reverse motion since the previous tick (odom-based, hard
-  // capped), so the budget reflects real travel, not commanded travel.
-  if (reverse_escape_active_)
-  {
-    reverse_distance_done_ =
-        ReverseEscapeAdvance(cfg, reverse_distance_done_, last_measured_fwd_speed_, dt);
-  }
-
-  bool rear_clear = false;
-  if (have_pose)
-  {
-    // Probe the footprint at the pose we would occupy after backing the REAL
-    // robot pose up a short look-behind distance (the remaining budget, capped
-    // to a probe horizon). Re-checked every tick as we creep back, so a clear
-    // probe here guarantees the ~1 cm of travel this tick stays clear.
-    // True-lethal threshold only — we must not reverse into a real obstacle, but
-    // inflation halos behind us (which the robot legitimately hugs) must not
-    // veto the escape.
-    constexpr double kRearProbeHorizon = 0.20;  // m
-    const double remaining = std::max(0.0, cfg.max_dist_m - reverse_distance_done_);
-    const double back_probe = std::min(kRearProbeHorizon, remaining);
-    const double yaw = tf2::getYaw(robot_pose.pose.orientation);
-    geometry_msgs::msg::PoseStamped rear = robot_pose;
-    rear.pose.position.x -= back_probe * std::cos(yaw);
-    rear.pose.position.y -= back_probe * std::sin(yaw);
-    rear_clear = !ObstacleDeviation::footprintBlocked(*costmap_map_,
-                                                      rear,
-                                                      0.0,
-                                                      footprint,
-                                                      ObstacleDeviation::BoundaryGuard{},
-                                                      ObstacleDeviation::kLethalOnlyThreshold);
-  }
-
-  const ReverseEscapeAction action =
-      have_pose ? ReverseEscapeDecide(cfg, reverse_distance_done_, rear_clear)
-                : ReverseEscapeAction::kExhausted;
-
-  if (action == ReverseEscapeAction::kReverse)
-  {
-    if (!reverse_escape_active_)
+    bool heading_exists = false, selected = false;
+    for (double offset : {-tolerance / 2, tolerance / 2})
     {
-      RCLCPP_WARN(logger_,
-                  "FTCController: WEDGED (%s) — bounded straight reverse-escape (<= %.2fm at "
-                  "%.2f m/s), rear footprint clear.",
-                  reason.c_str(),
-                  cfg.max_dist_m,
-                  cfg.speed_mps);
+      const double candidate = WrapPivotAngle(original + offset);
+      auto target = pose;
+      tf2::Quaternion q;
+      q.setRPY(0, 0, yaw + candidate);
+      target.orientation = tf2::toMsg(q);
+      if (!rotationRestartPermitted(target, *geometry))
+        continue;
+      heading_exists = true;
+      if (!clear(candidate))
+        continue;
+      turn = candidate;
+      selected = true;
+      break;
     }
-    reverse_escape_active_ = true;
-    // A reverse-escape is an ACTIVE maneuver, not a passive hold — drop any
-    // wait state so the two states never fight over cmd_vel.
+    if (heading_exists && !selected)
+    {
+      waitOrThrowForObstacle("blocked finite corner rotation");
+      return false;
+    }
+  }
+  if (!clear(turn))
+  {
+    // A retained sharp corner must stop even where its full disc does not fit.
+    // A goal resumed at an opening twin enters PRE_ROTATE. Both stopped
+    // rotation states need the same checked alternative when the short arc
+    // is blocked; no new state, tolerance or deadline is granted.
+    const double opposite = turn - std::copysign(2 * M_PI, turn);
+    if (!clear(opposite))
+    {
+      waitOrThrowForObstacle("obstacle inside the pivot sweep");
+      return false;
+    }
+    turn = opposite;
+  }
+  if (obstacle_waiting_)
+  {
+    if (!ObstacleWaitReadyToResume(
+            true, dt, config_.obstacle_clear_hold_s, obstacle_followable_time_))
+    {
+      holdObstacleMotion();
+      return false;
+    }
     obstacle_waiting_ = false;
-    obstacle_wait_start_.reset();
-    return true;  // caller returns; computeVelocityCommands emits the reverse.
+    obstacle_followable_time_ = 0;
   }
-
-  // kNone (disabled) or kExhausted (budget spent / rear blocked / no footprint
-  // or robot pose): give up on reversing and fall through to the wait-before-
-  // abort behaviour.
-  if (reverse_escape_active_)
+  // Preserve the established short/bias arithmetic and I/D history exactly.
+  // A checked opposite arc instead needs a directed P target separate from the
+  // original geometric error used by completion and derivative bookkeeping.
+  if (std::abs(turn) <= M_PI)
   {
-    RCLCPP_WARN(logger_,
-                "FTCController: reverse-escape exhausted after %.2fm (%s) — holding/aborting.",
-                reverse_distance_done_,
-                reason.c_str());
-  }
-  reverse_escape_active_ = false;
-  return waitOrThrowForObstacle(reason);
-}
-
-void FTCController::updateLateralDeviation(double dt)
-{
-  // Bail if no costmap or path — tests sometimes run without one of either.
-  if (costmap_map_ == nullptr || global_plan_.empty())
-  {
-    return;
-  }
-
-  // Lock the costmap for the duration — the ObstacleDeviation helpers below
-  // (isPathClearWithDeviation / findFirstObstacleIndex / chooseDeviationSide)
-  // all read costmap cells and would otherwise race the costmap update thread.
-  std::lock_guard<nav2_costmap_2d::Costmap2D::mutex_t> costmap_lock(*costmap_map_->getMutex());
-
-  const std::size_t start_idx =
-      std::min(static_cast<std::size_t>(current_index_), global_plan_.size() - 1);
-
-  // Sample obstacles in the COSTMAP frame, not the path frame. global_plan_ is
-  // in the plan frame (map); costmap_map_ is the local costmap in its own
-  // global frame (odom). map->odom is NOT identity here — fusion_graph_node
-  // publishes it and it absorbs all GPS corrections — so feeding raw map-frame
-  // path coords into worldToMap() samples the WRONG cells (almost always free /
-  // off-window) and the obstacle is never detected: the robot drives the
-  // nominal line straight into it, while collision_monitor (which reads
-  // /scan_costmap in the robot frame) is the only thing that reacts. Transform
-  // the lookahead window into the costmap frame BEFORE sampling, then index it
-  // from 0 (the ObstacleDeviation helpers clamp to the window size).
-  std::vector<geometry_msgs::msg::PoseStamped> window;
-  {
-    const std::size_t win_end =
-        std::min(global_plan_.size(),
-                 start_idx + static_cast<std::size_t>(std::max(0, config_.obstacle_lookahead)));
-    const std::string costmap_frame = costmap_ros_->getGlobalFrameID();
-    const std::string plan_frame = global_plan_[start_idx].header.frame_id;
-    window.reserve(win_end - start_idx);
-    if (plan_frame.empty() || plan_frame == costmap_frame)
-    {
-      window.assign(global_plan_.begin() + static_cast<std::ptrdiff_t>(start_idx),
-                    global_plan_.begin() + static_cast<std::ptrdiff_t>(win_end));
-    }
-    else
-    {
-      geometry_msgs::msg::TransformStamped plan_to_costmap;
-      try
-      {
-        plan_to_costmap =
-            tf_buffer_->lookupTransform(costmap_frame, plan_frame, tf2::TimePointZero);
-      }
-      catch (const tf2::TransformException& ex)
-      {
-        // Without the transform we cannot sample obstacles correctly. Skip
-        // avoidance this tick (next tick retries) rather than act on garbage
-        // cells — never silently fall back to the broken raw-coord sampling.
-        RCLCPP_WARN_THROTTLE(logger_,
-                             *clock_,
-                             2000,
-                             "FTCController: obstacle-deviation TF %s->%s failed (%s) — "
-                             "skipping avoidance this tick",
-                             plan_frame.c_str(),
-                             costmap_frame.c_str(),
-                             ex.what());
-        return;
-      }
-      for (std::size_t i = start_idx; i < win_end; ++i)
-      {
-        geometry_msgs::msg::PoseStamped p;
-        tf2::doTransform(global_plan_[i], p, plan_to_costmap);
-        window.push_back(p);
-      }
-    }
-  }
-
-  // Build the zone-boundary guard for the lateral-OFFSET checks only. The
-  // offset sample points are the window poses, which were transformed into the
-  // local-costmap (odom) frame above; the boundary costmap lives in the global-
-  // costmap (map) frame. So the guard's affine maps boundary_frame <- odom
-  // (map <- odom). An offset that would skirt the robot out of the mowing zone
-  // (lethal in the boundary costmap) is then rejected; if the only obstacle-
-  // clear side exits the zone, growDeviationUntilClear exceeds the cap and the
-  // existing wait-or-abort path stops the robot instead of leaving. The mutex
-  // is held for the rest of the function so the helpers can read boundary_costmap_.
-  std::unique_lock<std::mutex> boundary_lock(boundary_mutex_, std::defer_lock);
-  ObstacleDeviation::BoundaryGuard guard{};
-  if (config_.confine_deviation_to_zone)
-  {
-    boundary_lock.lock();
-    if (boundary_costmap_ == nullptr)
-    {
-      // Fail-safe: global costmap not received yet — we cannot know where the
-      // zone boundary is, so refuse to deviate blind (skip this tick, same
-      // posture as the TF-missing path).
-      RCLCPP_WARN_THROTTLE(logger_,
-                           *clock_,
-                           5000,
-                           "FTCController: confine_deviation_to_zone but no global costmap "
-                           "received yet — skipping obstacle deviation this tick.");
-      return;
-    }
-    const std::string costmap_frame = costmap_ros_->getGlobalFrameID();
-    try
-    {
-      const auto tf =
-          tf_buffer_->lookupTransform(boundary_frame_, costmap_frame, tf2::TimePointZero);
-      const double yaw = tf2::getYaw(tf.transform.rotation);
-      guard.costmap = boundary_costmap_.get();
-      guard.tx = tf.transform.translation.x;
-      guard.ty = tf.transform.translation.y;
-      guard.cos_yaw = std::cos(yaw);
-      guard.sin_yaw = std::sin(yaw);
-    }
-    catch (const tf2::TransformException& ex)
-    {
-      RCLCPP_WARN_THROTTLE(logger_,
-                           *clock_,
-                           5000,
-                           "FTCController: no transform %s <- %s for boundary guard (%s) — "
-                           "skipping obstacle deviation this tick.",
-                           boundary_frame_.c_str(),
-                           costmap_frame.c_str(),
-                           ex.what());
-      return;
-    }
-  }
-
-  // Zone MASK for the obstacle-DETECTION checks (issue #517) — the same guard,
-  // used in the opposite direction: a lethal LOCAL cell that is ALSO lethal in
-  // the boundary costmap (out-of-zone / keepout hole) is NOT an obstacle. The
-  // path ends chassis_safety_inset inside the boundary and U-turns there, so at
-  // every row end the lookahead footprints reach the hedge the boundary was
-  // recorded along — a real LiDAR return the robot was never going to drive
-  // into. guard.costmap is non-null only when confine_deviation_to_zone is on
-  // AND the global costmap has arrived, so the mask is inert otherwise (old
-  // behaviour). In-zone obstacles are unaffected.
-  const ObstacleDeviation::BoundaryGuard zone_mask =
-      config_.ignore_obstacles_outside_zone ? guard : ObstacleDeviation::BoundaryGuard{};
-
-  // Robot chassis FOOTPRINT (base frame), fetched once per tick when
-  // use_footprint_clearance is on. Passed to the ObstacleDeviation helpers so
-  // they sample the true rectangular body (at true-lethal 254) instead of the
-  // ±half_width swept line (at inscribed 253). Detection uses the raw footprint;
-  // the CLEARANCE search uses a laterally-expanded copy (+obstacle_clearance_
-  // margin) so pass-by room grows without widening detection reach — the exact
-  // split the half-width model expressed via clearanceHalfWidth(). An EMPTY
-  // footprint (feature off, or none published) makes every helper fall back to
-  // the half_width line model, so behaviour is unchanged in that case.
-  ObstacleDeviation::Footprint detect_footprint;
-  ObstacleDeviation::Footprint clearance_footprint;
-  if (config_.use_footprint_clearance)
-  {
-    detect_footprint = costmap_ros_->getRobotFootprint();
-    // Clearance (skirt) search probes only the FRONT of the chassis, then
-    // widens it laterally by the margin — the "less-conservative footprint"
-    // middle ground (spec Part A). Detection keeps the full footprint above.
-    clearance_footprint = ObstacleDeviation::expandFootprintLateral(
-        ObstacleDeviation::clipFootprintFront(detect_footprint,
-                                              config_.obstacle_footprint_front_length_m),
-        std::max(0.0, config_.obstacle_clearance_margin));
-  }
-
-  // The decision to STOP avoiding must be gated on whether the NOMINAL path
-  // (zero deviation) is clear within the lookahead — i.e. has the robot
-  // advanced far enough that the obstacle has left the forward window? It
-  // must NOT be gated on whether the currently-applied offset is clear:
-  // that is trivially true the instant we pick a clearing offset, so the old
-  // code declared "AVOIDANCE complete" ~0.2 s after entering, blended the
-  // offset back to ~0, re-detected the same obstacle, and re-entered — an
-  // endless flap at a tiny ±deviation_step offset (logged as repeated
-  // "entering AVOIDANCE ... at idx=N" / "AVOIDANCE complete" pairs at the
-  // same idx). The robot never offset enough to skirt anything; the
-  // sub-deadband ±step carrot shift just dithered it left-right in place.
-  // Body-aware (footprint, else ±obstacle_body_half_width), NOT just the path
-  // centerline — otherwise an obstacle in the lateral band the chassis hits but
-  // the inscribed-inflation radius misses never flips clear_at_zero false, so
-  // avoidance never engages. No zone guard here: this asks "does the body hit an
-  // obstacle on the nominal line", independent of the mowing-zone boundary —
-  // but the zone MASK applies, so an out-of-zone lethal is not "an obstacle".
-  const bool clear_at_zero =
-      ObstacleDeviation::isPathClearWithDeviation(*costmap_map_,
-                                                  window,
-                                                  0,
-                                                  config_.obstacle_lookahead,
-                                                  0.0,
-                                                  ObstacleDeviation::BoundaryGuard{},
-                                                  config_.obstacle_body_half_width,
-                                                  detect_footprint,
-                                                  zone_mask);
-
-  if (clear_at_zero)
-  {
-    // Nominal path is clear ahead — the wedge (if any) is gone. Cancel any
-    // reverse-escape in progress so it can't leak forward motion into a fresh
-    // block, and hand a full budget to the next genuine wedge.
-    reverse_escape_active_ = false;
-    reverse_distance_done_ = 0.0;
-    if (is_avoiding_)
-    {
-      // The nominal path reads clear — but the obstacle sits at the
-      // lookahead-window edge and the observation_persistence:0 costmap
-      // re-marks it each scan, so this test flickers true/false. Blending the
-      // skirt back at the FIRST clear tick (the old behaviour) caused the
-      // ±step left-right flap: complete → re-enter on the other side, never
-      // growing a deviation big enough to actually go around. HOLD the
-      // committed skirt until the path has stayed clear CONTINUOUSLY for
-      // obstacle_clear_hold_s — i.e. the robot has physically passed the
-      // obstacle — then blend back and finish.
-      if (!avoidance_clear_start_.has_value())
-      {
-        avoidance_clear_start_ = clock_->now();
-      }
-      const double clear_for = (clock_->now() - avoidance_clear_start_.value()).seconds();
-      if (clear_for >= config_.obstacle_clear_hold_s)
-      {
-        target_lateral_deviation_ = 0.0;
-        if (std::abs(lateral_deviation_) < 0.01)
-        {
-          is_avoiding_ = false;
-          avoidance_clear_start_.reset();
-          RCLCPP_INFO(logger_,
-                      "FTCController: AVOIDANCE complete (path clear for %.1fs), back on path.",
-                      clear_for);
-        }
-      }
-      // else: keep target_lateral_deviation_ at its committed value — hold the
-      // skirt through the flicker; do NOT zero it yet.
-    }
-    else
-    {
-      // Not avoiding, but possibly WAITING (both-sides-blocked / needs-more-
-      // than-max, set by waitOrThrowForObstacle below). Same window-edge
-      // flicker risk as the is_avoiding_ branch above — the observation_
-      // persistence:0 costmap can transiently miss the obstacle cell for one
-      // tick. Require a sustained clear (obstacle_clear_hold_s, same field as
-      // the avoidance case) before releasing the wait; otherwise a single-
-      // tick flicker falls through to the obstacle_waiting_ clear below and
-      // resets obstacle_wait_start_, deferring the abort indefinitely.
-      if (obstacle_waiting_)
-      {
-        if (!avoidance_clear_start_.has_value())
-        {
-          avoidance_clear_start_ = clock_->now();
-        }
-        const double clear_for = (clock_->now() - avoidance_clear_start_.value()).seconds();
-        if (clear_for < config_.obstacle_clear_hold_s)
-        {
-          return;  // still holding zero velocity via obstacle_waiting_
-        }
-        avoidance_clear_start_.reset();
-      }
-      // Not avoiding and the path is clear: nominal line tracking.
-      target_lateral_deviation_ = 0.0;
-    }
+    angle_error_ = turn;
+    angle_error_raw_prev_ = std::numeric_limits<double>::quiet_NaN();
+    checked_corner_turn_ = WrapPivotAngle(turn);  // old output-bound arithmetic
   }
   else
   {
-    // Obstacle (re)appeared on the nominal path — still committed. Cancel any
-    // pending clear-hold so a brief clear gap between scans doesn't count
-    // toward completion (the skirt holds until a SUSTAINED clear).
-    avoidance_clear_start_.reset();
-    // Obstacle present on the nominal path within the lookahead. Commit to a
-    // deviation that keeps the OFFSET path clear and HOLD it until the robot
-    // has passed the obstacle (clear_at_zero becomes true). The deviation is
-    // monotonically non-decreasing while the obstacle remains — we never
-    // reduce it toward the path here, which is what stopped the flap.
-    if (!is_avoiding_)
-    {
-      const int obs_idx =
-          ObstacleDeviation::findFirstObstacleIndex(*costmap_map_,
-                                                    window,
-                                                    0,
-                                                    config_.obstacle_lookahead,
-                                                    config_.obstacle_body_half_width,
-                                                    detect_footprint,
-                                                    zone_mask);
-      if (obs_idx < 0)
-      {
-        // Footprint collision but no path-pose hit (e.g. inflated cell next
-        // to robot from a transient scan return) — nothing to deviate around.
-        return;
-      }
-      // Cul-de-sac guard (spec Part A): only skirt an obstacle whose FAR edge is
-      // visible inside the lookahead. If the obstacle stays blocked to the end of
-      // the window (a wall / pocket), skirting sideways boxes the robot in — the
-      // exact wedge this spec targets. Refuse the skirt and hand off to the
-      // bounded reverse-escape / wait-or-abort path; the coverage detour-and-
-      // continue net (decideDetour) then routes a blade-off transit around it.
-      if (config_.require_clear_exit &&
-          !ObstacleDeviation::hasClearExit(*costmap_map_,
-                                           window,
-                                           0,
-                                           config_.obstacle_lookahead,
-                                           config_.obstacle_body_half_width,
-                                           detect_footprint,
-                                           zone_mask))
-      {
-        if (reverseEscapeOrWait("no clear exit past obstacle — refusing to skirt into a pocket",
-                                detect_footprint,
-                                dt))
-        {
-          return;
-        }
-        // Wait window elapsed without the far edge appearing — throw to abort the
-        // strip (waitOrThrowForObstacle throws once past the timeout), letting the
-        // BT escalate to the coverage detour. Returning here would re-enter this
-        // same branch every tick. reverseEscapeOrWait only returns false after it
-        // has thrown, so this line is unreachable, but keep the return for safety.
-        return;
-      }
-      // Side choice is a CLEARANCE question ("which side has room for the
-      // body plus margin to pass"), so it uses the widened footprint (or
-      // half-width) — not the bare detection body used by findFirstObstacleIndex
-      // above.
-      target_lateral_deviation_ =
-          ObstacleDeviation::chooseDeviationSide(*costmap_map_,
-                                                 window[static_cast<std::size_t>(obs_idx)],
-                                                 config_.max_lateral_deviation,
-                                                 config_.deviation_step,
-                                                 guard,
-                                                 clearanceHalfWidth(),
-                                                 clearance_footprint);
-      if (target_lateral_deviation_ == 0.0)
-      {
-        // Both sides blocked at the obstacle pose. Before bailing, try a
-        // bounded straight reverse-escape (rear footprint permitting), then
-        // fall back to holding a wait window so transient costmap state (LIDAR
-        // noise, a person crossing the path, inflation around the dock not yet
-        // cleared by post-undock observations) can clear without burning a BT
-        // retry.
-        if (reverseEscapeOrWait("obstacle blocks both sides, cannot skirt", detect_footprint, dt))
-        {
-          return;
-        }
-      }
-      is_avoiding_ = true;
-      // Latch the chosen side for the whole episode. target is guaranteed
-      // nonzero here (the both-sides-blocked path above either waits and
-      // returns or throws, so we never reach this with target == 0).
-      avoid_sign_ = (target_lateral_deviation_ >= 0.0) ? 1.0 : -1.0;
-      // Do NOT clear obstacle_wait_start_/obstacle_waiting_ here. Finding a
-      // candidate side only means we skip the both-sides-blocked wait call
-      // below (line ~1659 above) — growDeviationUntilClear (below) can still
-      // reject this same candidate for exceeding max_lateral_deviation and
-      // re-enter waitOrThrowForObstacle. Clearing the clock here first would
-      // hand that second call a fresh 5s window every time chooseDeviationSide
-      // flip-flops between "found a side" and "both sides blocked" near a
-      // marginal gap — silently deferring the abort indefinitely (field:
-      // observed ~40s stall, cmd_vel pinned at zero, vs. the intended 5s cap).
-      // The wait state is cleared once, below, only after a candidate has
-      // genuinely passed the max_lateral_deviation check.
-      RCLCPP_INFO(logger_,
-                  "FTCController: entering AVOIDANCE (target_dev=%.2fm at idx=%d)",
-                  target_lateral_deviation_,
-                  static_cast<int>(start_idx) + obs_idx);
-    }
-
-    // Floor the SEARCH START to min_lateral_deviation. growDeviationUntilClear
-    // now samples the full chassis width (±obstacle_body_half_width per pose),
-    // so a one-step offset can no longer "clear" the centerline while the body
-    // still overlaps the obstacle. This floor is retained as a secondary guard:
-    // it makes AVOIDANCE commit to a real, human-visible skirt (≥ a body
-    // half-width + margin) rather than a sub-deadband 5 cm carrot nudge, and it
-    // gives margin beyond the exact body edge. grow still increases past min (or
-    // reports > max) if min itself is blocked — so this never forces the carrot
-    // into an obstacle the way a blind post-grow floor would, since clearance is
-    // not monotonic in the offset.
-    double dev_init = target_lateral_deviation_;
-    if (config_.min_lateral_deviation > 0.0 && std::abs(dev_init) < config_.min_lateral_deviation)
-    {
-      // Use the LATCHED avoidance side, not the sign of dev_init: a transient
-      // clear_at_zero tick can leave dev_init == 0 mid-episode, and deriving
-      // the sign from it would flip the skirt onto the blocked side. Clamp
-      // the floor to max so a min > max misconfig can't make grow start past
-      // the cap (which would abort the strip on every obstacle).
-      const double floor_mag =
-          std::min(config_.min_lateral_deviation, config_.max_lateral_deviation);
-      dev_init = avoid_sign_ * floor_mag;
-    }
-
-    // Grow the deviation until the offset path is clear (keeps current side).
-    target_lateral_deviation_ =
-        ObstacleDeviation::growDeviationUntilClear(*costmap_map_,
-                                                   window,
-                                                   0,
-                                                   config_.obstacle_lookahead,
-                                                   dev_init,
-                                                   config_.max_lateral_deviation,
-                                                   config_.deviation_step,
-                                                   guard,
-                                                   clearanceHalfWidth(),
-                                                   clearance_footprint);
-
-    if (std::abs(target_lateral_deviation_) > config_.max_lateral_deviation)
-    {
-      // Same reverse-escape-then-wait as the both-sides-blocked case. If the
-      // obstacle is transient, the next tick will pull target_dev back
-      // under the cap and we resume cleanly.
-      if (reverseEscapeOrWait("lateral deviation needed > max_lateral_deviation",
-                              detect_footprint,
-                              dt))
-      {
-        return;
-      }
-    }
+    checked_corner_turn_ = turn;
   }
-
-  // Path is now followable inside the deviation cap — we are not wedged. Clear
-  // any pending wait / reverse-escape state so the next blockage starts its own
-  // fresh wait window and full reverse budget.
-  if (obstacle_waiting_)
-  {
-    RCLCPP_INFO(logger_, "FTCController: obstacle cleared, resuming after wait.");
-    obstacle_waiting_ = false;
-    obstacle_wait_start_.reset();
-  }
-  reverse_escape_active_ = false;
-  reverse_distance_done_ = 0.0;
-
-  // Step 2: slew lateral_deviation_ toward target_lateral_deviation_ at the
-  // configured blend rate (m/s of lateral shift).
-  const double max_step = config_.deviation_blend_rate * dt;
-  const double delta = target_lateral_deviation_ - lateral_deviation_;
-  lateral_deviation_ += std::clamp(delta, -max_step, max_step);
-}
-
-void FTCController::applyLateralDeviationToCarrot()
-{
-  if (lateral_deviation_ == 0.0)
-  {
-    return;
-  }
-  // Shift the carrot's translation in its own y-axis (left of heading).
-  const Eigen::Vector3d lateral(0.0, lateral_deviation_, 0.0);
-  current_control_point_.translation() += current_control_point_.linear() * lateral;
-}
-
-void FTCController::debugObstacle(
-    visualization_msgs::msg::Marker& marker, double x, double y, unsigned char cost, int max_ids)
-{
-  if (marker.points.empty())
-  {
-    marker.header.frame_id = costmap_ros_->getGlobalFrameID();
-    marker.header.stamp = clock_->now();
-    marker.action = visualization_msgs::msg::Marker::ADD;
-    marker.pose.orientation.w = 1.0;
-    marker.type = visualization_msgs::msg::Marker::POINTS;
-    marker.scale.x = 0.2;
-    marker.scale.y = 0.2;
-  }
-
-  marker.id = static_cast<int>(marker.points.size()) + 1;
-
-  if (cost < 127u)
-  {
-    marker.color.g = 1.0f;
-    marker.color.r = 0.0f;
-  }
-  else if (cost < 255u)
-  {
-    marker.color.r = 1.0f;
-    marker.color.g = 0.0f;
-  }
-  marker.color.a = 1.0f;
-
-  geometry_msgs::msg::Point p;
-  costmap_map_->mapToWorld(static_cast<unsigned int>(x), static_cast<unsigned int>(y), p.x, p.y);
-  p.z = 0.0;
-  marker.points.push_back(p);
-
-  if (static_cast<int>(marker.points.size()) >= max_ids || cost > 0u)
-  {
-    obstacle_marker_pub_->publish(marker);
-    marker.points.clear();
-  }
+  checked_corner_geometry_ = std::move(geometry);
+  return true;
 }
 
 // ── Oscillation detection ─────────────────────────────────────────────────────
+
+void FTCController::noteRotationHold(const std::string& reason)
+{
+  if (reason != rotation_hold_reason_)
+  {
+    RCLCPP_WARN(logger_, "FTCController: rotation held — %s.", reason.c_str());
+  }
+  rotation_hold_reason_ = reason;
+}
+
+void FTCController::resetOscillation()
+{
+  {
+    std::lock_guard<std::mutex> fd_lock(failure_detector_mutex_);
+    failure_detector_.clear();
+  }
+  oscillation_detected_ = false;
+  oscillation_warning_ = false;
+  time_last_oscillation_ = clock_->now();
+}
 
 bool FTCController::checkOscillation(const geometry_msgs::msg::TwistStamped& cmd_vel)
 {

@@ -118,6 +118,10 @@ void MapServerNode::check_boundary_violation(double x, double y)
   lethal_msg.data = classification.lethal;
   lethal_boundary_violation_pub_->publish(lethal_msg);
 
+  std_msgs::msg::Bool outside_msg;
+  outside_msg.data = !inside_any;
+  outside_area_pub_->publish(outside_msg);
+
   // Only escalate logging when the blade is actively running. When the blade
   // is off the robot is either idle on the dock or transiting between areas —
   // both states legitimately place the robot outside any defined polygon, so
@@ -272,9 +276,9 @@ void MapServerNode::on_get_recovery_point(
 bool MapServerNode::apply_promoted_obstacle(size_t area_index,
                                             const geometry_msgs::msg::Polygon& polygon,
                                             const std::string& name,
-                                            uint8_t source,
-                                            bool pending)
+                                            uint8_t source)
 {
+  std::lock_guard<std::recursive_mutex> state_lock(areas_state_mutex_);
   // Validate + mutate areas_/obstacle_polygons_ under map_mutex_, then
   // release before calling apply_area_classifications (which locks
   // itself). This avoids both deadlock and a long-held mutex during
@@ -296,7 +300,10 @@ bool MapServerNode::apply_promoted_obstacle(size_t area_index,
     // near-identical centroid already exists — a true no-op (no reclassify, no
     // replan trigger). One promote → exactly one permanent obstacle.
     if (has_duplicate_obstacle(obstacle_polygons_, polygon, kObstacleDedupEpsilonM) ||
-        has_duplicate_obstacle_entry(areas_[area_index].obstacles, polygon, kObstacleDedupEpsilonM))
+        has_duplicate_obstacle_entry(areas_[area_index].obstacles,
+                                     polygon,
+                                     kObstacleDedupEpsilonM,
+                                     /*include_pending=*/false))
     {
       const auto c = polygon_centroid(polygon);
       RCLCPP_INFO(get_logger(),
@@ -306,7 +313,7 @@ bool MapServerNode::apply_promoted_obstacle(size_t area_index,
       return true;
     }
 
-    areas_[area_index].obstacles.push_back(make_obstacle_entry(polygon, name, source, pending));
+    areas_[area_index].obstacles.push_back(make_obstacle_entry(polygon, name, source, false));
     obstacle_polygons_.push_back(polygon);
     masks_dirty_ = true;
   }

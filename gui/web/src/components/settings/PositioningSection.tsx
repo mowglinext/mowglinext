@@ -1,3 +1,5 @@
+import {NumberWithAddon} from '../inputs/NumberWithAddon';
+import {useAsyncHandler} from "../../hooks/useAsyncHandler";
 import React, { useState } from "react";
 import { Alert, App, Button, Card, Col, Form, InputNumber, Row, Select, Space, Switch, Typography } from "antd";
 import { GlobalOutlined, SettingOutlined } from "@ant-design/icons";
@@ -7,6 +9,7 @@ import { useGnssStatus } from "../../hooks/useGnssStatus.ts";
 import { deriveGpsStatus, gnssReceiverLabel } from "../../utils/gpsStatus.ts";
 import { GnssLiveStatusSummaryCard } from "../gnss/GnssLiveStatusSummaryCard.tsx";
 import {
+    type GnssSelectFieldOption,
     GNSS_BAUD_OPTIONS,
     GNSS_ACTION_SETTINGS_KEYS,
     GNSS_PROFILE_OPTIONS,
@@ -21,18 +24,21 @@ import { GnssSignalProfileHelp } from "./GnssSignalProfileHelp.tsx";
 import { UniversalGnssAdvancedSettings } from "./UniversalGnssAdvancedSettings.tsx";
 import { GnssReceiverActionsCard } from "./GnssReceiverActionsCard.tsx";
 import { GnssSerialDeviceConfigField } from "./GnssSerialDeviceConfigField.tsx";
+import type {SettingsValues} from "../../types/settings.generated";
+import {isJsonObject} from "../../utils/json";
+import {requestErrorMessage} from "../../utils/errors";
 
 const { Text, Paragraph } = Typography;
 
 type Props = {
-    values: Record<string, any>;
-    onChange: (key: string, value: any) => void;
+    values: SettingsValues;
+    onChange: (key: string, value: string | number | null) => void;
     isDirty: boolean;
     saving: boolean;
     gpsRestarting: boolean;
     onSave: () => void | Promise<void>;
     onSaveAndRestartGps: () => void | Promise<void>;
-    onPersistGnssSettings: (settings: Record<string, any>) => Promise<boolean>;
+    onPersistGnssSettings: (settings: SettingsValues) => Promise<boolean>;
 };
 
 export const PositioningSection: React.FC<Props> = ({
@@ -45,6 +51,7 @@ export const PositioningSection: React.FC<Props> = ({
     onSaveAndRestartGps,
     onPersistGnssSettings,
 }) => {
+    const asyncHandler = useAsyncHandler();
     const { t } = useTranslation();
     const guiApi = useApi();
     const { notification } = App.useApp();
@@ -64,28 +71,30 @@ export const PositioningSection: React.FC<Props> = ({
         setDatumLoading(true);
         try {
             const res = await guiApi.mowglinext.callCreate("set_datum", {});
-            if (res.error) throw new Error(res.error.error);
-            const msg: string = (res.data as any)?.message ?? "";
-            const parts = msg.split(",");
-            if (parts.length === 2) {
-                onChange("datum_lat", parseFloat(parts[0]));
-                onChange("datum_lon", parseFloat(parts[1]));
-                notification.success({ message: t("settingsPositioning.datumSetFromGps") });
-            }
-        } catch (e: any) {
-            notification.error({ message: t("settingsPositioning.datumGpsFailed"), description: e.message });
+            if (!res.ok || res.error) throw new Error(requestErrorMessage(res) ?? t("settingsPositioning.datumGpsFailed"));
+            const raw: unknown = res.data;
+            if (!isJsonObject(raw) || typeof raw.message !== 'string' || 'error' in raw
+                || ('success' in raw && raw.success !== true)) throw new Error(t("settingsPositioning.datumGpsFailed"));
+            const parts = raw.message.split(',');
+            // The producer sends decimal latitude/longitude, not arbitrary parseFloat prefixes.
+            const decimal = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+            if (parts.length !== 2 || !parts.every(part => decimal.test(part.trim()))
+                || parts.some(part => Number(part) === 0 && /[1-9]/.test(part.split(/[eE]/)[0]))) throw new Error(t("settingsPositioning.datumGpsFailed"));
+            const lat = Number(parts[0]);
+            const lon = Number(parts[1]);
+            if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) throw new Error(t("settingsPositioning.datumGpsFailed"));
+            onChange("datum_lat", lat);
+            onChange("datum_lon", lon);
+            notification.success({ message: t("settingsPositioning.datumSetFromGps") });
+        } catch (e) {
+            notification.error({ message: t("settingsPositioning.datumGpsFailed"), description: requestErrorMessage(e) ?? t("diagnosticsPage.unknownError") });
         } finally {
             setDatumLoading(false);
         }
     };
 
     const persistCurrentGnssSettings = async () => {
-        const partial: Record<string, any> = {};
-        for (const key of GNSS_ACTION_SETTINGS_KEYS) {
-            if (Object.prototype.hasOwnProperty.call(values, key)) {
-                partial[key] = values[key];
-            }
-        }
+        const partial: SettingsValues = pickGnssActionSettings(values);
         return onPersistGnssSettings(partial);
     };
     const handleBaudChange = (v: number) => {
@@ -134,7 +143,7 @@ export const PositioningSection: React.FC<Props> = ({
                                     size="small"
                                     type="link"
                                     loading={datumLoading}
-                                    onClick={setDatumFromGps}
+                                    onClick={asyncHandler(setDatumFromGps)}
                                     style={{ fontSize: 12, padding: 0 }}
                                 >
                                     {t("settingsPositioning.useCurrentGpsPosition")}
@@ -175,7 +184,7 @@ export const PositioningSection: React.FC<Props> = ({
                                 tooltip={t("settingsPositioning.signalProfileTooltip")}
                                 extra={<GnssSignalProfileHelp selectedProfile={selectedSignalProfile} />}
                             >
-                                <Select
+                                <Select<string, GnssSelectFieldOption>
                                     value={selectedSignalProfile}
                                     onChange={(value) => onChange("gnss_signal_profile", value)}
                                     options={GNSS_SIGNAL_PROFILE_OPTIONS.map((option) => ({
@@ -243,7 +252,7 @@ export const PositioningSection: React.FC<Props> = ({
                             <Row gutter={[16, 0]}>
                                 <Col xs={24} sm={12}>
                                     <Form.Item label={t("settingsPositioning.receiverProfileLabel")} tooltip={t("settingsPositioning.receiverProfileTooltip")}>
-                                        <Select
+                                        <Select<string>
                                             value={normalizeGnssProfile(values.gnss_profile)}
                                             onChange={(value) => onChange("gnss_profile", value)}
                                             options={GNSS_PROFILE_OPTIONS.map((option) => ({
@@ -298,7 +307,7 @@ export const PositioningSection: React.FC<Props> = ({
                                             min={0}
                                             step={1}
                                             style={{ width: "100%" }}
-                                            addonAfter="s"
+                                            after="s"
                                         />
                                     </Form.Item>
                                 </Col>
@@ -310,7 +319,7 @@ export const PositioningSection: React.FC<Props> = ({
                                             min={1}
                                             step={1}
                                             style={{ width: "100%" }}
-                                            addonAfter="s"
+                                            after="s"
                                         />
                                     </Form.Item>
                                 </Col>

@@ -40,6 +40,7 @@
 #include <tf2_ros/transform_listener.hpp>
 
 #include "fusion_graph/dr_slip_veto.hpp"
+#include "fusion_graph/dr_stationary.hpp"
 #include "fusion_graph/graph_manager.hpp"
 #include "fusion_graph/lidar_anchor_odom.hpp"
 #include "fusion_graph/lidar_anchor_shadow_stats.hpp"
@@ -53,6 +54,7 @@
 #include <Eigen/Core>
 #include <diagnostic_msgs/msg/diagnostic_array.hpp>
 #include <mowgli_interfaces/gnss_observation_freshness.hpp>
+#include <mowgli_interfaces/msg/gnss_fusion_update.hpp>
 #include <mowgli_interfaces/msg/high_level_status.hpp>
 #include <mowgli_interfaces/msg/status.hpp>
 #include <sophus/se2.hpp>
@@ -74,6 +76,8 @@ public:
   ~FusionGraphNode() override;
 
 private:
+  friend struct FusionGraphNodeTestAccess;
+  friend class FusionGraphNodeInputTest;
   // ── Construction helpers ───────────────────────────────────────────
   // The constructor is split into two methods (defined in
   // fusion_graph_node_setup_params.cpp / _setup_comms.cpp) so each
@@ -84,6 +88,7 @@ private:
   void SetupCommunications(double node_period_s);
 
   // ── Callbacks ──────────────────────────────────────────────────────
+  void ObserveMotionClockEpoch();
   void OnWheelOdom(nav_msgs::msg::Odometry::ConstSharedPtr msg);
   void OnImu(sensor_msgs::msg::Imu::ConstSharedPtr msg);
   void OnGnss(sensor_msgs::msg::NavSatFix::ConstSharedPtr msg);
@@ -126,6 +131,12 @@ private:
 
   // Publish TF map->odom and /odometry/filtered_map.
   void PublishOutputs(const TickOutput& out);
+  void SynchronizeSupportEpoch();
+  void RememberSupportFix(uint64_t token, const sensor_msgs::msg::NavSatFix& fix);
+  void PublishSupportLocked();
+  // Caller holds tf_state_mu_; uses captured source-clock time, never callback age.
+  bool MotionPublicationAllowedLocked(int64_t now_ns, int64_t target_ns);
+  void RecordSupportOdom(const TickOutput& out, const builtin_interfaces::msg::Time& stamp);
   // Dedicated-thread TF broadcast loop (see tf_broadcast_rate_hz_).
   void TfBroadcastLoop();
   // Publishes /odometry/filtered + odom→base_footprint TF from the
@@ -167,6 +178,9 @@ private:
   // Most recent wheel timestamp (for accumulator dt).
   std::optional<rclcpp::Time> last_wheel_stamp_;
   std::optional<rclcpp::Time> last_imu_stamp_;
+  // Source reordering is not a clock reset. Observe ROS clock epochs separately
+  // so a late sample cannot move either integration baseline backwards.
+  std::optional<rclcpp::Time> last_motion_callback_clock_;
 
   // ── Local-frame dead reckoning ──────────────────────────────────
   // odom→base_footprint TF + /odometry/filtered. Wheel vx + gyro_z
@@ -222,6 +236,12 @@ private:
   // ticks_per_meter, wheel_track or aggregation window can re-floor them.
   double dr_slip_gyro_max_rad_per_s_ = kDrSlipGyroMaxDefaultRadPerS;
   double dr_slip_wheel_min_rad_per_s_ = kDrSlipWheelMinDefaultRadPerS;
+  // Dead-reckoning stationary hold (dr_stationary.hpp). The graph snaps a
+  // truly-stationary node's dθ to 0; dead reckoning integrated the raw gyro
+  // regardless, so a parked robot's odom→base yaw drifted and was pulled back
+  // at every stationary node (sawtooth). Same thresholds as the graph, in
+  // rate form (per-tick thresholds / kTunedNodePeriodS).
+  DrStationaryThresholds dr_stationary_;
 
   // GPS antenna radial offset from base_link, hypot(lever_arm_x,
   // lever_arm_y). Used by the RTK wrong-fix gate in OnGnss to
@@ -253,15 +273,19 @@ private:
   // map-vs-odom offset at the moment of the last graph node, namely
   //   T_map_odom = node_pose × inv(dr_at_node)
   // Re-broadcast at OnTimer rate (so the TF buffer stays fresh) but
-  // recomputed only when a new node lands. Then
+  // recaptured only when a new node lands. A same-node estimate revision
+  // left-multiplies the anchor by X_new × inv(X_previous), preserving this
+  // node-to-current DR relationship even across odom rebases. Then
   //   map→base = T_map_odom × odom→base[NOW]
   // correctly extrapolates the last-node pose through current odom
   // integration, and /odometry/filtered_map publishes the same
   // extrapolated pose.
   gtsam::Pose2 t_map_odom_anchor_{0.0, 0.0, 0.0};
   uint64_t last_anchored_node_index_ = std::numeric_limits<uint64_t>::max();
+  uint64_t last_anchored_estimate_revision_ = 0;
+  gtsam::Pose2 last_anchored_graph_pose_;
   // Atomic: flipped to false from several executor-thread sites
-  // (ForceAnchor / Initialize / clear paths) and read by the TF
+  // (explicit seed / Initialize / clear paths) and read by the TF
   // broadcast thread. The anchor VALUE is only ever written together
   // with valid=true under tf_state_mu_ (OnTimer capture site), so a
   // reader holding the mutex always sees a coherent {value, valid}
@@ -315,15 +339,6 @@ private:
   // origin onto the robot (dr_x/y→0, heading kept) and shift the anchor so
   // map→base is unchanged — keeping the lever arm small. 0 = disabled.
   double odom_rebase_dist_m_ = 0.0;
-  // Set by OnTimer at a re-base; SlewPublishedAnchor snaps the published
-  // anchor to the (coordinated) new target so map→base stays continuous
-  // across the reset instead of the slew ramping it.
-  std::atomic<bool> force_pub_resync_{false};
-
-  // Advance t_map_odom_pub_ toward the raw target anchor by at most
-  // anchor_max_{lin,ang}_slew over dt; snap on relocalization-scale jumps.
-  // Returns the anchor to broadcast. Single-writer per run mode.
-  gtsam::Pose2 SlewPublishedAnchor(const gtsam::Pose2& target, bool anchor_valid, double dt);
 
   // Latched seeds for initialization.
   std::optional<gtsam::Vector2> seed_xy_;  // from latest GPS
@@ -543,6 +558,31 @@ private:
   // Set tf_broadcast_rate_hz <= 0 to disable the thread and fall
   // back to inline OnTimer publishing.
   std::mutex tf_state_mu_;
+  MotionInputSupport motion_support_;
+  bool motion_loss_reported_ = false;
+  std::atomic<uint64_t> motion_clock_epoch_{0};
+  uint64_t motion_callback_epoch_ = 0;
+  rclcpp::JumpHandler::SharedPtr motion_clock_jump_handler_;
+  struct SupportOdom
+  {
+    TickOutput snapshot;
+    builtin_interfaces::msg::Time stamp;
+  };
+  struct SupportTf
+  {
+    uint64_t epoch;
+    uint64_t revision;
+    builtin_interfaces::msg::Time stamp;
+  };
+  std::optional<TickOutput> support_anchor_snapshot_;
+  std::optional<SupportOdom> support_odom_;
+  std::optional<SupportTf> support_tf_;
+  std::deque<std::pair<uint64_t, sensor_msgs::msg::NavSatFix>> support_pending_fixes_;
+  std::optional<std::pair<uint64_t, sensor_msgs::msg::NavSatFix>> support_applied_fix_;
+  uint64_t support_epoch_ = std::numeric_limits<uint64_t>::max();
+  uint64_t next_ingestion_token_ = 0;
+  std::optional<int64_t> support_last_ros_time_ns_;
+  std::string producer_incarnation_;
   double tf_broadcast_rate_hz_ = 20.0;
   std::thread tf_thread_;
   std::atomic<bool> tf_thread_stop_{false};
@@ -569,6 +609,7 @@ private:
   std::string graph_save_prefix_;
   // Publishers.
   rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr pub_odom_;
+  rclcpp::Publisher<mowgli_interfaces::msg::GnssFusionUpdate>::SharedPtr pub_gnss_update_;
   // /odometry/filtered — local-frame dead reckoning (REP-105 odom),
   // replaces what ekf_odom_node used to publish. Same topic name so
   // Nav2 / GUI consumers need no rewiring.
@@ -601,7 +642,6 @@ private:
 
   // Memory + compute bounding parameters.
   uint64_t isam2_rebase_every_nodes_ = 2000;
-  uint64_t last_rebase_index_ = 0;
 
   // Auto-checkpoint state.
   bool auto_save_enabled_ = true;

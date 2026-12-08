@@ -26,17 +26,22 @@
  *   ~/status        mowgli_interfaces/msg/Status
  *   ~/emergency     mowgli_interfaces/msg/Emergency
  *   ~/power         mowgli_interfaces/msg/Power
+ *   ~/cmd_vel_applied geometry_msgs/msg/TwistStamped (command encoded for STM32)
  *   ~/imu/data_raw  sensor_msgs/msg/Imu
  *   ~/wheel_odom    nav_msgs/msg/Odometry
  *   ~/dock_heading  sensor_msgs/msg/Imu  (dock yaw while charging, remapped → /gnss/heading)
  *   /battery_state  sensor_msgs/msg/BatteryState  (for opennav_docking)
  *
  * Subscribed topics:
- *   ~/cmd_vel      geometry_msgs/msg/Twist  → LlCmdVel packet to STM32
+ *   ~/cmd_vel      geometry_msgs/msg/TwistStamped → slew limit → LlCmdVel packet to STM32
  *
  * Services:
  *   ~/mower_control  mowgli_interfaces/srv/MowerControl
  *   ~/emergency_stop mowgli_interfaces/srv/EmergencyStop
+ *   ~/reboot_board    std_srvs/srv/Trigger
+ *   ~/set_firmware_debug std_srvs/srv/SetBool
+ *   ~/clear_dig_escalation std_srvs/srv/Trigger  (operator clear, or acknowledgement with
+ * probation close to the spot — see dig_escalation.hpp)
  *
  * Parameters:
  *   serial_port      (string,  default "/dev/mowgli")
@@ -44,8 +49,12 @@
  *   heartbeat_rate   (double,  default 4.0 Hz  → 250 ms period)
  *   publish_rate     (double,  default 100.0 Hz → 10 ms period)
  *   high_level_rate  (double,  default 2.0 Hz   → 500 ms period)
+ *   cmd_vel_{linear,angular}_{accel,decel}_limit (double, startup-only)
+ *   deadband_pwm     (double,  default 40.0 PWM, startup-only — motor stiction
+ *                     estimate the wheel_pid_* set must be able to bridge)
  */
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -53,22 +62,36 @@
 #include <fstream>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <random>
 #include <sstream>
 #include <string>
 #include <vector>
 
 #include "geometry_msgs/msg/pose_with_covariance_stamped.hpp"
 #include "geometry_msgs/msg/twist_stamped.hpp"
+#include "mowgli_hardware/battery_state_semantics.hpp"
 #include "mowgli_hardware/blade_gate.hpp"
+#include "mowgli_hardware/blade_reassert.hpp"
+#include "mowgli_hardware/blade_telemetry.hpp"
 #include "mowgli_hardware/clock_fit.hpp"
+#include "mowgli_hardware/cmd_vel_slew.hpp"
+#include "mowgli_hardware/cmd_vel_validation.hpp"
 #include "mowgli_hardware/dig_detector.hpp"
+#include "mowgli_hardware/dig_escalation.hpp"
+#include "mowgli_hardware/drive_gain_sanity.hpp"
+#include "mowgli_hardware/firmware_interlock.hpp"
+#include "mowgli_hardware/firmware_param_store_reset_gate.hpp"
+#include "mowgli_hardware/firmware_params.hpp"
 #include "mowgli_hardware/gnss_hardware_status.hpp"
 #include "mowgli_hardware/imu_liveness.hpp"
 #include "mowgli_hardware/ll_datatypes.hpp"
 #include "mowgli_hardware/odometry_publisher.hpp"
 #include "mowgli_hardware/packet_handler.hpp"
 #include "mowgli_hardware/serial_port.hpp"
+#include "mowgli_hardware/timer_period.hpp"
+#include "mowgli_interfaces/update_maintenance.hpp"
 
 // High-level mode constants — must match HighLevelStatus.msg and the
 // HL_MODE_* defines in firmware/mowgli_protocol.h. Declared locally to
@@ -78,6 +101,8 @@ static constexpr uint8_t HL_MODE_IDLE = 1u;  ///< Docked or between missions
 static constexpr uint8_t HL_MODE_AUTONOMOUS = 2u;  ///< Autonomous mowing
 static constexpr uint8_t HL_MODE_RECORDING = 3u;  ///< Area recording
 static constexpr uint8_t HL_MODE_MANUAL_MOWING = 4u;  ///< Manual teleop with blade
+static_assert(mowgli_hardware::kInterlockHighLevelMode == HL_MODE_IDLE,
+              "the firmware interlock must hold the board in IDLE");
 static constexpr double kMinRuntimeTicksPerMeter = 50.0;
 static constexpr double kMaxRuntimeTicksPerMeter = 5000.0;
 static constexpr double kMinRuntimePwmPerMps = 50.0;
@@ -90,6 +115,14 @@ static constexpr double kMinRuntimeWheelKd = 0.0;
 static constexpr double kMaxRuntimeWheelKd = 500.0;
 static constexpr double kMinRuntimeWheelIntegralLimit = 0.0;
 static constexpr double kMaxRuntimeWheelIntegralLimit = 255.0;
+// Template defaults for the firmware wheel PI (mowgli_bringup
+// config/mowgli_robot.yaml, field-validated 2026-09-15). Must stay in lockstep
+// with the template and mowgli.launch.py — guarded by
+// mowgli_bringup/test/test_drive_pid_defaults.py, which regexes these lines.
+static constexpr double kTemplateWheelPidKp = 10.0;
+static constexpr double kTemplateWheelPidKi = 2000.0;
+static constexpr double kTemplateWheelPidKd = 0.0;
+static constexpr double kTemplateWheelPidIntegralLimit = 45.0;
 // Firmware gyro yaw-rate loop (Option C) — mirrors the firmware's own
 // pid_constrain() ranges (Firmware-2, task #33 report) so an out-of-range
 // host value is rejected here instead of being silently re-clamped on the
@@ -122,8 +155,10 @@ static const char* high_level_mode_name(const uint8_t mode)
 
 #include "mowgli_interfaces/gnss_observation_freshness.hpp"
 #include "mowgli_interfaces/gnss_status_utils.hpp"
+#include "mowgli_interfaces/msg/absolute_pose.hpp"
 #include "mowgli_interfaces/msg/dig_event.hpp"
 #include "mowgli_interfaces/msg/emergency.hpp"
+#include "mowgli_interfaces/msg/firmware_params.hpp"
 #include "mowgli_interfaces/msg/gnss_status.hpp"
 #include "mowgli_interfaces/msg/high_level_status.hpp"
 #include "mowgli_interfaces/msg/power.hpp"
@@ -139,6 +174,7 @@ static const char* high_level_mode_name(const uint8_t mode)
 #include "sensor_msgs/msg/imu.hpp"
 #include "sensor_msgs/msg/magnetic_field.hpp"
 #include "sensor_msgs/msg/nav_sat_fix.hpp"
+#include "std_msgs/msg/bool.hpp"
 #include "std_msgs/msg/header.hpp"
 #include "std_srvs/srv/set_bool.hpp"
 #include "std_srvs/srv/trigger.hpp"
@@ -307,6 +343,7 @@ public:
       : Node("hardware_bridge", options), odometry_publisher_(*this)
   {
     declare_parameters();
+    validate_startup_parameters();
     create_publishers();
     create_subscribers();
     create_services();
@@ -325,6 +362,7 @@ public:
   ~HardwareBridgeNode() override = default;
 
 private:
+  friend struct HardwareBridgeBladeStatusTestPeer;
   // ---------------------------------------------------------------------------
   // Initialisation helpers
   // ---------------------------------------------------------------------------
@@ -333,8 +371,33 @@ private:
   {
     serial_port_path_ = declare_parameter<std::string>("serial_port", "/dev/mowgli");
     baud_rate_ = declare_parameter<int>("baud_rate", 115200);
-    heartbeat_rate_ = declare_parameter<double>("heartbeat_rate", 4.0);
-    publish_rate_ = declare_parameter<double>("publish_rate", 100.0);
+    // These values are consumed only while constructing the timers and
+    // kinematics, so ROS must reject runtime updates. Invalid startup values
+    // are checked explicitly below; descriptors cannot express finite-only or
+    // an open strictly-positive interval without a misleading pseudo-bound.
+    auto startup_double = [this](const std::string& name,
+                                 double default_val,
+                                 const std::string& description) -> double
+    {
+      rcl_interfaces::msg::ParameterDescriptor desc;
+      desc.description = description;
+      desc.read_only = true;
+      return declare_parameter<double>(name, default_val, desc);
+    };
+    auto timer_rate = [&startup_double](const std::string& name,
+                                        double default_val,
+                                        TimerRateRange preferred_range) -> double
+    {
+      return startup_double(
+          name,
+          default_val,
+          "Finite startup-only timer cadence in Hz with a representable period of at least 1 ns. "
+          "Usable values outside the preferred [" +
+              std::to_string(preferred_range.minimum_hz) + ", " +
+              std::to_string(preferred_range.maximum_hz) + "] Hz range are clamped at startup.");
+    };
+    heartbeat_rate_ = timer_rate("heartbeat_rate", 4.0, kHeartbeatRateRange);
+    publish_rate_ = timer_rate("publish_rate", 100.0, kPublishRateRange);
     // Serial-link watchdog: if no bytes arrive for this long while the port is
     // open, treat the link as dead and reopen it. The STM32 streams status
     // (~4 Hz) + odom (~20 Hz) + IMU (~50-100 Hz) continuously whenever it is
@@ -343,8 +406,13 @@ private:
     // OS leaves the stale fd "open" (reads just return nothing), so without
     // this the bridge would sit forever writing into a dead fd. Reopening
     // re-resolves /dev/mowgli to the new ttyACM.
-    serial_rx_timeout_s_ = declare_parameter<double>("serial_rx_timeout_s", 2.0);
-    high_level_rate_ = declare_parameter<double>("high_level_rate", 2.0);
+    // Zero intentionally disables the RX watchdog; non-finite and negative
+    // values have no useful or safe watchdog meaning.
+    serial_rx_timeout_s_ = startup_double(
+        "serial_rx_timeout_s",
+        2.0,
+        "Finite non-negative startup-only RX watchdog timeout in seconds; zero disables it.");
+    high_level_rate_ = timer_rate("high_level_rate", 2.0, kHighLevelRateRange);
     dock_x_ = declare_parameter<double>("dock_pose_x", 0.0);
     dock_y_ = declare_parameter<double>("dock_pose_y", 0.0);
     dock_yaw_ = declare_parameter<double>("dock_pose_yaw", 0.0);
@@ -356,14 +424,22 @@ private:
     // centre drive-wheel distance; ticks_per_meter is the runtime encoder
     // scale used by this bridge for host-side odometry and re-sent to the
     // STM32 so the firmware wheel PI / odom share the same tuned value.
-    wheel_track_ = declare_parameter<double>("wheel_track", 0.325);
+    wheel_track_ =
+        startup_double("wheel_track",
+                       0.325,
+                       "Finite startup-only wheel track in metres. Values outside the firmware "
+                       "range [0.15, 0.60] are clamped at startup.");
     // Helper for declaring doubles with a floating_point_range descriptor so
     // ros2 param set rejects out-of-bounds values at the framework level before
     // the set-parameters callback fires. Ranges mirror the firmware validation.
-    auto bounded_double =
-        [this](const std::string& name, double default_val, double min, double max) -> double
+    auto bounded_double = [this](const std::string& name,
+                                 double default_val,
+                                 double min,
+                                 double max,
+                                 const std::string& description = "") -> double
     {
       rcl_interfaces::msg::ParameterDescriptor desc;
+      desc.description = description;
       desc.floating_point_range.resize(1);
       desc.floating_point_range[0].from_value = min;
       desc.floating_point_range[0].to_value = max;
@@ -373,18 +449,18 @@ private:
                                       300.0,
                                       kMinRuntimeTicksPerMeter,
                                       kMaxRuntimeTicksPerMeter);
-    // Runtime max wheel-speed cap pushed to the STM32 (PACKET_ID_LL_SET_KINEMATICS)
-    // alongside wheel_track_ as the wheel base, so both can be retuned without a
-    // reflash. Default mirrors the firmware compile-time MAX_MPS fallback; the
-    // firmware clamps the cap to at most its own compiled MAX_MPS (wire can only
-    // LOWER it). Sourced from the sparse mowgli_robot.yaml (Invariant 15).
-    max_mps_ = bounded_double("max_mps", 0.5, 0.01, 0.5);
-    // Runtime safety limits pushed to the STM32 (PACKET_ID_LL_SET_SAFETY_LIMITS)
-    // so the charge ceiling + e-stop timeouts can be TIGHTENED without a reflash.
-    // Defaults mirror the firmware compile-time board_defaults.h values; the
-    // firmware clamps each so the wire can only make protection stronger (charge
-    // ≤ compiled, trips ≤ compiled, play-clear ≥ compiled). Sourced from the
-    // sparse mowgli_robot.yaml (Invariant 15).
+    // Runtime max wheel-speed cap pushed to the STM32 (FW_PARAM_ID_MAX_MPS)
+    // alongside wheel_track_ as the wheel base. The range mirrors the firmware's
+    // absolute envelope (fw_param_catalog.h); the firmware coerces it again and
+    // reports the applied value. Sourced from the sparse mowgli_robot.yaml
+    // (Invariant 15).
+    max_mps_ = bounded_double("max_mps", 0.5, 0.1, 0.6);
+    // Runtime safety limits pushed to the STM32 (protocol v7 SET_PARAM): charge
+    // ceiling, e-stop trip delays, hold-PLAY-to-clear, onboard tilt threshold.
+    // Defaults mirror the firmware's board_defaults.h. The firmware coerces each
+    // into its absolute envelope (fw_param_catalog.h), persists the set in flash
+    // so it applies before this node connects, and reports what it applied on
+    // ~/firmware_params. Sourced from the sparse mowgli_robot.yaml (Invariant 15).
     max_charge_voltage_ = declare_parameter<double>("max_charge_voltage", 29.4);
     max_charge_current_ = declare_parameter<double>("max_charge_current", 1.2);
     one_wheel_lift_ms_ = declare_parameter<int>("one_wheel_lift_emergency_ms", 2000);
@@ -392,25 +468,66 @@ private:
     tilt_emergency_ms_ = declare_parameter<int>("tilt_emergency_ms", 500);
     stop_button_ms_ = declare_parameter<int>("stop_button_emergency_ms", 100);
     play_clear_ms_ = declare_parameter<int>("play_button_clear_emergency_ms", 2000);
+    // LIS3DH INT1 threshold for the onboard tilt switch (0x38 = 56 shipped,
+    // envelope 0x2C..0x40 = 44..64; larger allows more inclination).
+    imu_inclination_threshold_ = declare_parameter<int>("imu_inclination_threshold", 56);
     // Drive-motor wheel-velocity PID gains + feedforward. Pushed to the STM32
     // firmware (PACKET_ID_LL_SET_DRIVE_PID) so the GUI can retune the per-wheel
-    // loop without reflashing. Fallback defaults match the mowgli_bringup
-    // template (pre-calibration field defaults; a per-robot auto-tune overrides
-    // them). Live-tunable via the set-parameters callback below; the firmware
-    // re-clamps every value. The floating_point_range on these parameters
-    // mirrors the firmware validation bounds so ros2 param set rejects
-    // out-of-range values at the framework level before the callback fires.
-    wheel_pid_kp_ = bounded_double("wheel_pid_kp", 0.2, kMinRuntimeWheelKp, kMaxRuntimeWheelKp);
-    wheel_pid_ki_ = bounded_double("wheel_pid_ki", 0.092, kMinRuntimeWheelKi, kMaxRuntimeWheelKi);
-    wheel_pid_kd_ = bounded_double("wheel_pid_kd", 0.01, kMinRuntimeWheelKd, kMaxRuntimeWheelKd);
+    // loop without reflashing. The firmware applies them UNSCALED in PWM units
+    // (kp PWM/(m/s), ki PWM/(m/s·s), integral_limit PWM). Fallback defaults
+    // match the mowgli_bringup template (field-validated 2026-09-15; a
+    // per-robot auto-tune overrides them). Live-tunable via the set-parameters
+    // callback below; the firmware re-clamps every value. The
+    // floating_point_range on these parameters mirrors the firmware validation
+    // bounds so ros2 param set rejects out-of-range values at the framework
+    // level before the callback fires.
+    wheel_pid_kp_ = bounded_double("wheel_pid_kp", 10.0, kMinRuntimeWheelKp, kMaxRuntimeWheelKp);
+    wheel_pid_ki_ = bounded_double("wheel_pid_ki", 2000.0, kMinRuntimeWheelKi, kMaxRuntimeWheelKi);
+    wheel_pid_kd_ = bounded_double("wheel_pid_kd", 0.0, kMinRuntimeWheelKd, kMaxRuntimeWheelKd);
     wheel_pid_integral_limit_ = bounded_double("wheel_pid_integral_limit",
-                                               15.0,
+                                               45.0,
                                                kMinRuntimeWheelIntegralLimit,
                                                kMaxRuntimeWheelIntegralLimit);
     wheel_pid_pwm_per_mps_ = bounded_double("wheel_pid_pwm_per_mps",
                                             282.135,
                                             kMinRuntimePwmPerMps,
                                             kMaxRuntimePwmPerMps);
+    // Stiction gate for the set above (mowgli_hardware/drive_gain_sanity.hpp).
+    // The old template (kp 0.2 / ki 0.092 / integral_limit 15) capped the
+    // firmware loop at ~24 PWM at the 0.03 m/s an inner arc wheel is asked
+    // for — under the ~40 PWM static-friction deadband, so that wheel never
+    // turned. Such a set is replaced on the wire by the template gains (see
+    // send_drive_pid); the bridge is not a config writer: it logs, it does not
+    // fix the file.
+    deadband_pwm_ = startup_double(
+        "deadband_pwm",
+        40.0,
+        "Startup-only estimate of the drive motors' static-friction deadband in PWM. "
+        "wheel_pid_integral_limit + wheel_pid_kp*0.03 + wheel_pid_pwm_per_mps*0.03 must reach "
+        "it, or the template gains are sent to the firmware in its place.");
+    drive_gains_below_deadband_ = !DriveGainsBridgeDeadband(wheel_pid_kp_,
+                                                            wheel_pid_integral_limit_,
+                                                            wheel_pid_pwm_per_mps_,
+                                                            deadband_pwm_);
+    if (drive_gains_below_deadband_)
+    {
+      RCLCPP_ERROR(
+          get_logger(),
+          "wheel_pid_* gains cannot bridge the motor deadband: integral_limit %.3f + kp %.3f*0.03 "
+          "+ pwm_per_mps %.3f*0.03 = %.1f PWM < deadband_pwm %.1f. Sending the template gains "
+          "kp %.1f / ki %.1f / kd %.1f / integral_limit %.1f to the firmware instead (the "
+          "configured values are left untouched). Fix mowgli_robot.yaml: delete the overriding "
+          "keys to fall back to those defaults.",
+          wheel_pid_integral_limit_,
+          wheel_pid_kp_,
+          wheel_pid_pwm_per_mps_,
+          DriveGainsBridgePwm(wheel_pid_kp_, wheel_pid_integral_limit_, wheel_pid_pwm_per_mps_),
+          deadband_pwm_,
+          kTemplateWheelPidKp,
+          kTemplateWheelPidKi,
+          kTemplateWheelPidKd,
+          kTemplateWheelPidIntegralLimit);
+    }
     // Firmware gyro yaw-rate loop (Option C, task #33/#34 — replaces the
     // removed host-side angular_rate_controller.hpp). Pushed to the STM32 via
     // PACKET_ID_LL_SET_YAW_PID (see send_yaw_pid()). Defaults are the
@@ -429,10 +546,33 @@ private:
                                          kMaxRuntimeYawTrimLimitMps);
     yaw_loop_enabled_ = declare_parameter<bool>("yaw_loop_enabled", true);
     yaw_gyro_sign_ = declare_parameter<int>("yaw_gyro_sign", 1);
-    // Sub-deadband forward-velocity clamp threshold (see min_linear_vel_).
+    // Manual/input soft-deadband threshold (see min_linear_vel_).
     // Default 0.05 (was a hardcoded 0.15) — the PX4 PID firmware can track
     // slow setpoints now. Live-tunable via the callback below.
-    min_linear_vel_ = bounded_double("min_linear_vel", 0.05, 0.0, 1.0);
+    min_linear_vel_ = bounded_double(
+        "min_linear_vel",
+        0.05,
+        0.0,
+        1.0,
+        "Linear soft deadband outside fresh BT AUTONOMOUS; precision commands retain slew limits.");
+    cmd_vel_linear_accel_limit_ = startup_double(
+        "cmd_vel_linear_accel_limit",
+        0.30,
+        "Finite strictly-positive startup-only linear command acceleration limit in m/s^2.");
+    cmd_vel_linear_decel_limit_ = startup_double(
+        "cmd_vel_linear_decel_limit",
+        0.60,
+        "Finite strictly-positive startup-only non-zero linear command deceleration limit in "
+        "m/s^2; an explicit zero remains immediate.");
+    cmd_vel_angular_accel_limit_ = startup_double(
+        "cmd_vel_angular_accel_limit",
+        1.0,
+        "Finite strictly-positive startup-only angular command acceleration limit in rad/s^2.");
+    cmd_vel_angular_decel_limit_ = startup_double(
+        "cmd_vel_angular_decel_limit",
+        2.0,
+        "Finite strictly-positive startup-only non-zero angular command deceleration limit in "
+        "rad/s^2; an explicit zero remains immediate.");
     min_lin_vel_cb_handle_ = add_on_set_parameters_callback(
         [this](const std::vector<rclcpp::Parameter>& params)
         {
@@ -574,6 +714,33 @@ private:
           {
             return result;
           }
+          // Any drive-PID change re-sends the whole SET_DRIVE_PID packet, so
+          // the gains it would carry must be able to bridge the motor
+          // deadband (see deadband_pwm_ in declare_parameters).
+          if (drive_pid_changed && !DriveGainsBridgeDeadband(next_wheel_pid_kp,
+                                                             next_wheel_pid_integral_limit,
+                                                             next_wheel_pid_pwm_per_mps,
+                                                             deadband_pwm_))
+          {
+            result.successful = false;
+            result.reason = "wheel_pid_* gains cannot bridge the motor deadband: integral_limit " +
+                            std::to_string(next_wheel_pid_integral_limit) + " + kp " +
+                            std::to_string(next_wheel_pid_kp) + "*0.03 + pwm_per_mps " +
+                            std::to_string(next_wheel_pid_pwm_per_mps) + "*0.03 = " +
+                            std::to_string(DriveGainsBridgePwm(next_wheel_pid_kp,
+                                                               next_wheel_pid_integral_limit,
+                                                               next_wheel_pid_pwm_per_mps)) +
+                            " PWM < deadband_pwm " + std::to_string(deadband_pwm_) +
+                            " (template defaults: kp " + std::to_string(kTemplateWheelPidKp) +
+                            ", ki " + std::to_string(kTemplateWheelPidKi) + ", integral_limit " +
+                            std::to_string(kTemplateWheelPidIntegralLimit) + ")";
+            return result;
+          }
+          if (drive_pid_changed)
+          {
+            // A set that passes the gate supersedes a startup refusal.
+            drive_gains_below_deadband_ = false;
+          }
           min_linear_vel_ = next_min_linear_vel;
           ticks_per_meter_ = next_ticks_per_meter;
           wheel_pid_kp_ = next_wheel_pid_kp;
@@ -679,17 +846,62 @@ private:
     // RTK-Float the map pose cannot distinguish slip from GNSS noise, and a
     // false dig would hard-stop a perfectly healthy robot mid-mow.
     dig_cfg_.max_pos_sigma = declare_parameter<double>("dig_max_pos_sigma", 0.10);
-    dig_gnss_timeout_s_ = declare_parameter<double>("dig_gnss_timeout_s", 2.0);
+    // Zero freshness windows would permanently stand the detector down, and a
+    // zero escape timeout would suppress its reverse manoeuvre. Require each
+    // dig timeout to be strictly positive instead.
+    dig_gnss_timeout_s_ = startup_double(
+        "dig_gnss_timeout_s",
+        2.0,
+        "Finite strictly-positive startup-only dig GNSS freshness timeout in seconds.");
     dig_cfg_.max_yaw_rate = declare_parameter<double>("dig_max_yaw_rate", 0.20);
-    dig_gyro_timeout_s_ = declare_parameter<double>("dig_gyro_timeout_s", 0.5);
+    dig_gyro_timeout_s_ = startup_double(
+        "dig_gyro_timeout_s",
+        0.5,
+        "Finite strictly-positive startup-only dig gyro freshness timeout in seconds.");
     dig_escape_cfg_.reverse_speed = declare_parameter<double>("dig_reverse_speed", 0.12);
     dig_escape_cfg_.reverse_dist = declare_parameter<double>("dig_reverse_dist", 0.30);
-    dig_escape_cfg_.timeout_s = declare_parameter<double>("dig_reverse_timeout_s", 4.0);
-    dig_monitor_rate_ = declare_parameter<double>("dig_monitor_rate", 10.0);
+    dig_escape_cfg_.timeout_s =
+        startup_double("dig_reverse_timeout_s",
+                       4.0,
+                       "Finite strictly-positive startup-only dig reverse timeout in seconds.");
+    dig_monitor_rate_ = timer_rate("dig_monitor_rate", 10.0, kDigMonitorRateRange);
     // Fused pose older than this is treated as absent (detector stands down)
     // rather than compared against stale coordinates.
-    dig_pose_timeout_s_ = declare_parameter<double>("dig_pose_timeout_s", 1.0);
+    dig_pose_timeout_s_ = startup_double(
+        "dig_pose_timeout_s",
+        1.0,
+        "Finite strictly-positive startup-only dig pose freshness timeout in seconds.");
     dig_cfg_.enabled = dig_detect_enabled_;
+
+    // ── Repeat-dig escalation (see mowgli_hardware/dig_escalation.hpp) ─────
+    //
+    // The per-event response above is unchanged. This only notices that the
+    // SAME dig keeps happening: issue #500's 2026-09-04 capture latched 17
+    // times, five of them in 23 s inside a 6 cm square, then kept latching
+    // for 5.5 more minutes while the chassis crawled 20 cm against a physical
+    // object. Neither the bounded reverse nor the 0.60 m pending keepout can
+    // break that — the robot is not re-entering a mapped cell, the next
+    // planned manoeuvre simply aims it back at the same object. Escalating
+    // hands the problem to the operator; the bridge itself still commands
+    // nothing beyond the hard stop and bounded reverse it already did.
+    dig_escalate_cfg_.radius_m = declare_parameter<double>("dig_escalate_radius_m", 0.50);
+    dig_escalate_cfg_.window_s = declare_parameter<double>("dig_escalate_window_s", 60.0);
+    dig_escalate_cfg_.min_count = declare_parameter<int>("dig_escalate_count", 3);
+    // How far the chassis must move past the escalation anchor before
+    // ~/clear_dig_escalation is a plain clear rather than an acknowledgement
+    // that puts the spot on probation (see on_clear_dig_escalation). Independently tunable from
+    // dig_escalate_radius_m above — that radius clusters LATCHES into "the same spot" for deciding
+    // whether to escalate at all; this distance is how far clear of that spot
+    // counts as proof the operator actually freed the chassis, which a site
+    // with a lot of open room around the obstruction may want set wider than
+    // the clustering radius. Floored at 0.30 m regardless of what is
+    // configured: below that, "moved" is barely outside the position noise a
+    // stationary RTK-Fixed fix already carries, so accepting it would let the
+    // override rubber-stamp a chassis that never actually left the
+    // obstruction — such a clear would skip the probation that bounds issue
+    // #500's seventeen-latch wedge to one more dig.
+    dig_escalate_clear_distance_m_ =
+        std::max(0.30, declare_parameter<double>("dig_escalate_clear_distance_m", 0.50));
 
     RCLCPP_INFO(get_logger(),
                 "Parameters: serial_port=%s baud_rate=%d heartbeat_rate=%.1f Hz "
@@ -701,12 +913,60 @@ private:
                 high_level_rate_);
   }
 
+  void validate_startup_parameters()
+  {
+    auto normalize_timer = [this](const char* name, double& requested, TimerRateRange range)
+    {
+      const double effective = normalize_operational_timer_rate(requested, range);
+      if (effective != requested)
+      {
+        RCLCPP_WARN(get_logger(),
+                    "%s requested %.17g Hz is outside the preferred range; using %.17g Hz",
+                    name,
+                    requested,
+                    effective);
+        requested = effective;
+      }
+    };
+    normalize_timer("heartbeat_rate", heartbeat_rate_, kHeartbeatRateRange);
+    normalize_timer("publish_rate", publish_rate_, kPublishRateRange);
+    normalize_timer("high_level_rate", high_level_rate_, kHighLevelRateRange);
+    normalize_timer("dig_monitor_rate", dig_monitor_rate_, kDigMonitorRateRange);
+    const double effective_wheel_track = normalize_runtime_wheel_track(wheel_track_);
+    if (effective_wheel_track != wheel_track_)
+    {
+      RCLCPP_WARN(get_logger(),
+                  "wheel_track requested %.17g m is outside the firmware range; using %.17g m",
+                  wheel_track_,
+                  effective_wheel_track);
+      wheel_track_ = effective_wheel_track;
+    }
+    require_finite_nonnegative_timeout(serial_rx_timeout_s_, "serial_rx_timeout_s");
+    require_finite_positive(dig_gnss_timeout_s_, "dig_gnss_timeout_s");
+    require_finite_positive(dig_gyro_timeout_s_, "dig_gyro_timeout_s");
+    require_finite_positive(dig_escape_cfg_.timeout_s, "dig_reverse_timeout_s");
+    require_finite_positive(dig_pose_timeout_s_, "dig_pose_timeout_s");
+    require_finite_positive(cmd_vel_linear_accel_limit_, "cmd_vel_linear_accel_limit");
+    require_finite_positive(cmd_vel_linear_decel_limit_, "cmd_vel_linear_decel_limit");
+    require_finite_positive(cmd_vel_angular_accel_limit_, "cmd_vel_angular_accel_limit");
+    require_finite_positive(cmd_vel_angular_decel_limit_, "cmd_vel_angular_decel_limit");
+  }
+
   void create_publishers()
   {
     pub_status_ = create_publisher<mowgli_interfaces::msg::Status>("~/status", rclcpp::QoS(10));
     pub_emergency_ =
         create_publisher<mowgli_interfaces::msg::Emergency>("~/emergency", rclcpp::QoS(10));
     pub_power_ = create_publisher<mowgli_interfaces::msg::Power>("~/power", rclcpp::QoS(10));
+    // What the STM32 actually runs for every runtime parameter (protocol v7).
+    // TRANSIENT_LOCAL depth 1: the GUI reads the current state whenever it
+    // subscribes; republished only when a firmware report changes it.
+    pub_firmware_params_ =
+        create_publisher<mowgli_interfaces::msg::FirmwareParams>("~/firmware_params",
+                                                                 rclcpp::QoS(1).transient_local());
+    publish_firmware_params();
+    pub_cmd_vel_applied_ =
+        create_publisher<geometry_msgs::msg::TwistStamped>("~/cmd_vel_applied", rclcpp::QoS(10));
     // RELIABLE, not SensorDataQoS — robot_localization's EKF nodes
     // subscribe RELIABLE and refuse BEST_EFFORT publishers with
     // "incompatible QoS policy", which starves the filter of IMU/wheel data.
@@ -732,6 +992,14 @@ private:
     pub_dig_event_ =
         create_publisher<mowgli_interfaces::msg::DigEvent>("~/dig_event",
                                                            rclcpp::QoS(10).transient_local());
+    // Repeat-dig escalation flag. TRANSIENT_LOCAL depth 1 so the BT and the
+    // GUI read the CURRENT value the moment they subscribe, however late they
+    // start — a latch that only existed as a one-shot message would be missed
+    // by exactly the consumers that need it. Published immediately so the
+    // topic always carries a value rather than nothing-yet.
+    pub_dig_escalated_ =
+        create_publisher<std_msgs::msg::Bool>("~/dig_escalated", rclcpp::QoS(1).transient_local());
+    publish_dig_escalated();
     timer_dock_heading_ = create_wall_timer(std::chrono::seconds(1),
                                             [this]()
                                             {
@@ -787,6 +1055,31 @@ private:
           dig_gnss_rtk_fixed_ = mowgli_interfaces::gnss_status_utils::BehaviorTreeRtkFixed(*msg);
         });
 
+    // Independent RTK position used only to veto false dig detections. The
+    // fused map pose remains the primary reference, but it can lag when the
+    // graph rejects an otherwise valid fix. A fresh raw RTK displacement then
+    // proves that the chassis moved and prevents a harmful stop + reverse.
+    sub_gps_absolute_pose_ = create_subscription<mowgli_interfaces::msg::AbsolutePose>(
+        "/gps/absolute_pose",
+        rclcpp::QoS(10),
+        [this](mowgli_interfaces::msg::AbsolutePose::ConstSharedPtr msg)
+        {
+          const bool is_fixed =
+              msg->source == mowgli_interfaces::msg::AbsolutePose::SOURCE_GPS &&
+              (msg->flags & mowgli_interfaces::msg::AbsolutePose::FLAG_GPS_RTK_FIXED) != 0u;
+          const double x = msg->pose.pose.position.x;
+          const double y = msg->pose.pose.position.y;
+          if (!is_fixed || !std::isfinite(x) || !std::isfinite(y))
+          {
+            have_dig_gnss_pose_ = false;
+            return;
+          }
+          last_dig_gnss_pose_x_ = x;
+          last_dig_gnss_pose_y_ = y;
+          last_dig_gnss_pose_time_ = now();
+          have_dig_gnss_pose_ = true;
+        });
+
     // Mirror the behavior tree's high-level state to the firmware so it
     // knows when to accept cmd_vel (mode != IDLE).
     sub_hl_status_ = create_subscription<mowgli_interfaces::msg::HighLevelStatus>(
@@ -794,28 +1087,12 @@ private:
         rclcpp::QoS(10),
         [this](mowgli_interfaces::msg::HighLevelStatus::ConstSharedPtr msg)
         {
-          const uint8_t previous_mode = current_mode_;
-          const std::string previous_state_name = current_mode_state_name_;
-          current_mode_ = msg->state;
-          current_mode_state_name_ = msg->state_name;
-          if (previous_mode != current_mode_ || previous_state_name != current_mode_state_name_)
-          {
-            RCLCPP_INFO(get_logger(),
-                        "hardware_bridge received HighLevelStatus: state=%u (%s), state_name='%s'",
-                        current_mode_,
-                        high_level_mode_name(current_mode_),
-                        current_mode_state_name_.c_str());
-            send_high_level_state();
-          }
-          RCLCPP_DEBUG(get_logger(),
-                       "High-level mode updated to %u (%s)",
-                       msg->state,
-                       msg->state_name.c_str());
+          on_high_level_status(msg);
         });
 
-    // GNSS-anchored fused pose — the ONLY signal on this robot independent
-    // of the wheels, and therefore the only one that can witness a dig.
-    // SensorDataQoS to match fusion_graph's publisher.
+    // GNSS-anchored fused pose is the dig detector's primary reference and
+    // the map-frame location used for an event. SensorDataQoS matches the
+    // fusion_graph publisher.
     sub_filtered_map_ = create_subscription<nav_msgs::msg::Odometry>(
         "/odometry/filtered_map",
         rclcpp::SensorDataQoS(),
@@ -823,6 +1100,17 @@ private:
         {
           on_filtered_map_odom(msg);
         });
+
+    // map_server: the robot is outside EVERY recorded area (undebounced). The dig escape's reverse
+    // refuses while it is true: backing out of a hole must not take the mower further out of the
+    // area.
+    outside_area_sub_ =
+        create_subscription<std_msgs::msg::Bool>("/map_server_node/outside_area",
+                                                 rclcpp::QoS(1),
+                                                 [this](std_msgs::msg::Bool::ConstSharedPtr msg)
+                                                 {
+                                                   outside_area_.store(msg->data);
+                                                 });
   }
 
   void create_services()
@@ -853,12 +1141,34 @@ private:
           on_reboot_board(req, res);
         });
 
+    // Explicit operator recovery for a full/corrupt parameter log. This only
+    // arms a one-shot firmware marker; it never erases flash in this session.
+    srv_reset_firmware_param_store_ = create_service<std_srvs::srv::Trigger>(
+        "~/reset_firmware_param_store",
+        [this](const std::shared_ptr<std_srvs::srv::Trigger::Request> req,
+               std::shared_ptr<std_srvs::srv::Trigger::Response> res)
+        {
+          on_reset_firmware_param_store(req, res);
+        });
+
     srv_set_firmware_debug_ = create_service<std_srvs::srv::SetBool>(
         "~/set_firmware_debug",
         [this](const std::shared_ptr<std_srvs::srv::SetBool::Request> req,
                std::shared_ptr<std_srvs::srv::SetBool::Response> res)
         {
           on_set_firmware_debug(req, res);
+        });
+
+    // Operator override for a latched repeat-dig escalation (see
+    // dig_escalated_'s doc comment) when driving to the dock is not the
+    // practical recovery. Close to the anchor it is an acknowledgement that
+    // puts the spot on probation; see on_clear_dig_escalation.
+    srv_clear_dig_escalation_ = create_service<std_srvs::srv::Trigger>(
+        "~/clear_dig_escalation",
+        [this](const std::shared_ptr<std_srvs::srv::Trigger::Request> req,
+               std::shared_ptr<std_srvs::srv::Trigger::Response> res)
+        {
+          on_clear_dig_escalation(req, res);
         });
   }
 
@@ -911,17 +1221,17 @@ private:
   void create_timers()
   {
     // Serial read / packet dispatch.
-    const auto read_period_ms = std::chrono::milliseconds(static_cast<int>(1000.0 / publish_rate_));
-    timer_read_ = create_wall_timer(read_period_ms,
+    const auto read_period = timer_period_from_rate_hz(publish_rate_);
+    timer_read_ = create_wall_timer(read_period,
                                     [this]()
                                     {
                                       read_serial_tick();
                                     });
 
     // Heartbeat.
-    const auto hb_period_ms = std::chrono::milliseconds(static_cast<int>(1000.0 / heartbeat_rate_));
+    const auto hb_period = timer_period_from_rate_hz(heartbeat_rate_);
     timer_heartbeat_ =
-        create_wall_timer(hb_period_ms,
+        create_wall_timer(hb_period,
                           [this]()
                           {
                             // On startup, send emergency release for the first few
@@ -933,6 +1243,7 @@ private:
                               --startup_release_count_;
                             }
                             send_heartbeat();
+                            blade_reassert_tick();
                             // Re-push the drive PID (and the yaw-loop PID,
                             // same burst — task #34) on the first few
                             // heartbeats after each (re)connect so the
@@ -948,9 +1259,25 @@ private:
                               // ignores the unknown packet ID.
                               send_kinematics();
                               // Runtime safety limits (charge ceiling + e-stop
-                              // timeouts) — protocol v5, same burst.
+                              // timeouts) and the onboard tilt threshold.
                               send_safety_limits();
+                              send_imu_params();
                               --pid_resend_count_;
+                              if (pid_resend_count_ == 0)
+                              {
+                                // End of the burst: persist the set in the
+                                // board's flash (a no-op when unchanged) and
+                                // ask what it applied.
+                                send_param_commit();
+                                send_get_param(FW_PARAM_ALL);
+                                param_report_retries_ = 0;
+                                param_report_check_at_ =
+                                    now() + rclcpp::Duration::from_seconds(kParamReportTimeoutS);
+                              }
+                            }
+                            else
+                            {
+                              recheck_firmware_param_reports();
                             }
                             // Firmware version handshake: ask the
                             // board for its protocol/firmware
@@ -967,9 +1294,8 @@ private:
                           });
 
     // High-level state.
-    const auto hl_period_ms =
-        std::chrono::milliseconds(static_cast<int>(1000.0 / high_level_rate_));
-    timer_high_level_ = create_wall_timer(hl_period_ms,
+    const auto hl_period = timer_period_from_rate_hz(high_level_rate_);
+    timer_high_level_ = create_wall_timer(hl_period,
                                           [this]()
                                           {
                                             send_high_level_state();
@@ -982,9 +1308,8 @@ private:
     // still sitting in the hole it dug).
     if (dig_detect_enabled_)
     {
-      const auto dig_period_ms =
-          std::chrono::milliseconds(static_cast<int>(1000.0 / std::max(1.0, dig_monitor_rate_)));
-      timer_dig_monitor_ = create_wall_timer(dig_period_ms,
+      const auto dig_period = timer_period_from_rate_hz(dig_monitor_rate_);
+      timer_dig_monitor_ = create_wall_timer(dig_period,
                                              [this]()
                                              {
                                                dig_monitor_tick();
@@ -998,8 +1323,22 @@ private:
 
   void reset_serial_dependent_state()
   {
+    blade_requested_direction_ = "unknown";
+    // Reconnect must not revive an old delayed blade-enable request.
+    mow_enabled_ = false;
+    blade_intent_authorized_ = false;
+    lift_detected_ = false;
+    cancelBladeResume();
     packet_handler_.reset_receive_state();
     odometry_publisher_.reset();
+    have_board_status_ = false;
+    have_high_level_status_ = false;
+    have_odometry_ = false;
+    have_blade_status_ = false;
+    have_host_velocity_target_ = false;
+    have_cmd_vel_ = false;
+    cmd_vel_pipeline_.reset();
+    have_param_store_status_ = false;
   }
 
   void close_serial_for_reconnect()
@@ -1030,6 +1369,11 @@ private:
       // Re-run the firmware version handshake: a re-enumeration may be a
       // reflash to a different firmware, so re-ask and re-evaluate compatibility.
       rearm_firmware_handshake();
+      // A reboot or reflash forgets nothing the board stored, but every report
+      // must be re-read: publish "unreported" until the new ones arrive.
+      firmware_params_.reset_reports();
+      store_status_sequence_ = 0u;
+      publish_firmware_params();
       RCLCPP_INFO(get_logger(), "Serial port re-opened successfully.");
     }
 
@@ -1058,6 +1402,7 @@ private:
       }
       packet_handler_.feed(buf, static_cast<std::size_t>(n));
       last_serial_rx_time_ = now();
+      last_serial_rx_steady_ns_ = steadyNowNs();
     }
 
     // Dead-link watchdog: the STM32 streams continuously whenever it is up, so
@@ -1158,6 +1503,12 @@ private:
       case PACKET_ID_LL_HIGH_LEVEL_CONFIG_RSP:
         handle_config_rsp(data, len);
         break;
+      case PACKET_ID_LL_PARAM_VALUE:
+        handle_param_value(data, len);
+        break;
+      case PACKET_ID_LL_PARAM_STORE_STATUS:
+        handle_param_store_status(data, len);
+        break;
       default:
         RCLCPP_DEBUG(get_logger(), "Unhandled packet type 0x%02X (len=%zu)", data[0], len);
         break;
@@ -1239,6 +1590,10 @@ private:
     LlStatus pkt{};
     std::memcpy(&pkt, data, sizeof(LlStatus));
 
+    have_board_status_ = true;
+    board_initialized_ = (pkt.status_bitmask & STATUS_BIT_INITIALIZED) != 0u;
+    last_board_status_steady_ns_ = steadyNowNs();
+
     const auto stamp = now();
 
     // ---- Status message ----
@@ -1268,6 +1623,20 @@ private:
                     "Charging transition: dock_heading anchor window "
                     "(%.1fs) opened.",
                     kChargingAnchorWindowSec);
+
+        // Reaching the charger is the one unambiguous proof the robot is no
+        // longer wedged where it was digging, so it is where the repeat-dig
+        // latch clears (see dig_escalation.hpp). The history goes with it —
+        // stale latches from before an extraction must not count toward the
+        // next escalation.
+        if (dig_escalated_)
+        {
+          dig_escalated_ = false;
+          publish_dig_escalated();
+          RCLCPP_INFO(get_logger(), "Dig escalation cleared: robot reached the charger.");
+        }
+        dig_latch_history_.clear();
+        dig_probation_ = DigProbation{};
       }
 
       // Start IMU calibration when charging and not already calibrating.
@@ -1312,12 +1681,22 @@ private:
       msg.mower_esc_status = blade_active_ ? 1u : 0u;
       msg.mower_motor_rpm = blade_rpm_;
       msg.blade_status_stamp = blade_status_time_;
+      msg.blade_requested_direction = blade_requested_direction_;
       msg.mower_motor_temperature = blade_temperature_;
       msg.mower_esc_current = blade_esc_current_;
       // Firmware version handshake result (image <-> firmware compatibility).
       msg.firmware_version = fw_version_str_;
       msg.firmware_protocol_version = fw_protocol_version_;
       msg.firmware_compatible = fw_compatible_;
+      // Repeat-dig escalation (see dig_escalated_'s doc comment). Distance is
+      // live so the GUI can show progress toward the ~/clear_dig_escalation
+      // threshold without its own odometry subscription.
+      msg.dig_escalated = dig_escalated_;
+      msg.dig_escalated_distance_m =
+          dig_escalated_ ? static_cast<float>(std::hypot(last_map_pose_x_ - dig_escalation_x_,
+                                                         last_map_pose_y_ - dig_escalation_y_))
+                         : 0.0F;
+      msg.dig_escalated_required_distance_m = static_cast<float>(dig_escalate_clear_distance_m_);
       pub_status_->publish(msg);
     }
 
@@ -1346,6 +1725,7 @@ private:
         // Track lift duration
         if (!lift_detected_)
         {
+          waiting_blade_resume_ = false;  // A second lift restarts the delay.
           lift_detected_ = true;
           lift_start_time_ = now();
           blade_was_enabled_before_lift_ = mow_enabled_;
@@ -1367,6 +1747,8 @@ private:
       else
       {
         // Normal mode or stop button: full emergency
+        if (stop_active || lift_active || latch_active)
+          blade_intent_authorized_ = false;
         msg.active_emergency = stop_active || lift_active;
         msg.latched_emergency = latch_active;
         fw_latched_emergency_ = latch_active;
@@ -1381,11 +1763,15 @@ private:
           msg.reason = "Latched (press play button to release)";
       }
 
+      // A delayed recovery must never undo a newer stop or an emergency.
+      if (stop_active || (!lift_recovery_mode_ && (lift_active || latch_active)))
+        cancelBladeResume();
+
       // Lift cleared — resume blade after delay
       if (lift_detected_ && !lift_active)
       {
         lift_detected_ = false;
-        if (blade_was_enabled_before_lift_)
+        if (blade_was_enabled_before_lift_ && mow_enabled_ && !stop_active)
         {
           lift_cleared_time_ = now();
           waiting_blade_resume_ = true;
@@ -1395,12 +1781,13 @@ private:
         }
       }
 
-      if (waiting_blade_resume_)
+      if (waiting_blade_resume_ && !lift_active && !stop_active && !latch_active)
       {
         const double since_clear = (now() - lift_cleared_time_).seconds();
         if (since_clear >= lift_blade_resume_delay_sec_)
         {
-          send_blade_command(1, 0);
+          if (mow_enabled_ && mowing_enabled_)
+            send_blade_command(1, desired_blade_direction_);
           blade_was_enabled_before_lift_ = false;
           waiting_blade_resume_ = false;
           RCLCPP_INFO(get_logger(), "LIFT recovery — blade re-enabled");
@@ -1435,7 +1822,7 @@ private:
       // 0.0 when not charging so hasStoppedCharging() detects the
       // transition after undocking.
       msg.current = is_charging_ ? std::abs(pkt.charging_current) : 0.0f;
-      msg.percentage = static_cast<float>(pkt.batt_percentage) / 100.0f;
+      msg.percentage = battery_percentage_from_firmware(pkt.batt_percentage);
       msg.power_supply_status =
           is_charging_ ? sensor_msgs::msg::BatteryState::POWER_SUPPLY_STATUS_CHARGING
                        : sensor_msgs::msg::BatteryState::POWER_SUPPLY_STATUS_DISCHARGING;
@@ -2155,17 +2542,79 @@ private:
   // (16-bit wrap recovery, spike rejection, 50 ms aggregation, dock-charging
   // force-zero) — see odometry_publisher.hpp for the full rationale (task
   // #11 god-node breakup; verbatim port, this method only decodes now).
+  //
+  // The PREVIOUS protocols' (v7, v8) 17-byte packet is decoded too, but only
+  // from a board whose handshake declared one of them: during an update-first
+  // transition (docs/UPDATES.md) the new host runs against the old firmware
+  // until the operator flashes it from the new GUI, and the updater's readiness
+  // check needs live /wheel_odom (stationary proof) to accept that state. This
+  // is telemetry only — fw_compatible_ stays false on a v7/v8 board, so
+  // PreFlightCheck keeps mowing blocked (see legacy_odometry.hpp).
   void handle_odometry(const uint8_t* data, std::size_t len)
   {
-    if (len < sizeof(LlOdometry))
+    switch (classify_odometry_packet(len))
     {
-      RCLCPP_WARN(get_logger(), "Odometry packet too short: %zu < %zu", len, sizeof(LlOdometry));
-      return;
+      case OdometryWireFormat::kCurrent:
+      {
+        LlOdometry pkt{};
+        std::memcpy(&pkt, data, sizeof(LlOdometry));
+        note_odometry(pkt.left_velocity_mm_s, pkt.right_velocity_mm_s);
+        odometry_publisher_.handle_packet(pkt, ticks_per_meter_, wheel_track_, is_charging_);
+        return;
+      }
+      case OdometryWireFormat::kLegacyV8:
+        if (!board_sends_legacy_odometry(fw_protocol_version_))
+        {
+          RCLCPP_WARN_THROTTLE(get_logger(),
+                               *get_clock(),
+                               5000,
+                               "Dropping %zu-byte protocol v%u-v%u odometry: the board has not "
+                               "declared one of those protocols (handshake reports v%u).",
+                               len,
+                               static_cast<unsigned>(kOldestLegacyOdometryProtocolVersion),
+                               static_cast<unsigned>(kLegacyOdometryProtocolVersion),
+                               static_cast<unsigned>(fw_protocol_version_));
+          return;
+        }
+        {
+          LlOdometryV8 pkt{};
+          std::memcpy(&pkt, data, sizeof(LlOdometryV8));
+          RCLCPP_WARN_THROTTLE(get_logger(),
+                               *get_clock(),
+                               60000,
+                               "Decoding protocol v%u odometry from firmware v%s for telemetry "
+                               "only. Flash the protocol v%u firmware from the GUI; mowing stays "
+                               "blocked until then.",
+                               static_cast<unsigned>(fw_protocol_version_),
+                               fw_version_str_.c_str(),
+                               static_cast<unsigned>(kMowgliProtocolVersion));
+          note_odometry(pkt.left_velocity_mm_s, pkt.right_velocity_mm_s);
+          odometry_publisher_.handle_legacy_v8_packet(pkt,
+                                                      ticks_per_meter_,
+                                                      wheel_track_,
+                                                      is_charging_);
+        }
+        return;
+      case OdometryWireFormat::kInvalid:
+        break;
     }
+    RCLCPP_WARN_THROTTLE(get_logger(),
+                         *get_clock(),
+                         5000,
+                         "Dropping odometry packet of unexpected length %zu (expected %zu, or %zu "
+                         "from protocol v%u firmware).",
+                         len,
+                         sizeof(LlOdometry),
+                         sizeof(LlOdometryV8),
+                         static_cast<unsigned>(kLegacyOdometryProtocolVersion));
+  }
 
-    LlOdometry pkt{};
-    std::memcpy(&pkt, data, sizeof(LlOdometry));
-    odometry_publisher_.handle_packet(pkt, ticks_per_meter_, wheel_track_, is_charging_);
+  void note_odometry(int16_t left_velocity_mm_s, int16_t right_velocity_mm_s)
+  {
+    have_odometry_ = true;
+    last_odometry_steady_ns_ = steadyNowNs();
+    actual_left_velocity_mm_s_ = left_velocity_mm_s;
+    actual_right_velocity_mm_s_ = right_velocity_mm_s;
   }
 
   // ---------------------------------------------------------------------------
@@ -2223,18 +2672,28 @@ private:
   {
     LlHighLevelState pkt{};
     pkt.type = PACKET_ID_LL_HIGH_LEVEL_STATE;
-    pkt.current_mode = current_mode_;
+    // Firmware interlock (firmware_interlock.hpp): any mode becomes IDLE — the
+    // firmware's wheel+blade hard stop — until the board has proven it speaks
+    // this image's protocol. current_mode_ keeps the BT's real mode so it is
+    // forwarded as soon as the handshake succeeds.
+    const bool allowed = actuation_allowed();
+    pkt.current_mode = mowgli_hardware::interlock_high_level_mode(allowed, current_mode_);
+    if (mowgli_hardware::interlock_refuses_mode(allowed, current_mode_))
+    {
+      log_interlock_refusal("high-level mode", high_level_mode_name(current_mode_));
+    }
     pkt.gps_quality = GnssQualityForFirmware(gnssObservationFresh(), gps_quality_);
 
     if (last_sent_mode_ != current_mode_ || last_sent_mode_state_name_ != current_mode_state_name_)
     {
       RCLCPP_INFO(get_logger(),
                   "hardware_bridge forwarding HL state to STM32: mode=%u (%s), state_name='%s', "
-                  "gps_quality=%u",
-                  current_mode_,
-                  high_level_mode_name(current_mode_),
+                  "gps_quality=%u%s",
+                  pkt.current_mode,
+                  high_level_mode_name(pkt.current_mode),
                   current_mode_state_name_.c_str(),
-                  pkt.gps_quality);
+                  pkt.gps_quality,
+                  allowed ? "" : " [held IDLE: firmware protocol not verified]");
       last_sent_mode_ = current_mode_;
       last_sent_mode_state_name_ = current_mode_state_name_;
     }
@@ -2245,12 +2704,41 @@ private:
 
   void send_blade_command(uint8_t on, uint8_t dir)
   {
+    if (mowgli_interfaces::updateMaintenanceActive())
+    {
+      on = 0;
+      mow_enabled_ = false;
+    }
+    // Firmware interlock: an ON becomes OFF (an OFF always passes) until the
+    // board speaks this image's protocol. The intent is dropped too, so the
+    // re-assert / lift-resume paths cannot spin the blade up later on their
+    // own — a new explicit request is needed once the board is compatible.
+    if (mowgli_hardware::interlock_refuses_blade(actuation_allowed(), on))
+    {
+      log_interlock_refusal("blade ON", "forced OFF");
+      on = mowgli_hardware::interlock_blade_on(false, on);
+      mow_enabled_ = false;
+      blade_intent_authorized_ = false;
+      cancelBladeResume();
+    }
     LlCmdBlade pkt{};
     pkt.type = PACKET_ID_LL_CMD_BLADE;
     pkt.blade_on = on;
     pkt.blade_dir = dir;
 
-    send_raw_packet(reinterpret_cast<const uint8_t*>(&pkt), sizeof(LlCmdBlade) - sizeof(uint16_t));
+    // This is command intent, not rotation feedback or a firmware ACK. Keep it
+    // separate from RPM/activity while firmware performs its stopped reversal.
+    const bool written = send_raw_packet(reinterpret_cast<const uint8_t*>(&pkt),
+                                         sizeof(LlCmdBlade) - sizeof(uint16_t));
+    if (!written)
+      cancelBladeResume();
+    else
+      last_blade_cmd_ns_ = steadyNowNs();
+    blade_requested_direction_ = !written   ? "unknown"
+                                 : on == 0  ? "off"
+                                 : dir == 0 ? "forward"
+                                 : dir == 1 ? "reverse"
+                                            : "unknown";
   }
 
   void send_reboot_command()
@@ -2261,10 +2749,11 @@ private:
     send_raw_packet(reinterpret_cast<const uint8_t*>(&pkt), sizeof(LlReboot) - sizeof(uint16_t));
   }
 
-  // Push the drive-motor runtime tuning to the firmware. The board has no
-  // config persistence, so the bridge is the source of truth and re-sends
-  // these on every (re)connect (pid_resend_count_) and whenever a parameter
-  // changes. The firmware validates/clamps every field on receipt.
+  // Push the drive-motor runtime tuning to the firmware (protocol v7
+  // SET_PARAM). The bridge is the source of truth: it re-sends these on every
+  // (re)connect (pid_resend_count_) and whenever a parameter changes, then
+  // commits them to the board's flash so they also apply before the host
+  // connects. The firmware coerces every value into its envelope.
   void send_drive_pid()
   {
     // Defensive: the set-parameters callback can fire during declare_parameters
@@ -2275,62 +2764,76 @@ private:
     {
       return;
     }
-    LlSetDrivePid pkt{};
-    pkt.type = PACKET_ID_LL_SET_DRIVE_PID;
-    pkt.ticks_per_meter = static_cast<float>(ticks_per_meter_);
-    pkt.kp = static_cast<float>(wheel_pid_kp_);
-    pkt.ki = static_cast<float>(wheel_pid_ki_);
-    pkt.kd = static_cast<float>(wheel_pid_kd_);
-    pkt.integral_limit = static_cast<float>(wheel_pid_integral_limit_);
-    pkt.pwm_per_mps = static_cast<float>(wheel_pid_pwm_per_mps_);
-    if (send_raw_packet(reinterpret_cast<const uint8_t*>(&pkt),
-                        sizeof(LlSetDrivePid) - sizeof(uint16_t)))
+    // Startup gate failed (declare_parameters logged the values): push the
+    // template gains instead of the configured set. Withholding the packet
+    // would also withhold ticks_per_meter and leave the firmware on its
+    // compile-time gains (Kp 30 / Ki 5000 / clamp 100), which have never run
+    // together with the firmware yaw-rate loop; the template set is the
+    // field-validated one. The configured values are NOT modified — the
+    // bridge is not a config writer — so every (re)send keeps saying so.
+    const bool substitute = drive_gains_below_deadband_;
+    const double kp = substitute ? kTemplateWheelPidKp : wheel_pid_kp_;
+    const double ki = substitute ? kTemplateWheelPidKi : wheel_pid_ki_;
+    const double kd = substitute ? kTemplateWheelPidKd : wheel_pid_kd_;
+    const double integral_limit =
+        substitute ? kTemplateWheelPidIntegralLimit : wheel_pid_integral_limit_;
+    if (substitute)
     {
-      RCLCPP_WARN_ONCE(
-          get_logger(),
-          "Drive runtime tuning now uses protocol v%u packet 0x%02X (27-byte payload with "
-          "ticks_per_meter). Older STM32 firmware that only understands the legacy 0x53 packet "
-          "will ignore live drive tuning until you flash the matching firmware.",
-          static_cast<unsigned>(kMowgliProtocolVersion),
-          static_cast<unsigned>(PACKET_ID_LL_SET_DRIVE_PID));
+      RCLCPP_ERROR_THROTTLE(get_logger(),
+                            *get_clock(),
+                            60000,
+                            "Configured wheel_pid_* set is below deadband_pwm %.1f — sending the "
+                            "template gains kp %.1f / ki %.1f / kd %.1f / integral_limit %.1f "
+                            "instead (see startup error; fix mowgli_robot.yaml)",
+                            deadband_pwm_,
+                            kp,
+                            ki,
+                            kd,
+                            integral_limit);
+    }
+    const bool sent = send_param(FW_PARAM_ID_TICKS_PER_METER, ticks_per_meter_) &&
+                      send_param(FW_PARAM_ID_WHEEL_KP, kp) &&
+                      send_param(FW_PARAM_ID_WHEEL_KI, ki) &&
+                      send_param(FW_PARAM_ID_WHEEL_KD, kd) &&
+                      send_param(FW_PARAM_ID_WHEEL_INTEGRAL_LIMIT, integral_limit) &&
+                      send_param(FW_PARAM_ID_PWM_PER_MPS, wheel_pid_pwm_per_mps_);
+    if (sent)
+    {
       RCLCPP_INFO(get_logger(),
                   "Sent drive params: ticks_per_meter=%.3f kp=%.3f ki=%.3f kd=%.3f "
                   "integral_limit=%.3f pwm_per_mps=%.3f",
                   ticks_per_meter_,
-                  wheel_pid_kp_,
-                  wheel_pid_ki_,
-                  wheel_pid_kd_,
-                  wheel_pid_integral_limit_,
+                  kp,
+                  ki,
+                  kd,
+                  integral_limit,
                   wheel_pid_pwm_per_mps_);
     }
   }
 
-  // Firmware gyro yaw-rate loop tuning (Option C, task #33/#34). Mirrors
-  // send_drive_pid() exactly — separate packet (PACKET_ID_LL_SET_YAW_PID),
-  // same "re-send on (re)connect via pid_resend_count_" burst (Firmware-2's
-  // #33 report: firmware has no config persistence, so a lost packet must be
-  // retried). encode_packet appends the CRC, so it is left zero-initialized
-  // here, matching send_drive_pid()'s convention.
+  // Firmware gyro yaw-rate loop tuning (Option C, task #33/#34). Same
+  // "re-send on (re)connect via pid_resend_count_" burst as send_drive_pid().
+  // The gyro bias is also re-sent after every IMU calibration; the firmware
+  // never persists it (volatile parameter).
   void send_yaw_pid()
   {
     if (!serial_)
     {
       return;
     }
-    LlSetYawPid pkt{};
-    pkt.type = PACKET_ID_LL_SET_YAW_PID;
-    pkt.yaw_kp = static_cast<float>(yaw_kp_);
-    pkt.yaw_ki = static_cast<float>(yaw_ki_);
-    pkt.trim_limit_mps = static_cast<float>(yaw_trim_limit_mps_);
-    pkt.enabled = yaw_loop_enabled_ ? 1u : 0u;
-    pkt.gyro_sign = static_cast<int8_t>(yaw_gyro_sign_);
+    const int gyro_sign = yaw_gyro_sign_ < 0 ? -1 : 1;
     // Forward the measured at-rest gyro-Z bias (raw sensor frame, the same value
     // subtracted before the /imu publish) so the firmware yaw loop regulates the
     // TRUE rate — otherwise an open-loop BackUp arcs by the bias. 0 until the IMU
     // has calibrated; the firmware clamps it hard before applying.
-    pkt.gyro_bias_radps = imu_cal_ready_ ? static_cast<float>(imu_cal_offset_gz_) : 0.0f;
-    if (send_raw_packet(reinterpret_cast<const uint8_t*>(&pkt),
-                        sizeof(LlSetYawPid) - sizeof(uint16_t)))
+    const double gyro_bias = imu_cal_ready_ ? imu_cal_offset_gz_ : 0.0;
+    const bool sent = send_param(FW_PARAM_ID_YAW_KP, yaw_kp_) &&
+                      send_param(FW_PARAM_ID_YAW_KI, yaw_ki_) &&
+                      send_param(FW_PARAM_ID_YAW_TRIM_LIMIT_MPS, yaw_trim_limit_mps_) &&
+                      send_param(FW_PARAM_ID_YAW_LOOP_ENABLED, yaw_loop_enabled_ ? 1.0 : 0.0) &&
+                      send_param(FW_PARAM_ID_YAW_GYRO_SIGN, gyro_sign) &&
+                      send_param(FW_PARAM_ID_YAW_GYRO_BIAS_RADPS, gyro_bias);
+    if (sent)
     {
       RCLCPP_INFO(get_logger(),
                   "Sent yaw-loop params: kp=%.3f ki=%.3f trim_limit_mps=%.3f enabled=%d "
@@ -2338,31 +2841,23 @@ private:
                   yaw_kp_,
                   yaw_ki_,
                   yaw_trim_limit_mps_,
-                  static_cast<int>(pkt.enabled),
-                  static_cast<int>(pkt.gyro_sign),
-                  static_cast<double>(pkt.gyro_bias_radps));
+                  yaw_loop_enabled_ ? 1 : 0,
+                  gyro_sign,
+                  gyro_bias);
     }
   }
 
-  // Push the runtime kinematics (max-speed cap + wheel base) to the firmware
-  // (PACKET_ID_LL_SET_KINEMATICS, protocol v4). Same "re-send on (re)connect via
-  // pid_resend_count_" burst as send_drive_pid()/send_yaw_pid() — the board has
-  // no config persistence. The firmware clamps max_mps to at most its compiled
-  // MAX_MPS (the wire can only LOWER the cap) and wheel_base to a sane range.
-  // Older firmware (protocol < 4) simply ignores the unknown packet ID and keeps
-  // its compile-time MAX_MPS/WHEEL_BASE.
+  // Push the runtime kinematics (max-speed cap + wheel base) to the firmware.
+  // Same reconnect burst as send_drive_pid(); the firmware coerces both into
+  // its envelope.
   void send_kinematics()
   {
     if (!serial_)
     {
       return;
     }
-    LlSetKinematics pkt{};
-    pkt.type = PACKET_ID_LL_SET_KINEMATICS;
-    pkt.max_mps = static_cast<float>(max_mps_);
-    pkt.wheel_base = static_cast<float>(wheel_track_);
-    if (send_raw_packet(reinterpret_cast<const uint8_t*>(&pkt),
-                        sizeof(LlSetKinematics) - sizeof(uint16_t)))
+    if (send_param(FW_PARAM_ID_MAX_MPS, max_mps_) &&
+        send_param(FW_PARAM_ID_WHEEL_BASE, wheel_track_))
     {
       RCLCPP_INFO(get_logger(),
                   "Sent kinematics: max_mps=%.3f wheel_base=%.3f",
@@ -2371,29 +2866,25 @@ private:
     }
   }
 
-  // Push the runtime safety limits (charge V/I ceiling + e-stop timeouts) to the
-  // firmware (PACKET_ID_LL_SET_SAFETY_LIMITS, protocol v5). Same reconnect burst
-  // as the other runtime-param packets. The firmware clamps every field so the
-  // wire can only TIGHTEN protection (charge ≤ compiled, trips ≤ compiled,
-  // play-clear ≥ compiled); older firmware (protocol < 5) ignores the unknown ID
-  // and keeps its compile-time board_defaults limits.
+  // Push the runtime safety limits (charge V/I ceiling + e-stop timings) to the
+  // firmware. Same reconnect burst as the other runtime parameters. The
+  // firmware coerces every value into its absolute envelope (fw_param_catalog.h)
+  // and reports what it applied; a clamped value is logged by
+  // handle_param_value().
   void send_safety_limits()
   {
     if (!serial_)
     {
       return;
     }
-    LlSetSafetyLimits pkt{};
-    pkt.type = PACKET_ID_LL_SET_SAFETY_LIMITS;
-    pkt.max_charge_voltage = static_cast<float>(max_charge_voltage_);
-    pkt.max_charge_current = static_cast<float>(max_charge_current_);
-    pkt.one_wheel_lift_ms = static_cast<uint16_t>(one_wheel_lift_ms_);
-    pkt.both_wheels_lift_ms = static_cast<uint16_t>(both_wheels_lift_ms_);
-    pkt.tilt_ms = static_cast<uint16_t>(tilt_emergency_ms_);
-    pkt.stop_button_ms = static_cast<uint16_t>(stop_button_ms_);
-    pkt.play_clear_ms = static_cast<uint16_t>(play_clear_ms_);
-    if (send_raw_packet(reinterpret_cast<const uint8_t*>(&pkt),
-                        sizeof(LlSetSafetyLimits) - sizeof(uint16_t)))
+    const bool sent = send_param(FW_PARAM_ID_MAX_CHARGE_VOLTAGE, max_charge_voltage_) &&
+                      send_param(FW_PARAM_ID_MAX_CHARGE_CURRENT, max_charge_current_) &&
+                      send_param(FW_PARAM_ID_ONE_WHEEL_LIFT_MS, one_wheel_lift_ms_) &&
+                      send_param(FW_PARAM_ID_BOTH_WHEELS_LIFT_MS, both_wheels_lift_ms_) &&
+                      send_param(FW_PARAM_ID_TILT_MS, tilt_emergency_ms_) &&
+                      send_param(FW_PARAM_ID_STOP_BUTTON_MS, stop_button_ms_) &&
+                      send_param(FW_PARAM_ID_PLAY_CLEAR_MS, play_clear_ms_);
+    if (sent)
     {
       RCLCPP_INFO(get_logger(),
                   "Sent safety limits: charge<=%.2fV/%.2fA trips[ms]=%d/%d/%d/%d play_clear=%d",
@@ -2405,6 +2896,213 @@ private:
                   stop_button_ms_,
                   play_clear_ms_);
     }
+  }
+
+  // Onboard LIS3DH tilt threshold. The firmware rewrites the register from its
+  // own sensor state machine, so a change never trips the register audit.
+  void send_imu_params()
+  {
+    if (!serial_)
+    {
+      return;
+    }
+    send_param(FW_PARAM_ID_IMU_INCLINATION_THRESHOLD, imu_inclination_threshold_);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Runtime parameter protocol (v7)
+  // ---------------------------------------------------------------------------
+
+  bool send_param(uint16_t id, double value)
+  {
+    if (!serial_)
+    {
+      return false;
+    }
+    LlSetParam pkt{};
+    pkt.type = PACKET_ID_LL_SET_PARAM;
+    pkt.param_id = id;
+    pkt.value = static_cast<float>(value);
+    firmware_params_.set_requested(id, pkt.value);
+    return send_raw_packet(reinterpret_cast<const uint8_t*>(&pkt),
+                           sizeof(LlSetParam) - sizeof(uint16_t));
+  }
+
+  void send_get_param(uint16_t id)
+  {
+    if (!serial_)
+    {
+      return;
+    }
+    LlGetParam pkt{};
+    pkt.type = PACKET_ID_LL_GET_PARAM;
+    pkt.param_id = id;
+    send_raw_packet(reinterpret_cast<const uint8_t*>(&pkt), sizeof(LlGetParam) - sizeof(uint16_t));
+  }
+
+  void send_param_commit()
+  {
+    if (!serial_)
+    {
+      return;
+    }
+    LlParamCommit pkt{};
+    pkt.type = PACKET_ID_LL_PARAM_COMMIT;
+    pkt.magic = kLlParamCommitMagic;
+    send_raw_packet(reinterpret_cast<const uint8_t*>(&pkt),
+                    sizeof(LlParamCommit) - sizeof(uint16_t));
+  }
+
+  bool send_param_store_reset(uint32_t request_id)
+  {
+    if (!serial_ || !serial_->is_open() || request_id == 0u)
+    {
+      return false;
+    }
+    LlParamStoreReset pkt{};
+    pkt.type = PACKET_ID_LL_PARAM_STORE_RESET;
+    pkt.magic = kLlParamStoreResetMagic;
+    pkt.request_id = request_id;
+    return send_raw_packet(reinterpret_cast<const uint8_t*>(&pkt),
+                           sizeof(LlParamStoreReset) - sizeof(uint16_t));
+  }
+
+  // The firmware answers GET_PARAM(ALL) at a bounded rate and its USB TX queue
+  // drops rather than blocks: re-ask a few times for anything still missing.
+  void recheck_firmware_param_reports()
+  {
+    if (!fw_compatible_ || param_report_retries_ >= kMaxParamReportRetries ||
+        now() < param_report_check_at_)
+    {
+      return;
+    }
+    const auto missing = firmware_params_.unreported();
+    if (missing.empty())
+    {
+      param_report_retries_ = kMaxParamReportRetries;
+      return;
+    }
+    ++param_report_retries_;
+    param_report_check_at_ = now() + rclcpp::Duration::from_seconds(kParamReportTimeoutS);
+    if (param_report_retries_ == kMaxParamReportRetries)
+    {
+      RCLCPP_WARN(get_logger(),
+                  "Firmware did not report %zu runtime parameter(s) (first: %s) — asking one "
+                  "last time; /hardware_bridge/firmware_params will show them as unreported.",
+                  missing.size(),
+                  firmware_param_name(missing.front()).c_str());
+    }
+    send_get_param(FW_PARAM_ALL);
+  }
+
+  void handle_param_value(const uint8_t* data, std::size_t len)
+  {
+    if (len < sizeof(LlParamValue))
+    {
+      return;
+    }
+    LlParamValue pkt{};
+    std::memcpy(&pkt, data, sizeof(LlParamValue));
+    const FirmwareParamReport result = firmware_params_.on_value(pkt);
+    const std::string name = firmware_param_name(pkt.param_id);
+    switch (result)
+    {
+      case FirmwareParamReport::kUnchanged:
+        return;
+      case FirmwareParamReport::kUnknownId:
+        RCLCPP_WARN(get_logger(),
+                    "Firmware does not know runtime parameter %s (id %u) — the STM32 firmware "
+                    "is older than this image; reflash it to apply this setting.",
+                    name.c_str(),
+                    static_cast<unsigned>(pkt.param_id));
+        return;
+      case FirmwareParamReport::kDiffersFromRequest:
+      {
+        const auto& state = firmware_params_.states().at(pkt.param_id);
+        RCLCPP_WARN(get_logger(),
+                    "Firmware applied %s = %g, not the requested %g: its envelope is "
+                    "[%g, %g]. Change the setting to a value inside it.",
+                    name.c_str(),
+                    static_cast<double>(state.applied),
+                    static_cast<double>(state.requested),
+                    static_cast<double>(state.min_value),
+                    static_cast<double>(state.max_value));
+        break;
+      }
+      case FirmwareParamReport::kUpdated:
+        break;
+    }
+    publish_firmware_params();
+  }
+
+  void handle_param_store_status(const uint8_t* data, std::size_t len)
+  {
+    if (len < sizeof(LlParamStoreStatus))
+    {
+      return;
+    }
+    LlParamStoreStatus pkt{};
+    std::memcpy(&pkt, data, sizeof(LlParamStoreStatus));
+    have_param_store_status_ = true;
+    if (++store_status_sequence_ == 0u)
+    {
+      ++store_status_sequence_;
+    }
+    const bool changed = firmware_params_.on_store_status(pkt, store_status_sequence_);
+    if (changed && pkt.last_commit == PARAM_COMMIT_ERROR)
+    {
+      RCLCPP_ERROR(get_logger(),
+                   "Firmware reported a parameter-store failure or rejected a reset request. "
+                   "Check per-parameter persisted flags; unstored values may revert after reboot.");
+    }
+    else if (changed && pkt.last_commit == PARAM_COMMIT_LOG_FULL)
+    {
+      RCLCPP_WARN(get_logger(),
+                  "Firmware parameter log is full. An explicit operator reset request is required "
+                  "before the next boot.");
+    }
+    else if (changed && pkt.last_commit == PARAM_COMMIT_RESET_PENDING)
+    {
+      RCLCPP_WARN(get_logger(),
+                  "Firmware reports parameter-store reset request %u armed or unresolved; "
+                  "a completed boot reset is not yet confirmed.",
+                  pkt.reset_request_id);
+    }
+    publish_firmware_params();
+  }
+
+  void publish_firmware_params()
+  {
+    if (!pub_firmware_params_)
+    {
+      return;
+    }
+    mowgli_interfaces::msg::FirmwareParams msg;
+    msg.stamp = now();
+    msg.firmware_incompatible = fw_handshake_done_ && !fw_compatible_;
+    msg.boot_source = firmware_params_.boot_source();
+    msg.last_commit = firmware_params_.last_commit();
+    msg.records_left = firmware_params_.records_left();
+    msg.reset_request_id = firmware_params_.reset_request_id();
+    msg.store_status_sequence = firmware_params_.store_status_sequence();
+    for (const auto& [id, state] : firmware_params_.states())
+    {
+      mowgli_interfaces::msg::FirmwareParam param;
+      param.id = id;
+      param.name = firmware_param_name(id);
+      param.requested_valid = state.requested_valid;
+      param.requested = state.requested;
+      param.reported = state.reported;
+      param.applied = state.applied;
+      param.default_value = state.default_value;
+      param.min_value = state.min_value;
+      param.max_value = state.max_value;
+      param.status = state.status;
+      param.persisted = state.persisted;
+      param.is_volatile = state.is_volatile;
+      msg.params.push_back(param);
+    }
+    pub_firmware_params_->publish(msg);
   }
 
   void on_reboot_board(const std::shared_ptr<std_srvs::srv::Trigger::Request>,
@@ -2423,6 +3121,109 @@ private:
     send_reboot_command();
     res->success = true;
     res->message = "reboot request sent; board will reset within ~1 s";
+  }
+
+  static bool steady_receipt_is_fresh(int64_t now_ns, int64_t receipt_ns, int64_t max_age_ns)
+  {
+    return receipt_ns > 0 && now_ns >= receipt_ns && now_ns - receipt_ns <= max_age_ns;
+  }
+
+  static uint32_t random_reset_request_id()
+  {
+    static std::mutex mutex;
+    static std::mt19937 generator(
+        []()
+        {
+          std::random_device source;
+          std::seed_seq seed{source(), source(), source(), source()};
+          return std::mt19937(seed);
+        }());
+    std::lock_guard<std::mutex> lock(mutex);
+    std::uniform_int_distribution<uint32_t> distribution(1u, std::numeric_limits<uint32_t>::max());
+    return distribution(generator);
+  }
+
+  FirmwareParamStoreResetState firmware_param_store_reset_state() const
+  {
+    constexpr int64_t kSerialFreshNs = 1'000'000'000;
+    constexpr int64_t kBoardStatusFreshNs = 1'500'000'000;
+
+    constexpr int64_t kOdometryFreshNs = 500'000'000;
+    constexpr int64_t kBladeFreshNs = 1'500'000'000;
+    constexpr int64_t kCommandWatchdogFreshNs = 500'000'000;
+    constexpr double kStoppedCommandEpsilon = 1.0e-3;
+    constexpr int16_t kStoppedWheelSpeedMmPerS = 5;
+    const int64_t now_ns = steadyNowNs();
+
+    FirmwareParamStoreResetState state;
+    state.serial_open = serial_ && serial_->is_open();
+    state.serial_fresh = steady_receipt_is_fresh(now_ns, last_serial_rx_steady_ns_, kSerialFreshNs);
+    state.protocol_compatible = fw_handshake_done_ && fw_compatible_;
+    state.board_status_fresh =
+        have_board_status_ &&
+        steady_receipt_is_fresh(now_ns, last_board_status_steady_ns_, kBoardStatusFreshNs);
+    state.board_initialized = board_initialized_;
+    state.high_level_status_fresh =
+        have_high_level_status_ && steady_receipt_is_fresh(now_ns,
+                                                           last_high_level_status_steady_ns_,
+                                                           mowgli_interfaces::kHighLevelFreshNs);
+    state.idle = current_mode_ == HL_MODE_IDLE;
+    state.odometry_fresh =
+        have_odometry_ &&
+        steady_receipt_is_fresh(now_ns, last_odometry_steady_ns_, kOdometryFreshNs);
+
+    const int64_t command_age_ns = now_ns - last_host_velocity_target_steady_ns_;
+    const bool command_known = have_host_velocity_target_ && command_age_ns >= 0;
+    const bool command_reports_zero =
+        std::abs(last_host_velocity_target_vx_) <= kStoppedCommandEpsilon &&
+        std::abs(last_host_velocity_target_wz_) <= kStoppedCommandEpsilon;
+    const bool command_watchdog_expired = command_age_ns > kCommandWatchdogFreshNs;
+    state.wheel_targets_zero = command_known && (command_reports_zero || command_watchdog_expired);
+    state.wheels_stationary = odometry_publisher_.wheels_stationary();
+    state.actual_wheel_speeds_zero =
+        std::abs(actual_left_velocity_mm_s_) <= kStoppedWheelSpeedMmPerS &&
+        std::abs(actual_right_velocity_mm_s_) <= kStoppedWheelSpeedMmPerS;
+    state.blade_status_fresh =
+        have_blade_status_ &&
+        steady_receipt_is_fresh(now_ns, last_blade_status_steady_ns_, kBladeFreshNs);
+    state.blade_target_off = !mow_enabled_ && !waiting_blade_resume_ && !dig_escaping_;
+    state.blade_inactive = !blade_active_;
+    state.blade_rpm_zero = blade_rpm_ == 0.0F;
+    state.reset_already_pending =
+        have_param_store_status_ && firmware_params_.last_commit() == PARAM_COMMIT_RESET_PENDING;
+    return state;
+  }
+
+  void on_reset_firmware_param_store(const std::shared_ptr<std_srvs::srv::Trigger::Request>,
+                                     std::shared_ptr<std_srvs::srv::Trigger::Response> res)
+  {
+    const auto state = firmware_param_store_reset_state();
+    const auto block_reason = firmware_param_store_reset_block_reason(state);
+    if (block_reason != FirmwareParamStoreResetBlockReason::kNone)
+    {
+      res->success = false;
+      res->message = std::string(firmware_param_store_reset_block_message(block_reason));
+      return;
+    }
+
+    uint32_t request_id = 0u;
+    do
+    {
+      request_id = random_reset_request_id();
+    } while (request_id == last_reset_request_id_sent_ ||
+             request_id == firmware_params_.reset_request_id());
+    last_reset_request_id_sent_ = request_id;
+
+    if (!send_param_store_reset(request_id))
+    {
+      res->success = false;
+      res->message = "failed to send the explicit parameter-store reset request";
+      return;
+    }
+
+    res->success = true;
+    res->message = "request_id=" + std::to_string(request_id) +
+                   "; reset request sent; waiting for matching firmware confirmation before reboot";
   }
 
   void on_set_firmware_debug(const std::shared_ptr<std_srvs::srv::SetBool::Request> req,
@@ -2484,8 +3285,82 @@ private:
     blade_active_ = pkt.is_active != 0u;
     blade_rpm_ = static_cast<float>(pkt.rpm);
     blade_status_time_ = now();
+    have_blade_status_ = true;
+    last_blade_status_steady_ns_ = steadyNowNs();
     blade_temperature_ = pkt.temperature;
-    blade_esc_current_ = static_cast<float>(pkt.power_watts);
+    blade_esc_current_ = blade_current_amps(pkt);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Firmware actuation interlock (firmware_interlock.hpp)
+  // ---------------------------------------------------------------------------
+
+  /// True once the board has completed a handshake reporting this image's
+  /// protocol. Gates every motion / blade / mode packet; never the heartbeat
+  /// (emergency stop + release), the handshake, telemetry or parameter reads.
+  [[nodiscard]] bool actuation_allowed() const
+  {
+    return mowgli_hardware::firmware_actuation_allowed(fw_handshake_done_, fw_compatible_);
+  }
+
+  void log_interlock_refusal(const char* what, const char* outcome)
+  {
+    RCLCPP_WARN_THROTTLE(get_logger(),
+                         *get_clock(),
+                         5000,
+                         "Firmware interlock: %s refused (%s) — the STM32 has not reported "
+                         "protocol v%u (handshake %s, board protocol v%u). Flash the matching "
+                         "firmware; actuation resumes automatically after the next handshake.",
+                         what,
+                         outcome,
+                         static_cast<unsigned>(kMowgliProtocolVersion),
+                         fw_handshake_done_ ? "done" : "pending",
+                         static_cast<unsigned>(fw_protocol_version_));
+  }
+
+  /// Called after every change to the handshake state. Engaging actively stops
+  /// the board (it may have been driving or mowing a moment ago); releasing
+  /// re-sends the BT's real mode so normal operation resumes without waiting
+  /// for the next high-level tick.
+  void apply_firmware_interlock_transition(bool was_allowed)
+  {
+    const auto transition = mowgli_hardware::interlock_transition(was_allowed, actuation_allowed());
+    if (transition == mowgli_hardware::InterlockTransition::kNone)
+    {
+      return;
+    }
+    if (transition == mowgli_hardware::InterlockTransition::kReleased)
+    {
+      RCLCPP_INFO(get_logger(),
+                  "Firmware interlock released: board speaks protocol v%u — actuation enabled.",
+                  static_cast<unsigned>(fw_protocol_version_));
+      send_high_level_state();
+      return;
+    }
+    RCLCPP_ERROR(get_logger(),
+                 "Firmware interlock ENGAGED: firmware protocol not verified — stopping wheels "
+                 "and blade, holding the board in IDLE.");
+    dig_escaping_ = false;
+    dig_escape_state_ = DigEscapeState{};
+    dig_invalidate_baselines();
+    cmd_vel_pipeline_.reset();
+    last_cmd_vx_ = 0.0;
+    last_cmd_wz_ = 0.0;
+    if (!serial_ || !serial_->is_open())
+    {
+      // Nothing to talk to (constructor, or the link is down); the next
+      // connect starts from the interlocked state anyway.
+      mow_enabled_ = false;
+      blade_intent_authorized_ = false;
+      cancelBladeResume();
+      return;
+    }
+    send_blade_command(0, desired_blade_direction_);
+    mow_enabled_ = false;
+    blade_intent_authorized_ = false;
+    cancelBladeResume();
+    send_cmd_vel_packet(0.0, 0.0);
+    send_high_level_state();
   }
 
   // ---------------------------------------------------------------------------
@@ -2506,6 +3381,7 @@ private:
 
     LlConfigRsp pkt{};
     std::memcpy(&pkt, data, sizeof(LlConfigRsp));
+    const bool was_allowed = actuation_allowed();
 
     fw_protocol_version_ = pkt.protocol_version;
     firmware_debug_enabled_ = (pkt.active_flags & CONFIG_FLAG_FIRMWARE_DEBUG) != 0u;
@@ -2530,6 +3406,10 @@ private:
 
     const bool version_changed = !had_handshake || previous_protocol != fw_protocol_version_ ||
                                  previous_version != fw_version_str_;
+    if (version_changed)
+    {
+      publish_firmware_params();  // firmware_incompatible follows the handshake
+    }
     if (fw_compatible_ && version_changed)
     {
       RCLCPP_INFO(get_logger(),
@@ -2543,7 +3423,7 @@ private:
       RCLCPP_ERROR(get_logger(),
                    "INCOMPATIBLE FIRMWARE: firmware v%s speaks protocol v%u but this image "
                    "expects protocol v%u. Reflash the STM32 firmware (see docs/FIRST_BOOT.md). "
-                   "Mowing is blocked until the versions match.",
+                   "Wheels, blade and mode changes are held stopped until the versions match.",
                    fw_version_str_.c_str(),
                    static_cast<unsigned>(fw_protocol_version_),
                    static_cast<unsigned>(kMowgliProtocolVersion));
@@ -2564,11 +3444,13 @@ private:
     {
       RCLCPP_INFO(get_logger(), "[FW_DIAG] Firmware debug disabled.");
     }
+    apply_firmware_interlock_transition(was_allowed);
   }
 
   // Reset the handshake state on (re)connect so a reflashed board is re-checked.
   void rearm_firmware_handshake()
   {
+    const bool was_allowed = actuation_allowed();
     fw_handshake_done_ = false;
     fw_compatible_ = false;
     fw_protocol_version_ = 0u;
@@ -2576,6 +3458,7 @@ private:
     config_req_resend_count_ = 5;
     config_control_resend_count_ = 0;
     fw_handshake_start_ = now();
+    apply_firmware_interlock_transition(was_allowed);
   }
 
   // Sends PACKET_ID_LL_HIGH_LEVEL_CONFIG_REQ on the first few heartbeats after a
@@ -2597,6 +3480,7 @@ private:
     // the handshake (or is otherwise unresponsive) → incompatible.
     if ((now() - fw_handshake_start_).seconds() > fw_handshake_timeout_s_)
     {
+      const bool was_allowed = actuation_allowed();
       fw_handshake_done_ = true;
       fw_compatible_ = false;
       fw_protocol_version_ = 0u;
@@ -2604,8 +3488,11 @@ private:
       RCLCPP_ERROR(get_logger(),
                    "INCOMPATIBLE FIRMWARE: the STM32 did not answer the version handshake "
                    "(no CONFIG_RSP in %.0f s). This firmware predates the version protocol — "
-                   "reflash it (see docs/FIRST_BOOT.md). Mowing is blocked until then.",
+                   "reflash it (see docs/FIRST_BOOT.md). Wheels, blade and mode changes are "
+                   "held stopped until then.",
                    fw_handshake_timeout_s_);
+      publish_firmware_params();
+      apply_firmware_interlock_transition(was_allowed);
     }
   }
 
@@ -2673,10 +3560,66 @@ private:
   // cmd_vel subscriber
   // ---------------------------------------------------------------------------
 
+  void on_high_level_status(mowgli_interfaces::msg::HighLevelStatus::ConstSharedPtr msg)
+  {
+    const uint8_t previous_mode = current_mode_;
+    const std::string previous_state_name = current_mode_state_name_;
+    if (previous_mode != msg->state)
+    {
+      cmd_vel_pipeline_.restart_from_applied();
+    }
+    bt_reported_mode_ = msg->state;
+    current_mode_ = msg->state;
+    current_mode_state_name_ = msg->state_name;
+    have_high_level_status_ = true;
+    last_high_level_status_steady_ns_ = steadyNowNs();
+    if (previous_mode != current_mode_ || previous_state_name != current_mode_state_name_)
+    {
+      RCLCPP_INFO(get_logger(),
+                  "hardware_bridge received HighLevelStatus: state=%u (%s), state_name='%s'",
+                  current_mode_,
+                  high_level_mode_name(current_mode_),
+                  current_mode_state_name_.c_str());
+      send_high_level_state();
+    }
+    RCLCPP_DEBUG(get_logger(),
+                 "High-level mode updated to %u (%s)",
+                 msg->state,
+                 msg->state_name.c_str());
+  }
+
   void on_cmd_vel(geometry_msgs::msg::TwistStamped::ConstSharedPtr msg)
   {
     double vx = msg->twist.linear.x;
     double wz = msg->twist.angular.z;
+
+    // Reject non-finite input before any shaping, mode inference, or state
+    // bookkeeping.  Discarding it lets the firmware's existing 200 ms
+    // cmd_vel watchdog deterministically stop the mower without refreshing
+    // the valid-command heartbeat.  The warning is throttled because this
+    // callback runs at command rate.
+    if (!mowgli_hardware::is_finite_velocity_command(vx, wz))
+    {
+      RCLCPP_WARN_THROTTLE(
+          get_logger(),
+          *get_clock(),
+          5000,
+          "Rejecting non-finite cmd_vel (linear.x=%f, angular.z=%f); command discarded.",
+          vx,
+          wz);
+      return;
+    }
+
+    // Firmware interlock: until the board has proven it speaks this image's
+    // protocol, every command is a stop. Zeroing it HERE (not only at the
+    // packet) keeps it from forcing a mode change below, from building slew
+    // state, and from feeding the dig detector a phantom commanded speed.
+    if (mowgli_hardware::interlock_refuses_velocity(actuation_allowed(), vx, wz))
+    {
+      log_interlock_refusal("cmd_vel", "sent as zero");
+      vx = 0.0;
+      wz = 0.0;
+    }
 
     // The firmware ignores cmd_vel when mode is IDLE.  When velocity commands
     // arrive before the BT publishes any high-level state, ensure the firmware
@@ -2723,68 +3666,35 @@ private:
       send_high_level_state();
     }
 
-    // Sub-deadband forward-velocity guard.
-    //
-    // A previous closed-loop deadband compensator BOOSTED sub-deadband
-    // commands to ~0.85 rad/s (or 0.13 m/s) to break through the
-    // firmware's PWM static friction. The boost produced motor pulses
-    // strong enough to register on the gyro but too short to generate
-    // measurable wheel encoder ticks. The wheel between-factor in
-    // fusion_graph then saw "stationary" while the IMU integrated real
-    // rotation, and the wheel/IMU disagreement piled up as
-    // stationary_hand_push spikes and σ_yaw drift during PRE_ROTATE
-    // and headland pivots.
-    //
-    // Policy: clamp any |vx| below min_linear_vel_ to zero. This was a
-    // hardcoded 0.15 m/s written for the old hand-rolled wheel-PI, whose
-    // PWM static friction couldn't move the chassis below ~0.15 — so
-    // commanding a sub-deadband forward velocity only produced motor buzz
-    // and a wheel/IMU mismatch (the boost approach pulsed the motors enough
-    // for the gyro to see rotation but too little for encoder ticks).
-    // Now the vendored PX4 PID firmware tracks slow setpoints, so the
-    // threshold is a runtime PARAM defaulting to 0.05: MPPI's regulated
-    // slow-creep (frequently < 0.15 near goals / on alignment) reaches the
-    // wheels and drives smoothly instead of a 0↔0.15 stop-go. Set
-    // min_linear_vel:=0.0 to disable the guard entirely, or raise it back
-    // toward 0.15 if a given chassis still can't execute slow forward.
-    //
-    // wz handling — Option C (task #34): the closed-loop yaw-rate shaping
-    // that used to live here (Option B, task #24 — a host-side PI closing
-    // on the gyro to absorb the firmware's nonlinear PWM→rotation response)
-    // has moved INTO FIRMWARE (task #33), which now runs the same closed
-    // loop without the ~50-90 ms USB round-trip latency that limited the
-    // host-side gains. wz is sent straight through, unshaped; see the
-    // firmware's own yaw_kp/yaw_ki (tuned via SET_DRIVE_PID, send_drive_pid())
-    // for the loop that used to be angular_rate_controller.hpp here.
-    //
-    // The sub-deadband |vx| → 0 guard is unchanged (linear has no clean
-    // host-side rate feedback — encoders slip; leave it to Nav2's loops).
-    constexpr double kMinCmdToConsider = 1.0e-3;  // ignore floating-point dust
-    if (std::abs(vx) > kMinCmdToConsider && std::abs(vx) < min_linear_vel_)
-    {
-      vx = 0.0;
-    }
-
-    // Remember what we were actually told to do; the dig monitor compares
-    // this against real-world progress (see dig_monitor_tick). Stamped
-    // because a command that stopped ARRIVING must not keep counting as a
-    // command: when a Nav2 goal aborts, cmd_vel simply goes silent, and a
-    // stale non-zero value here would let the detector accumulate evidence
-    // against a robot that is no longer being asked to move at all.
-    last_cmd_vx_ = vx;
-    last_cmd_vel_time_ = now();
-    have_cmd_vel_ = true;
-
+    // The manual soft deadband must not erase deliberate autonomous precision
+    // targets (including starts from rest). Only fresh BT status grants the
+    // exception; the unchanged NULL fallback above cannot grant it. All mux
+    // lanes still inherit this mode policy. Firmware safety is unchanged.
     // While escaping a dig, WE own the wire. Drop the incoming command
-    // entirely instead of forwarding it: the controller that dug the hole is
-    // still asking to drive forward into it, and the escape is a bounded,
-    // deliberately un-overridable manoeuvre. Normal command flow resumes the
-    // moment the budget is spent.
+    // entirely instead of forwarding it or advancing the slew state: the
+    // controller that dug the hole is still asking to drive forward into it.
     if (dig_escaping_)
     {
+      cmd_vel_pipeline_.reset();
       return;
     }
 
+    const auto command_now_ns = steadyNowNs();
+    const bool autonomous_precision =
+        mowgli_interfaces::autonomous_precision_allowed(bt_reported_mode_ == HL_MODE_AUTONOMOUS,
+                                                        have_high_level_status_,
+                                                        command_now_ns,
+                                                        last_high_level_status_steady_ns_);
+    const auto command = cmd_vel_pipeline_.shape({vx, wz},
+                                                 autonomous_precision,
+                                                 min_linear_vel_,
+                                                 {cmd_vel_linear_accel_limit_,
+                                                  cmd_vel_linear_decel_limit_,
+                                                  cmd_vel_angular_accel_limit_,
+                                                  cmd_vel_angular_decel_limit_},
+                                                 command_now_ns);
+    vx = command.vx;
+    wz = command.wz;
     send_cmd_vel_packet(vx, wz);
   }
 
@@ -2799,6 +3709,33 @@ private:
   {
     last_map_pose_x_ = msg->pose.pose.position.x;
     last_map_pose_y_ = msg->pose.pose.position.y;
+    // Release the repeat-dig latch once the robot is provably away from the
+    // spot (2x the same-spot radius): the operator lifted it clear, or HOME
+    // drove it out. Without this the only exit was the charger, so a robot
+    // carried onto open grass still refused Play ("DIG_OBSTRUCTION" forever).
+    if (dig_escalated_ && DigEscalationClearedByDisplacement(dig_escalation_x_,
+                                                             dig_escalation_y_,
+                                                             last_map_pose_x_,
+                                                             last_map_pose_y_,
+                                                             dig_escalate_cfg_.radius_m))
+    {
+      dig_escalated_ = false;
+      dig_latch_history_.clear();
+      publish_dig_escalated();
+      RCLCPP_INFO(get_logger(),
+                  "Dig escalation cleared: robot is %.2f m from the escalation point "
+                  "(%.2f, %.2f) — carried clear or driven out.",
+                  std::hypot(last_map_pose_x_ - dig_escalation_x_,
+                             last_map_pose_y_ - dig_escalation_y_),
+                  dig_escalation_x_,
+                  dig_escalation_y_);
+    }
+    if (DigProbationLeft(
+            dig_probation_, last_map_pose_x_, last_map_pose_y_, dig_escalate_cfg_.radius_m))
+    {
+      dig_probation_ = DigProbation{};
+      RCLCPP_INFO(get_logger(), "Dig probation ended: robot left the acknowledged obstruction.");
+    }
     // Worst axis of the position block; the detector compares a scalar
     // distance so the larger sigma is the honest one to gate on.
     // MAJOR AXIS of the xy covariance ellipse, not max(var_xx, var_yy).
@@ -2823,7 +3760,12 @@ private:
   /// sole safety authority (Invariant 9) — this only ever declines to act.
   [[nodiscard]] bool dig_escape_allowed() const
   {
-    return !emergency_active_ && !fw_latched_emergency_ && !is_charging_;
+    // Outside every recorded area the reverse would only take the mower further out (field
+    // 2026-10-26: three dig reverses of 0.30 m next to the boundary). The hard stop stands.
+    // Lost once already in a merge (#1022 replaced this term instead of adding to it); pinned by
+    // test_hardware_bridge_parameters.cpp DigEscapeIsRefusedOutsideEveryRecordedArea.
+    return !emergency_active_ && !fw_latched_emergency_ && !is_charging_ && actuation_allowed() &&
+           !outside_area_.load();
   }
 
   /// Drop the wheel/map baselines so the next live tick starts a fresh
@@ -2857,7 +3799,8 @@ private:
       {
         // Emergency asserted (or we docked) mid-escape — abandon it. The
         // firmware is already cutting the motors; do not fight it.
-        RCLCPP_WARN(get_logger(), "Dig escape aborted: emergency or charging asserted.");
+        RCLCPP_WARN(get_logger(),
+                    "Dig escape aborted: emergency, charging or firmware interlock asserted.");
         dig_escaping_ = false;
         dig_escape_state_ = DigEscapeState{};
         dig_invalidate_baselines();
@@ -2886,7 +3829,10 @@ private:
     }
 
     // ── Detection ─────────────────────────────────────────────────────────
-    if (tick_now < dig_rearm_deadline_)
+    // Stand down while the firmware interlock holds the wheels: nothing is
+    // commanded, and odometry from a board speaking another protocol is not
+    // evidence of anything.
+    if (tick_now < dig_rearm_deadline_ || !actuation_allowed())
     {
       dig_invalidate_baselines();
       return;
@@ -2901,7 +3847,10 @@ private:
     // firmware backstop still covers the blocked-wheel case meanwhile.
     const bool pose_fresh =
         have_map_pose_ && (tick_now - last_map_pose_time_).seconds() < dig_pose_timeout_s_;
-    if (!pose_fresh)
+    const bool independent_pose_fresh =
+        have_dig_gnss_pose_ &&
+        (tick_now - last_dig_gnss_pose_time_).seconds() < dig_pose_timeout_s_;
+    if (!pose_fresh || !independent_pose_fresh)
     {
       dig_invalidate_baselines();
       return;
@@ -2910,7 +3859,8 @@ private:
     // Treat a command that has stopped arriving as no command at all.
     const bool cmd_fresh =
         have_cmd_vel_ && (tick_now - last_cmd_vel_time_).seconds() < dig_cmd_timeout_s_;
-    const double cmd_vx = cmd_fresh ? last_cmd_vx_ : 0.0;
+    const double cmd_tyre_speed =
+        cmd_fresh ? WorstCommandedTyreSpeed(last_cmd_vx_, last_cmd_wz_, wheel_track_) : 0.0;
 
     // A stale gyro means the turn exclusion cannot be evaluated. Report a
     // yaw rate above any plausible threshold so DigDecide stands down rather
@@ -2930,16 +3880,31 @@ private:
     // — see dig_detector.hpp.
     const DigVerdict verdict = DigDecide(dig_cfg_,
                                          dig_state_,
-                                         cmd_vx,
+                                         cmd_tyre_speed,
                                          wheel_step,
                                          last_map_pose_x_,
                                          last_map_pose_y_,
                                          trust_sigma,
                                          yaw_rate,
-                                         dt);
+                                         dt,
+                                         last_dig_gnss_pose_x_,
+                                         last_dig_gnss_pose_y_);
 
     if (verdict.action != DigAction::kDig)
     {
+      const double progress_floor = dig_cfg_.progress_fraction * verdict.wheel_dist;
+      if (verdict.wheel_dist >= dig_cfg_.min_wheel_dist && verdict.map_dist < progress_floor &&
+          verdict.independent_dist >= progress_floor)
+      {
+        RCLCPP_WARN_THROTTLE(get_logger(),
+                             *get_clock(),
+                             5000,
+                             "Dig candidate vetoed: encoders %.2f m, fused pose %.2f m, "
+                             "raw RTK %.2f m — chassis progress confirmed.",
+                             verdict.wheel_dist,
+                             verdict.map_dist,
+                             verdict.independent_dist);
+      }
       return;
     }
 
@@ -2950,14 +3915,18 @@ private:
   {
     RCLCPP_WARN(get_logger(),
                 "DIG DETECTED at map (%.2f, %.2f): encoders claimed %.2f m but the fused "
-                "pose moved %.2f m (GNSS sigma %.3f m, graph sigma %.3f m). "
+                "pose moved %.2f m and raw RTK moved %.2f m "
+                "(GNSS sigma %.3f m, graph sigma %.3f m). "
                 "Hard stop + bounded reverse.",
                 last_map_pose_x_,
                 last_map_pose_y_,
                 verdict.wheel_dist,
                 verdict.map_dist,
+                verdict.independent_dist,
                 dig_gnss_acc_m_,
                 last_map_sigma_);
+
+    cmd_vel_pipeline_.reset();
 
     // 1. Hard stop, immediately and on the wire — not a request to whichever
     //    controller is driving, which is the one that just dug the hole.
@@ -2967,15 +3936,144 @@ private:
     //    even if the escape is cut short by an emergency.
     publish_dig_event(verdict);
 
-    // 3. Begin the bounded reverse (executed by subsequent monitor ticks).
+    // 3. Repeat-dig bookkeeping. Deliberately placed between the per-event
+    //    response and the escape: escalation ADDS a flag, it never replaces
+    //    or suppresses anything the bridge already does for a single dig.
+    note_dig_for_escalation();
+
+    // 4. Begin the bounded reverse (executed by subsequent monitor ticks).
     dig_escape_state_ = DigEscapeState{};
     dig_escaping_ = dig_escape_allowed();
     if (!dig_escaping_)
     {
       RCLCPP_WARN(get_logger(),
-                  "Dig escape suppressed: emergency active or robot charging. "
-                  "Stop stands; no reverse commanded.");
+                  "Dig escape suppressed: emergency active, robot charging or firmware "
+                  "protocol not verified. Stop stands; no reverse commanded.");
     }
+  }
+
+  /// Record this latch and, if it is the N'th at the same spot, raise the
+  /// escalation flag. Commands NOTHING — see dig_escalation.hpp for why
+  /// stopping the mission belongs to the behaviour tree and not to this
+  /// layer, which only ever reduces motion.
+  void note_dig_for_escalation()
+  {
+    if (!DigEscalationEnabled(dig_escalate_cfg_))
+    {
+      return;
+    }
+
+    const double t = now().seconds();
+    // One strike on an acknowledged spot (see DigProbation).
+    const bool on_probation = DigProbationReEscalates(dig_probation_,
+                                                      last_map_pose_x_,
+                                                      last_map_pose_y_,
+                                                      dig_escalate_cfg_.radius_m);
+    const bool escalate = on_probation || ShouldEscalate(dig_escalate_cfg_,
+                                                         dig_latch_history_,
+                                                         last_map_pose_x_,
+                                                         last_map_pose_y_,
+                                                         t);
+    const int nearby = DigNearbyLatchCount(dig_latch_history_,
+                                           last_map_pose_x_,
+                                           last_map_pose_y_,
+                                           t,
+                                           dig_escalate_cfg_.radius_m,
+                                           dig_escalate_cfg_.window_s);
+
+    dig_latch_history_ = DigRecordLatch(
+        dig_latch_history_, last_map_pose_x_, last_map_pose_y_, t, dig_escalate_cfg_.window_s);
+
+    if (!escalate || dig_escalated_)
+    {
+      return;  // not yet, or already latched — log and publish exactly once
+    }
+
+    dig_escalated_ = true;
+    dig_escalation_x_ = last_map_pose_x_;
+    dig_escalation_y_ = last_map_pose_y_;
+    dig_probation_ = DigProbation{};
+    if (on_probation)
+    {
+      RCLCPP_ERROR(get_logger(),
+                   "Dig escalation: dug in again at map (%.2f, %.2f), inside the obstruction the "
+                   "operator acknowledged — stopping.",
+                   last_map_pose_x_,
+                   last_map_pose_y_);
+      publish_dig_escalated();
+      return;
+    }
+    RCLCPP_ERROR(get_logger(),
+                 "Dig escalation: %d latches within %.2f m in %.0f s at map (%.2f, %.2f) — "
+                 "the robot cannot free itself here; stopping.",
+                 nearby,
+                 dig_escalate_cfg_.radius_m,
+                 dig_escalate_cfg_.window_s,
+                 last_map_pose_x_,
+                 last_map_pose_y_);
+    publish_dig_escalated();
+  }
+
+  /// Operator override for dig_escalated_ — see the service registration and
+  /// dig_escalated_'s doc comment. Never refused while latched: past
+  /// dig_escalate_clear_distance_m_ from the anchor the robot was demonstrably
+  /// moved away and this is a plain clear; closer, it is an acknowledgement
+  /// from the spot (the GUI asks the operator to confirm it before Play) and
+  /// the spot goes on probation so one more dig there holds the robot again
+  /// (dig_escalation.hpp, DigProbation).
+  void on_clear_dig_escalation(const std::shared_ptr<std_srvs::srv::Trigger::Request>,
+                               std::shared_ptr<std_srvs::srv::Trigger::Response> res)
+  {
+    if (!dig_escalated_)
+    {
+      res->success = true;
+      res->message = "no dig escalation is currently active";
+      return;
+    }
+    const double dist =
+        std::hypot(last_map_pose_x_ - dig_escalation_x_, last_map_pose_y_ - dig_escalation_y_);
+    const bool moved_clear = CanClearDigEscalation(dig_escalation_x_,
+                                                   dig_escalation_y_,
+                                                   last_map_pose_x_,
+                                                   last_map_pose_y_,
+                                                   dig_escalate_clear_distance_m_);
+    dig_escalated_ = false;
+    dig_latch_history_.clear();
+    dig_probation_ =
+        moved_clear ? DigProbation{} : DigProbation{true, dig_escalation_x_, dig_escalation_y_};
+    publish_dig_escalated();
+
+    char buf[192];
+    if (moved_clear)
+    {
+      std::snprintf(buf,
+                    sizeof(buf),
+                    "dig escalation cleared (moved %.2f m from the obstruction)",
+                    dist);
+    }
+    else
+    {
+      std::snprintf(buf,
+                    sizeof(buf),
+                    "dig escalation acknowledged %.2f m from the obstruction — one more dig within "
+                    "%.2f m of it stops the robot again",
+                    dist,
+                    dig_escalate_cfg_.radius_m);
+    }
+    RCLCPP_INFO(get_logger(),
+                "Dig escalation released by the operator at (%.2f, %.2f): %s",
+                dig_escalation_x_,
+                dig_escalation_y_,
+                buf);
+    res->success = true;
+    res->message = buf;
+  }
+
+  void publish_dig_escalated()
+  {
+    std_msgs::msg::Bool msg;
+    msg.data = dig_escalated_;
+    pub_dig_escalated_->publish(msg);
   }
 
   void publish_dig_event(const DigVerdict& verdict)
@@ -2996,12 +4094,82 @@ private:
   /// Single point where a velocity command reaches the firmware.
   void send_cmd_vel_packet(double vx, double wz)
   {
+    if (mowgli_interfaces::updateMaintenanceActive())
+    {
+      cmd_vel_pipeline_.reset();
+      vx = 0.0;
+      wz = 0.0;
+    }
+    // Firmware interlock (firmware_interlock.hpp): every caller — on_cmd_vel,
+    // the dig escape, the blade-on freshness zero — funnels through here, so
+    // nothing non-zero reaches a board whose protocol is not verified.
+    const bool allowed = actuation_allowed();
+    if (mowgli_hardware::interlock_refuses_velocity(allowed, vx, wz))
+    {
+      log_interlock_refusal("cmd_vel", "sent as zero");
+    }
+    const auto interlocked = mowgli_hardware::interlock_velocity(allowed, vx, wz);
+    vx = interlocked.vx;
+    wz = interlocked.wz;
+    // Keep this final construction boundary defensive as well: callers such
+    // as the bounded dig escape pass doubles.  Check float32 representability
+    // before narrowing: converting an out-of-range double is not a safe way
+    // to detect wire overflow.
+    if (!mowgli_hardware::is_float32_representable_velocity_command(vx, wz))
+    {
+      RCLCPP_WARN_THROTTLE(get_logger(),
+                           *get_clock(),
+                           5000,
+                           "Refusing non-finite or out-of-range LlCmdVel values "
+                           "(linear.x=%f, angular.z=%f).",
+                           vx,
+                           wz);
+      return;
+    }
+
+    // The pre-check establishes that both conversions are within float32's
+    // finite range.
+    const float wire_vx = static_cast<float>(vx);
+    const float wire_wz = static_cast<float>(wz);
+
     LlCmdVel pkt{};
     pkt.type = PACKET_ID_LL_CMD_VEL;
-    pkt.linear_x = static_cast<float>(vx);
-    pkt.angular_z = static_cast<float>(wz);
+    pkt.linear_x = wire_vx;
+    pkt.angular_z = wire_wz;
 
-    send_raw_packet(reinterpret_cast<const uint8_t*>(&pkt), sizeof(LlCmdVel) - sizeof(uint16_t));
+    if (send_raw_packet(reinterpret_cast<const uint8_t*>(&pkt),
+                        sizeof(LlCmdVel) - sizeof(uint16_t)))
+    {
+      // Both consumers track the successfully written packet, not an attempted
+      // send: blade re-assert freshness and parameter-reset target safety.
+      const int64_t sent_ns = steadyNowNs();
+      last_cmd_vel_packet_ns_ = sent_ns;
+      have_host_velocity_target_ = true;
+      last_host_velocity_target_vx_ = wire_vx;
+      last_host_velocity_target_wz_ = wire_wz;
+      last_host_velocity_target_steady_ns_ = sent_ns;
+      cmd_vel_pipeline_.record_applied(wire_vx, wire_wz);
+      // Dig evidence follows the actual final packet, including direct escape
+      // and maintenance stops, never a suppressed ramp or failed write.
+      last_cmd_vx_ = wire_vx;
+      last_cmd_wz_ = wire_wz;
+      last_cmd_vel_time_ = now();
+      have_cmd_vel_ = true;
+    }
+    else
+    {
+      return;
+    }
+
+    // Exact host command represented by the packet above. The firmware keeps
+    // final authority and may still reject motion because of an emergency or
+    // another board-level safety condition.
+    geometry_msgs::msg::TwistStamped applied;
+    applied.header.stamp = now();
+    applied.header.frame_id = "base_footprint";
+    applied.twist.linear.x = wire_vx;
+    applied.twist.angular.z = wire_wz;
+    pub_cmd_vel_applied_->publish(applied);
   }
 
   // ---------------------------------------------------------------------------
@@ -3012,10 +4180,33 @@ private:
                         std::shared_ptr<mowgli_interfaces::srv::MowerControl::Response> res)
   {
     const bool requested_enable = (req->mow_enabled != 0u);
+    // Firmware interlock (firmware_interlock.hpp): an ENABLE is refused while
+    // the board has not proven it speaks this image's protocol. The OFF is
+    // still written, and the caller is told — FollowStrip and the GUI read
+    // `success` — so nothing waits for a blade that will never spin.
+    if (mowgli_hardware::interlock_refuses_blade(actuation_allowed(), requested_enable ? 1u : 0u))
+    {
+      // Not throttled: a service call is rare and the operator pressed something.
+      RCLCPP_WARN(get_logger(),
+                  "Firmware interlock: MowerControl blade enable REFUSED — the STM32 has not "
+                  "reported protocol v%u (handshake %s, board protocol v%u). Blade kept OFF.",
+                  static_cast<unsigned>(kMowgliProtocolVersion),
+                  fw_handshake_done_ ? "done" : "pending",
+                  static_cast<unsigned>(fw_protocol_version_));
+      mow_enabled_ = false;
+      blade_intent_authorized_ = false;
+      cancelBladeResume();
+      send_blade_command(0, desired_blade_direction_);
+      res->success = false;
+      return;
+    }
     // Dry-run inhibit (issue #195). Suppresses an ENABLE only; a DISABLE always
     // passes through in either state, so a stop can never be swallowed. The
     // firmware stays the sole blade safety authority — this is NOT an interlock.
     mow_enabled_ = blade_enable_allowed(requested_enable, mowing_enabled_);
+    // Only an explicit request authorizes later re-asserts, and never one made
+    // during an emergency (blade_reassert.hpp).
+    blade_intent_authorized_ = mow_enabled_ && !emergency_active_ && !fw_latched_emergency_;
 
     if (requested_enable && !mow_enabled_)
     {
@@ -3029,12 +4220,125 @@ private:
                 mow_enabled_ ? "true" : "false",
                 req->mow_direction);
 
-    // Send blade command to STM32
-    send_blade_command(mow_enabled_ ? 1u : 0u, req->mow_direction);
+    if (mow_enabled_)
+    {
+      desired_blade_direction_ = req->mow_direction;
+      if (lift_detected_)
+        blade_was_enabled_before_lift_ = true;
+    }
+    else
+      cancelBladeResume();
+
+    // Repeated BT ONs must not bypass the lift-clear delay. Protective OFFs
+    // leave the desired direction intact; explicit OFF cancels recovery above.
+    const bool enable_now = mow_enabled_ && !lift_detected_ && !waiting_blade_resume_;
+    if (enable_now && !emergency_active_ && !fw_latched_emergency_)
+      send_blade_on_with_fresh_velocity();
+    else
+      send_blade_command(enable_now ? 1u : 0u, desired_blade_direction_);
 
     // The request was accepted and acted on — a suppressed enable is a
     // configured behaviour, not a failure.
     res->success = true;
+  }
+
+  // Re-send a blade ON the firmware dropped (blade_reassert.hpp), on the
+  // heartbeat tick. The firmware stays the sole blade authority: this repeats
+  // the caller's own request, never across an emergency, and only when the
+  // firmware reports the blade stopped.
+  void blade_reassert_tick()
+  {
+    const bool emergency = emergency_active_ || fw_latched_emergency_;
+    if (emergency)
+      blade_intent_authorized_ = false;
+
+    const std::int64_t now_ns = steadyNowNs();
+    const auto age_s = [now_ns](std::int64_t then_ns)
+    {
+      return then_ns == 0 ? 1e9 : static_cast<double>(now_ns - then_ns) * 1e-9;
+    };
+
+    BladeReassertInputs in;
+    in.mow_enabled = mow_enabled_;
+    in.enable_allowed = !lift_detected_ && !waiting_blade_resume_;
+    in.intent_authorized = blade_intent_authorized_;
+    in.emergency_active = emergency;
+    const auto max_blade_status_age_ns =
+        static_cast<std::int64_t>(blade_reassert_cfg_.max_blade_status_age_s * 1.0e9);
+    in.blade_status_fresh =
+        have_blade_status_ &&
+        steady_receipt_is_fresh(now_ns, last_blade_status_steady_ns_, max_blade_status_age_ns);
+    in.blade_active = blade_active_;
+    in.cmd_vel_age_s = age_s(last_cmd_vel_packet_ns_);
+    in.since_last_blade_cmd_s = age_s(last_blade_cmd_ns_);
+
+    if (!blade_intent_mismatch(in))
+    {
+      blade_mismatch_since_ns_ = 0;
+      return;
+    }
+    if (blade_mismatch_since_ns_ == 0)
+      blade_mismatch_since_ns_ = now_ns;
+
+    if (should_reassert_blade_on(in, blade_reassert_cfg_))
+    {
+      RCLCPP_INFO_THROTTLE(get_logger(),
+                           *get_clock(),
+                           2000,
+                           "Blade ON re-asserted: mow_enabled=true but the firmware reports the "
+                           "blade stopped (last cmd_vel %.0f ms ago).",
+                           in.cmd_vel_age_s * 1e3);
+      // Automatic retries require the existing velocity producer to be live.
+      // Never manufacture a zero packet here: that could renew blade authority
+      // after the firmware stopped it because the command producer disappeared.
+      send_blade_command(1, desired_blade_direction_);
+      return;
+    }
+
+    if (age_s(blade_mismatch_since_ns_) < blade_reassert_cfg_.mismatch_warn_after_s)
+      return;
+    const char* reason = emergency                   ? "an emergency is active"
+                         : !blade_intent_authorized_ ? "no blade request since the last emergency"
+                         : in.cmd_vel_age_s > blade_reassert_cfg_.max_cmd_vel_age_s
+                             ? "no cmd_vel is flowing, so the firmware would refuse a blade ON"
+                             : "the firmware keeps refusing it (IDLE gate, motor-link re-arm or "
+                               "a blade fault)";
+    RCLCPP_WARN_THROTTLE(get_logger(),
+                         *get_clock(),
+                         10000,
+                         "Blade requested ON but the firmware has reported it stopped for %.0f s: "
+                         "%s.",
+                         age_s(blade_mismatch_since_ns_),
+                         reason);
+  }
+
+  // Firmware accepts a blade ON only when a CMD_VEL packet arrived recently.
+  // During readiness, collision_monitor may suppress repeated zeros after its
+  // idle timeout, so create a fresh zero at the hardware boundary when needed.
+  // This is always a stop command; once the controller starts, its normal
+  // velocity stream takes over. Never send the blade ON unless the stop packet
+  // (if required) was successfully written inside the firmware freshness window.
+  void send_blade_on_with_fresh_velocity()
+  {
+    const auto max_age_ns =
+        static_cast<std::int64_t>(blade_reassert_cfg_.max_cmd_vel_age_s * 1.0e9);
+    const auto fresh_cmd_vel = [this, max_age_ns]()
+    {
+      const auto now_ns = steadyNowNs();
+      return last_cmd_vel_packet_ns_ != 0 && now_ns >= last_cmd_vel_packet_ns_ &&
+             now_ns - last_cmd_vel_packet_ns_ <= max_age_ns;
+    };
+
+    if (!fresh_cmd_vel())
+      send_cmd_vel_packet(0.0, 0.0);
+    if (fresh_cmd_vel())
+      send_blade_command(1, desired_blade_direction_);
+  }
+
+  void cancelBladeResume()
+  {
+    blade_was_enabled_before_lift_ = false;
+    waiting_blade_resume_ = false;
   }
 
   void on_emergency_stop(const std::shared_ptr<mowgli_interfaces::srv::EmergencyStop::Request> req,
@@ -3042,6 +4346,8 @@ private:
   {
     if (req->emergency != 0u)
     {
+      cancelBladeResume();
+      blade_intent_authorized_ = false;
       RCLCPP_WARN(get_logger(), "Emergency stop requested via service.");
       emergency_active_ = true;
     }
@@ -3064,6 +4370,7 @@ private:
   rclcpp::Publisher<mowgli_interfaces::msg::Status>::SharedPtr pub_status_;
   rclcpp::Publisher<mowgli_interfaces::msg::Emergency>::SharedPtr pub_emergency_;
   rclcpp::Publisher<mowgli_interfaces::msg::Power>::SharedPtr pub_power_;
+  rclcpp::Publisher<geometry_msgs::msg::TwistStamped>::SharedPtr pub_cmd_vel_applied_;
   rclcpp::Publisher<sensor_msgs::msg::Imu>::SharedPtr pub_imu_;
   rclcpp::Publisher<sensor_msgs::msg::MagneticField>::SharedPtr pub_mag_raw_;
   // Owns ~/wheel_odom + ~/wheel_ticks and all wheel-tick decode/aggregation
@@ -3097,21 +4404,73 @@ private:
   bool dig_escaping_{false};
   rclcpp::Time dig_rearm_deadline_{0, 0, RCL_ROS_TIME};
 
-  /// Latest commanded forward velocity, captured in on_cmd_vel, with the
-  /// time it arrived — a command that goes silent must stop counting.
+  // ── Repeat-dig escalation (see dig_escalation.hpp) ───────────────────────
+  rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr pub_dig_escalated_;
+  rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr srv_clear_dig_escalation_;
+  DigEscalationCfg dig_escalate_cfg_;
+  /// Floor-clamped clear-distance threshold — see its declare_parameter call
+  /// for why it is independent of dig_escalate_cfg_.radius_m.
+  double dig_escalate_clear_distance_m_{0.50};
+  DigLatchHistory dig_latch_history_;
+  /// Latched once the robot proves it cannot free itself at one spot. Cleared
+  /// (1) unconditionally when the robot reaches the charger (mating with the
+  /// dock is unambiguous proof it physically left the obstruction, whether the
+  /// operator carried it out or it drove home); (2) automatically once the
+  /// fused pose has moved kDigEscalationClearFactor x dig_escalate_radius_m
+  /// away from dig_escalation_{x,y}_ (carried clear by the operator, or driven
+  /// out on a HOME — checked in on_filtered_map_odom); (3) on operator request
+  /// via ~/clear_dig_escalation (see on_clear_dig_escalation): past
+  /// dig_escalate_clear_distance_m_ from the anchor it is a plain clear;
+  /// closer it is an operator ACKNOWLEDGEMENT that puts the spot on
+  /// dig_probation_. Nothing clears it on its own while the robot sits
+  /// against the object, so the tree's DigObstructionGuard holds the mission
+  /// until the operator acts.
+  bool dig_escalated_{false};
+  /// Spot the operator acknowledged without moving the robot away from it:
+  /// the next dig latch within dig_escalate_cfg_.radius_m re-escalates at
+  /// once (DigProbationReEscalates). Ends at the charger or once the fused
+  /// pose is kDigEscalationClearFactor x radius away (DigProbationLeft).
+  DigProbation dig_probation_;
+  /// Map-frame position last_map_pose_{x,y}_ held when dig_escalated_ was set
+  /// — the "same spot" both the displacement clear and ~/clear_dig_escalation
+  /// measure distance from.
+  double dig_escalation_x_{0.0};
+  double dig_escalation_y_{0.0};
+
+  /// Latest successfully written differential-drive packet, with its send time. Both components are
+  /// required: a pure pivot has vx == 0 while its tyres are still moving across the ground.
   double last_cmd_vx_{0.0};
+  double last_cmd_wz_{0.0};
   bool have_cmd_vel_{false};
   rclcpp::Time last_cmd_vel_time_{0, 0, RCL_ROS_TIME};
   /// A cmd_vel older than this no longer counts as "commanded to move" [s].
   /// Controllers publish at 10-20 Hz, so this is many missed cycles.
   static constexpr double dig_cmd_timeout_s_ = 0.5;
 
+  // Continuous ramp and successfully written output are distinct: manual
+  // policy may suppress a ramp step. Reset on disconnect/dig ownership.
+  mowgli_hardware::CmdVelPipeline cmd_vel_pipeline_;
+  double cmd_vel_linear_accel_limit_{0.30};
+  double cmd_vel_linear_decel_limit_{0.60};
+  double cmd_vel_angular_accel_limit_{1.0};
+  double cmd_vel_angular_decel_limit_{2.0};
+
   /// Fused-pose (map-frame) tracking.
   bool have_map_pose_{false};
+  /// map_server: the robot is outside every recorded area (/map_server_node/outside_area).
+  std::atomic<bool> outside_area_{false};
+  rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr outside_area_sub_;
   double last_map_pose_x_{0.0};
   double last_map_pose_y_{0.0};
   double last_map_sigma_{0.0};
   rclcpp::Time last_map_pose_time_{0, 0, RCL_ROS_TIME};
+
+  /// Fresh RTK-Fixed receiver position. It is an independent false-positive
+  /// veto for the fused-pose dig comparison, never a wheel-derived signal.
+  bool have_dig_gnss_pose_{false};
+  double last_dig_gnss_pose_x_{0.0};
+  double last_dig_gnss_pose_y_{0.0};
+  rclcpp::Time last_dig_gnss_pose_time_{0, 0, RCL_ROS_TIME};
 
   /// Receiver-reported position quality, for the dig detector's trust gate.
   /// The factor graph's own marginal is NOT usable for this — see
@@ -3142,11 +4501,13 @@ private:
   bool have_dig_tick_{false};
   rclcpp::Time last_dig_tick_{0, 0, RCL_ROS_TIME};
   rclcpp::Subscription<mowgli_interfaces::msg::GnssStatus>::SharedPtr sub_gnss_status_;
+  rclcpp::Subscription<mowgli_interfaces::msg::AbsolutePose>::SharedPtr sub_gps_absolute_pose_;
   rclcpp::Subscription<mowgli_interfaces::msg::HighLevelStatus>::SharedPtr sub_hl_status_;
 
   rclcpp::Service<mowgli_interfaces::srv::MowerControl>::SharedPtr srv_mower_control_;
   rclcpp::Service<mowgli_interfaces::srv::EmergencyStop>::SharedPtr srv_emergency_stop_;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr srv_reboot_board_;
+  rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr srv_reset_firmware_param_store_;
   rclcpp::Service<std_srvs::srv::SetBool>::SharedPtr srv_set_firmware_debug_;
 
   // Client (not server, unlike the srv_* members above): calls
@@ -3170,6 +4531,7 @@ private:
   // Serial-link RX watchdog (auto-reconnect on flash / board reboot / unplug).
   double serial_rx_timeout_s_{2.0};
   rclcpp::Time last_serial_rx_time_{0, 0, RCL_ROS_TIME};
+  std::int64_t last_serial_rx_steady_ns_{0};
   double high_level_rate_{2.0};
 
   std::unique_ptr<SerialPort> serial_;
@@ -3200,6 +4562,7 @@ private:
   bool mowing_enabled_{true};
   bool lift_detected_{false};
   rclcpp::Time lift_start_time_;
+  uint8_t desired_blade_direction_{0};
   bool blade_was_enabled_before_lift_{false};
   rclcpp::Time lift_cleared_time_;
   bool waiting_blade_resume_{false};
@@ -3222,17 +4585,34 @@ private:
   int tilt_emergency_ms_{500};
   int stop_button_ms_{100};
   int play_clear_ms_{2000};
+  int imu_inclination_threshold_{56};
+  // Runtime parameter bookkeeping (protocol v8): requested vs applied.
+  FirmwareParamTracker firmware_params_;
+  rclcpp::Publisher<mowgli_interfaces::msg::FirmwareParams>::SharedPtr pub_firmware_params_;
+  bool have_param_store_status_{false};
+  uint32_t last_reset_request_id_sent_{0u};
+  uint32_t store_status_sequence_{0u};
+  static constexpr double kParamReportTimeoutS = 3.0;
+  static constexpr int kMaxParamReportRetries = 3;
+  int param_report_retries_{kMaxParamReportRetries};
+  rclcpp::Time param_report_check_at_{0, 0, RCL_ROS_TIME};
   // Drive-motor wheel-velocity PID gains + feedforward, pushed to the STM32
   // (PACKET_ID_LL_SET_DRIVE_PID). Defaults mirror the firmware compile-time
   // fallback. The board has no persistence, so the bridge re-sends on every
   // (re)connect; pid_resend_count_ > 0 makes send_drive_pid() fire on the next
   // N heartbeat ticks (seeded so the first packet survives USB re-enumeration /
   // firmware boot even if one is dropped).
-  double wheel_pid_kp_{0.2};
-  double wheel_pid_ki_{0.092};
-  double wheel_pid_kd_{0.01};
-  double wheel_pid_integral_limit_{15.0};
+  double wheel_pid_kp_{kTemplateWheelPidKp};
+  double wheel_pid_ki_{kTemplateWheelPidKi};
+  double wheel_pid_kd_{kTemplateWheelPidKd};
+  double wheel_pid_integral_limit_{kTemplateWheelPidIntegralLimit};
   double wheel_pid_pwm_per_mps_{282.135};
+  // Motor stiction estimate [PWM] the wheel_pid_* set must bridge
+  // (drive_gain_sanity.hpp); startup-only. When the startup set fails the
+  // gate, drive_gains_below_deadband_ makes send_drive_pid() substitute the
+  // template gains until a set-parameters change passes it.
+  double deadband_pwm_{40.0};
+  bool drive_gains_below_deadband_{false};
   int pid_resend_count_{5};
 
   // Firmware gyro yaw-rate loop (Option C, task #33/#34). Defaults are the
@@ -3264,18 +4644,35 @@ private:
   bool firmware_debug_requested_{false};
   bool firmware_debug_enabled_{false};
 
-  // Host-side sub-deadband forward-velocity clamp (on_cmd_vel): any |vx| below
-  // this is zeroed before reaching the firmware. Lowered from the legacy 0.15
-  // (hand-rolled wheel-PI breakaway) to 0.05 now the vendored PX4 PID can track
-  // slow setpoints — lets MPPI's regulated slow-creep actually drive instead of
-  // a 0↔0.15 stop-go. Runtime-tunable (add_on_set_parameters_callback) for live
-  // field iteration without a rebuild.
+  // Manual/input soft deadband; AUTONOMOUS precision commands bypass both
+  // linear filters, retaining the finite slew and firmware safety envelope.
   double min_linear_vel_{0.05};
   rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr min_lin_vel_cb_handle_;
   bool mow_enabled_{false};
+  // Blade intent re-assert (blade_reassert.hpp). Steady-clock stamps, 0 = never.
+  BladeReassertConfig blade_reassert_cfg_{};
+  bool blade_intent_authorized_{false};
+  std::int64_t last_cmd_vel_packet_ns_{0};
+  std::int64_t last_blade_cmd_ns_{0};
+  std::int64_t blade_mismatch_since_ns_{0};
   bool is_charging_{false};
   uint8_t current_mode_{0};
   std::string current_mode_state_name_{"UNSET"};
+  bool have_board_status_{false};
+  bool board_initialized_{false};
+  std::int64_t last_board_status_steady_ns_{0};
+  bool have_high_level_status_{false};
+  // Written only by HighLevelStatus, never by the cmd_vel mode fallback.
+  uint8_t bt_reported_mode_{HL_MODE_NULL};
+  std::int64_t last_high_level_status_steady_ns_{0};
+  bool have_odometry_{false};
+  std::int64_t last_odometry_steady_ns_{0};
+  int16_t actual_left_velocity_mm_s_{0};
+  int16_t actual_right_velocity_mm_s_{0};
+  bool have_host_velocity_target_{false};
+  float last_host_velocity_target_vx_{0.0F};
+  float last_host_velocity_target_wz_{0.0F};
+  std::int64_t last_host_velocity_target_steady_ns_{0};
   uint8_t last_sent_mode_{255};
   std::string last_sent_mode_state_name_{"UNSET"};
   uint8_t gps_quality_{0};
@@ -3289,8 +4686,11 @@ private:
 
   // Blade motor state (updated from LlBladeStatus packets)
   bool blade_active_{false};
+  std::string blade_requested_direction_{"unknown"};
   float blade_rpm_{0.0f};
   rclcpp::Time blade_status_time_{0, 0, RCL_ROS_TIME};
+  bool have_blade_status_{false};
+  std::int64_t last_blade_status_steady_ns_{0};
   float blade_temperature_{0.0f};
   float blade_esc_current_{0.0f};
   uint8_t last_reset_cause_{RESET_CAUSE_UNKNOWN};
@@ -3337,7 +4737,10 @@ private:
   static constexpr double kImuPacketRateHz = 90.0;
   static constexpr int kImuDeadRepeatLogMs = 30000;
   ImuLivenessState imu_liveness_{};
-  rclcpp::Time imu_dead_last_log_{};
+  // Must be ROS time: it is subtracted from now(), and a default-constructed
+  // rclcpp::Time is RCL_SYSTEM_TIME, which makes that subtraction throw and
+  // kill the node the first time the IMU goes dead.
+  rclcpp::Time imu_dead_last_log_{0, 0, RCL_ROS_TIME};
 
   bool dock_pose_written_{false};
 };

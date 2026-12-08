@@ -1057,6 +1057,26 @@
                 }
             }
         },
+        "/settings/hardware-backend": {
+            "get": {
+                "description": "HARDWARE_BACKEND from the runtime env (default mowgli)",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "settings"
+                ],
+                "summary": "returns the active hardware backend",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/api.HardwareBackendResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/settings/schema": {
             "get": {
                 "description": "returns the JSON Schema for mower configuration parameters",
@@ -1509,6 +1529,74 @@
         }
     },
     "definitions": {
+        "api.BlackboxStatusResponse": {
+            "type": "object",
+            "properties": {
+                "buffered_bytes": {
+                    "type": "integer"
+                },
+                "buffered_records": {
+                    "type": "integer"
+                },
+                "buffered_seconds": {
+                    "type": "number"
+                },
+                "capture_id": {
+                    "type": "string"
+                },
+                "coalesced_triggers": {
+                    "type": "integer"
+                },
+                "completed_snapshots": {
+                    "type": "integer"
+                },
+                "config": {
+                    "$ref": "#/definitions/blackbox.Config"
+                },
+                "dropped_messages": {
+                    "type": "integer"
+                },
+                "effective_memory_bytes": {
+                    "type": "integer"
+                },
+                "effective_pre_seconds": {
+                    "type": "integer"
+                },
+                "history_evictions": {
+                    "type": "integer"
+                },
+                "last_error": {
+                    "type": "string"
+                },
+                "last_write_seconds": {
+                    "type": "number"
+                },
+                "memory_pressure": {
+                    "type": "boolean"
+                },
+                "phase": {
+                    "type": "string"
+                },
+                "recordings": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/blackbox.Snapshot"
+                    }
+                },
+                "skipped_trigger_sources": {
+                    "type": "integer"
+                },
+                "topics": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/api.blackboxTopicStatus"
+                    }
+                },
+                "warning": {
+                    "type": "string"
+                }
+            }
+        },
         "api.Container": {
             "type": "object",
             "properties": {
@@ -1548,6 +1636,17 @@
             "properties": {
                 "error": {
                     "type": "string"
+                }
+            }
+        },
+        "api.FleetCoordinationResponse": {
+            "type": "object",
+            "properties": {
+                "settings": {
+                    "$ref": "#/definitions/providers.CoordinatorSettings"
+                },
+                "status": {
+                    "$ref": "#/definitions/providers.CoordinatorStatus"
                 }
             }
         },
@@ -2248,6 +2347,9 @@
                 "is_navigation_area": {
                     "type": "boolean"
                 },
+                "mow_angle_deg": {
+                    "type": "number"
+                },
                 "name": {
                     "type": "string"
                 },
@@ -2262,6 +2364,44 @@
                     "items": {
                         "$ref": "#/definitions/geometry.Polygon"
                     }
+                },
+                "proposed_obstacle_info": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/mowgli.MapObstacleInfo"
+                    }
+                },
+                "proposed_obstacles": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/geometry.Polygon"
+                    }
+                },
+                "ring_direction": {
+                    "type": "integer"
+                },
+                "start_x": {
+                    "type": "number"
+                },
+                "start_y": {
+                    "type": "number"
+                }
+            }
+        },
+        "mowgli.MapObstacleInfo": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "integer"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "pending": {
+                    "type": "boolean"
+                },
+                "source": {
+                    "type": "integer"
                 }
             }
         },

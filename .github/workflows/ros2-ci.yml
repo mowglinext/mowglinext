@@ -1,12 +1,20 @@
 name: ROS2 — CI
 
 on:
+  workflow_call:
   push:
     branches: [main, dev, 'feat/**', 'fix/**', 'refactor/**', 'chore/**', 'perf/**']
     paths:
       - 'ros2/**'
+      - '.devcontainer/**'
       - 'tools/motor/**'
       - 'install/config/mowgli/**'
+      - 'firmware/stm32/ros_usbnode/include/heartbeat_emergency_policy.hpp'
+      # Pure firmware headers compiled by mowgli_hardware's tests (protocol v7
+      # runtime parameters): a firmware-only change must still re-run them.
+      - 'firmware/stm32/ros_usbnode/include/fw_param_log.h'
+      - 'firmware/stm32/ros_usbnode/include/fw_param_catalog.h'
+      - 'firmware/stm32/ros_usbnode/include/board_defaults.h'
       - '.github/workflows/ros2-ci.yml'
   # NOTE: deliberately NO `paths:` filter here, and `dev` is included alongside
   # `main`. Two bugs used to hide in this block:
@@ -21,15 +29,15 @@ on:
   #      BLOCKED. A job skipped by an `if:` condition, in contrast, reports as
   #      skipped and satisfies branch protection — hence the `changes` job
   #      below, which moves the path filtering from the trigger into a job gate.
+  # Feature-stack PRs need the same gates; path filtering stays in the changes job.
   pull_request:
-    branches: [main, dev]
 
 concurrency:
-  group: ros2-ci-${{ github.ref }}
+  group: ros2-ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
-  ROS_DISTRO: kilted
+  ROS_DISTRO: lyrical
 
 jobs:
   # ─── Change Detection ────────────────────────────────────────────────────────
@@ -50,6 +58,11 @@ jobs:
         uses: actions/checkout@v6
         with:
           fetch-depth: 0
+
+      # This job runs on EVERY pull request (no paths filter), which is the point:
+      # the rollback comes from branches that never meant to touch a submodule.
+      - name: Submodule gitlinks match their recorded pins
+        run: bash .github/scripts/check_submodule_pins.sh
 
       - name: Detect ROS2-relevant paths
         id: filter
@@ -73,7 +86,11 @@ jobs:
             exit 0
           fi
           CHANGED=$(git diff --name-only "$BASE" HEAD -- \
-            'ros2/**' 'tools/motor/**' 'install/config/mowgli/**' \
+            'ros2/**' '.devcontainer/**' 'tools/motor/**' 'install/config/mowgli/**' \
+            'firmware/stm32/ros_usbnode/include/heartbeat_emergency_policy.hpp' \
+            'firmware/stm32/ros_usbnode/include/fw_param_log.h' \
+            'firmware/stm32/ros_usbnode/include/fw_param_catalog.h' \
+            'firmware/stm32/ros_usbnode/include/board_defaults.h' \
             '.github/workflows/ros2-ci.yml')
           if [ -n "$CHANGED" ]; then
             echo "ROS2-relevant changes:"; echo "$CHANGED"
@@ -127,9 +144,15 @@ jobs:
   # the matrix-suffixed names.
   build-and-test:
     name: Build & Test (ROS2 kilted)
-    runs-on: ubuntu-24.04
+    # Keep the protected check name stable; the build itself now runs Lyrical.
+    runs-on: ubuntu-26.04
     needs: changes
     if: needs.changes.outputs.ros2 == 'true'
+
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.cache/ccache
+      CCACHE_COMPILERCHECK: content
+      CCACHE_MAXSIZE: 1G
 
     defaults:
       run:
@@ -160,6 +183,10 @@ jobs:
 
       - name: Preinstall ROS apt source package
         working-directory: .
+        env:
+          # Authenticate release-metadata lookup: the shared runner IP can
+          # exhaust GitHub's anonymous API quota and receive HTTP 403.
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           # setup-ros currently synthesizes the GitHub release asset filename
           # for ros2-apt-source. Preinstall the package from the release
@@ -183,12 +210,25 @@ jobs:
       # custom-factor API, so the Docker image build (ros2/Dockerfile stage 0)
       # builds 4.3a1 from source and lands it under /opt/gtsam. We mirror the
       # same recipe here, cached so subsequent runs are instant.
+      #
+      # -Wno-error=array-bounds: GTSAM 4.3a1 hardcodes -Werror. The GitHub
+      # `ubuntu-26.04` runner is Ubuntu's `amd64v3` variant, so its GCC 15
+      # targets x86-64-v3 (AVX2) by default — with NO -march flag from us
+      # ("Build for native architecture: Disabled" in the configure summary).
+      # At that ISA level GCC 15 emits a false-positive -Warray-bounds on
+      # Eigen's AVX ploadu() of fixed-size Vector3/Matrix13 temporaries
+      # (EssentialMatrix.cpp / FundamentalMatrix.cpp), which -Werror turns
+      # into a hard build failure. The baseline-amd64 ros:lyrical-ros-base
+      # image (and every arm64 build) never enables AVX, so the Docker
+      # recipe only carries the flag to stay in lockstep with this one. Keep
+      # the flag in `-Wno-error=` form — a bare -Wno-error would be
+      # overridden by GTSAM's later target-level -Werror.
       - name: Cache GTSAM build
         id: cache-gtsam
         uses: actions/cache@v4
         with:
           path: /opt/gtsam
-          key: gtsam-4.3a1-${{ runner.os }}-noble
+          key: gtsam-4.3a1-${{ runner.os }}-resolute-lyrical-noerr-array-bounds
 
       - name: Build GTSAM 4.3a1 from source
         working-directory: .
@@ -203,6 +243,8 @@ jobs:
           cd gtsam && mkdir build && cd build
           cmake .. \
             -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_STANDARD=20 \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
             -DCMAKE_INSTALL_PREFIX=/opt/gtsam \
             -DGTSAM_BUILD_TESTS=OFF \
             -DGTSAM_BUILD_EXAMPLES_ALWAYS=OFF \
@@ -213,8 +255,11 @@ jobs:
             -DGTSAM_WITH_TBB=OFF \
             -DGTSAM_WITH_EIGEN_MKL=OFF \
             -DGTSAM_INSTALL_MATLAB_TOOLBOX=OFF \
-            -DBUILD_SHARED_LIBS=ON
-          sudo make -j$(nproc) install
+            -DBUILD_SHARED_LIBS=ON \
+            -DCMAKE_CXX_FLAGS=-Wno-error=array-bounds
+          sudo mkdir -p /opt/gtsam
+          sudo chown "$(id -u):$(id -g)" /opt/gtsam
+          make -j$(nproc) install
           # The ldconfig + CMAKE_PREFIX_PATH setup is done in subsequent
           # steps so that cached restores also see the library.
 
@@ -242,7 +287,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /opt/fields2cover-300
-          key: f2c-3.0.0-884d895-${{ runner.os }}-noble
+          key: f2c-3.0.0-884d895-${{ runner.os }}-resolute-lyrical
 
       - name: Build Fields2Cover v3 from source
         working-directory: .
@@ -262,9 +307,12 @@ jobs:
           git clone https://github.com/Fields2Cover/Fields2Cover.git f2c3
           cd f2c3 && git checkout 884d895b59192882476e986ba44ea9143a06a6a9
           sed -i '1i #include <iomanip>' src/fields2cover/utils/visualizer.cpp
+          sed -i '1i #include <algorithm>' src/fields2cover/types/Graph.cpp
           mkdir build && cd build
           cmake .. \
             -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_STANDARD=20 \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
             -DCMAKE_INSTALL_PREFIX=/opt/fields2cover-300 \
             -DBUILD_TESTS=OFF \
             -DBUILD_PYTHON=OFF \
@@ -272,7 +320,9 @@ jobs:
             -DBUILD_DOC=OFF \
             -DALLOW_PARALLELIZATION=ON \
             -DBUILD_SHARED_LIBS=ON
-          sudo make -j$(nproc) install
+          sudo mkdir -p /opt/fields2cover-300
+          sudo chown "$(id -u):$(id -g)" /opt/fields2cover-300
+          make -j$(nproc) install
 
       - name: Register Fields2Cover in linker + CMake search paths
         run: |
@@ -286,6 +336,37 @@ jobs:
           sudo ldconfig
           echo "CMAKE_PREFIX_PATH=/opt/fields2cover-300:$CMAKE_PREFIX_PATH" >> $GITHUB_ENV
 
+      # Install on cache hits too: the prefix contains our source-built overlay,
+      # not its apt-provided build/runtime dependencies. Fingerprint all installed
+      # package versions to include transitive dependencies and the ROS underlay.
+      - name: Install pinned Lyrical vendor dependencies + ccache
+        id: vendor-deps
+        working-directory: .
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ccache
+          xargs sudo apt-get install -y --no-install-recommends < ros2/lyrical-vendor-packages.txt
+          sudo mkdir -p /opt/lyrical_vendor
+          sudo chown "$(id -u):$(id -g)" /opt/lyrical_vendor
+          PACKAGES_HASH=$(dpkg-query -W -f='${binary:Package}=${Version}\n' \
+            | LC_ALL=C sort | sha256sum | cut -d ' ' -f 1)
+          echo "packages=$PACKAGES_HASH" >> "$GITHUB_OUTPUT"
+
+      # Exact matches only: never restore an overlay built with different pins,
+      # patches, build flags, apt dependencies, compiler, or runner platform.
+      - name: Cache pinned Lyrical source dependencies
+        id: cache-lyrical-vendor
+        uses: actions/cache@v4
+        with:
+          path: /opt/lyrical_vendor
+          key: lyrical-vendor-v1-${{ runner.os }}-${{ runner.arch }}-ubuntu26.04-${{ env.ROS_DISTRO }}-${{ hashFiles('ros2/scripts/build_lyrical_vendor.sh', 'ros2/lyrical-vendor-packages.txt') }}-${{ steps.vendor-deps.outputs.packages }}
+
+      - name: Build pinned Lyrical source dependencies
+        working-directory: .
+        if: steps.cache-lyrical-vendor.outputs.cache-hit != 'true'
+        run: |
+          bash ros2/scripts/build_lyrical_vendor.sh
+
       - name: Cache rosdep
         uses: actions/cache@v4
         with:
@@ -296,29 +377,43 @@ jobs:
 
       # Only opennav_coverage_msgs (the action types) is used from the
       # opennav_coverage submodule; the upstream server subpackages are pinned
-      # to F2C 1.2.1 and must NOT be built (they #include fields2cover.h from
-      # the v1 install). The Docker image drops the same COLCON_IGNORE markers
-      # (Dockerfile stage); mirror that here or opennav_coverage fails the build.
-      - name: COLCON_IGNORE upstream opennav_coverage subpackages
+      # to F2C 1.2.1 and must NOT be built.
+      - name: COLCON_IGNORE external workspace packages
         run: |
           for p in opennav_coverage opennav_coverage_bt opennav_coverage_demo \
                    opennav_coverage_navigator opennav_row_coverage; do
             touch "src/opennav_coverage/$p/COLCON_IGNORE" 2>/dev/null || true
           done
 
+          # Universal GNSS and MowgliMAVROS are external sidecars. Their
+          # packages must not be discovered as part of the MowgliNext workspace.
+          touch src/external/universal-gnss/COLCON_IGNORE
+          touch src/external/mowglimavros/COLCON_IGNORE
+
       - name: Install rosdep dependencies
         run: |
           source /opt/ros/${{ env.ROS_DISTRO }}/setup.bash
+          source /opt/lyrical_vendor/local_setup.bash
           sudo apt-get update
+
+          # libmosquitto has no rosdep key (see ros2/Dockerfile). Without it
+          # mowgli_monitoring silently compiles the StubMqttClient instead of
+          # the shipped MosquittoMqttClient, which is how PR #604 passed CI
+          # while the image build failed. -DMOWGLI_REQUIRE_MOSQUITTO=ON below
+          # turns that silent fallback into a configure error.
+          sudo apt-get install -y --no-install-recommends libmosquitto-dev
+
           rosdep update --rosdistro ${{ env.ROS_DISTRO }}
           # skip-keys:
+          # - grid_map, Beluga and Smac come from /opt/lyrical_vendor
+          # - webots_ros2_driver is built by the dedicated simulation image
           # - the opennav_coverage server subpackages are intentionally not
           #   part of this CI build (only opennav_coverage_msgs is used)
           rosdep install \
             --from-paths src \
             --ignore-src \
             --rosdistro ${{ env.ROS_DISTRO }} \
-            --skip-keys "opennav_coverage opennav_coverage_bt opennav_coverage_demo opennav_coverage_navigator opennav_row_coverage" \
+            --skip-keys "webots_ros2_driver webots_ros2_control grid_map_core grid_map_ros grid_map_msgs beluga_ros nav2_smac_planner opennav_coverage opennav_coverage_bt opennav_coverage_demo opennav_coverage_navigator opennav_row_coverage" \
             -y
 
       - name: Cache colcon workspace
@@ -332,17 +427,57 @@ jobs:
           restore-keys: |
             colcon-v2-${{ env.ROS_DISTRO }}-
 
+      # Actions caches are immutable. A key per run/attempt saves new compiler
+      # entries even after a prefix restore; ccache validates compiler contents,
+      # flags and headers itself. Keep the existing colcon cache alongside it.
+      - name: Cache ROS2 compiler objects
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-ros2-v1-${{ runner.os }}-${{ runner.arch }}-ubuntu26.04-${{ env.ROS_DISTRO }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ccache-ros2-v1-${{ runner.os }}-${{ runner.arch }}-ubuntu26.04-${{ env.ROS_DISTRO }}-
+
+      - name: Initialize ccache statistics
+        run: |
+          ccache --version
+          ccache --zero-stats
+
       - name: Build workspace
         run: |
           source /opt/ros/${{ env.ROS_DISTRO }}/setup.bash
+          source /opt/lyrical_vendor/local_setup.bash
           colcon build \
             --cmake-args -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_STANDARD=20 \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DMOWGLI_REQUIRE_MOSQUITTO=ON \
             --parallel-workers $(nproc) \
             --event-handlers console_cohesion+
+
+      - name: Report ccache statistics
+        if: always()
+        continue-on-error: true
+        run: |
+          ccache --show-stats --verbose | tee /tmp/ros2-ccache-stats.txt
+          {
+            echo '### ROS2 ccache statistics (this run)'
+            echo '```text'
+            cat /tmp/ros2-ccache-stats.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Test workspace package scripts
+        run: |
+          source /opt/ros/${{ env.ROS_DISTRO }}/setup.bash
+          source /opt/lyrical_vendor/local_setup.bash
+          python3 -m pytest -q scripts/test_workspace_package_scripts.py
 
       - name: Run tests
         run: |
           source /opt/ros/${{ env.ROS_DISTRO }}/setup.bash
+          source /opt/lyrical_vendor/local_setup.bash
           source install/setup.bash
           colcon test \
             --return-code-on-test-failure \
@@ -352,6 +487,7 @@ jobs:
       - name: Validate mowgli_tools package entrypoint
         run: |
           source /opt/ros/${{ env.ROS_DISTRO }}/setup.bash
+          source /opt/lyrical_vendor/local_setup.bash
           source install/setup.bash
           ros2 pkg prefix mowgli_tools
           ros2 run mowgli_tools tune_drive_pid --help | tee /tmp/mowgli_tools_help.txt
@@ -363,10 +499,9 @@ jobs:
           set -eo pipefail
           pwd
           ls -la
-          find / -name setup.bash 2>/dev/null | grep install || true
-          find / -type d -name install 2>/dev/null | head -50 || true
           set +u
           source /opt/ros/${{ env.ROS_DISTRO }}/setup.bash
+          source /opt/lyrical_vendor/local_setup.bash
           source "${GITHUB_WORKSPACE}/ros2/install/setup.bash"
           set -u
           # This CI job runs on the GitHub-hosted runner checkout under
@@ -432,7 +567,10 @@ jobs:
             echo "No merge-base with origin/main — skipping."
             exit 0
           fi
+          # Webots .proto files are VRML, not clang-format's Protobuf language.
+          # Match the C/C++ gate without reformatting simulator scene sources.
           DIFF=$(git-clang-format-18 --binary clang-format-18 \
+                   --extensions c,cc,cpp,cxx,h,hh,hpp,hxx,ipp,inl \
                    --style=file:ros2/.clang-format --diff "$BASE" -- \
                    ros2/src 2>/dev/null || true)
           case "$DIFF" in

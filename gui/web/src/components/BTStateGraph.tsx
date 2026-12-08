@@ -1,3 +1,4 @@
+import {NODES, nodeFor, type Node} from "./btStateGraphModel";
 import {useTranslation} from "react-i18next";
 import {useThemeMode} from "../theme/ThemeContext.tsx";
 
@@ -16,43 +17,11 @@ interface BTStateGraphProps {
   detail?: string;
 }
 
-interface Node {
-  key: string;
-  /** i18n key (under the btStateGraph namespace) for the display label. */
-  labelKey: string;
-  x: number;
-  y: number;
-  group: 'cycle' | 'fault' | 'manual';
-}
-
 interface Edge {
   from: string;
   to: string;
   curve?: number;
 }
-
-const NODES: Node[] = [
-  // main cycle (left to right)
-  {key: 'IDLE_DOCKED',   labelKey: 'nodeDocked',   x: 60,  y: 70, group: 'cycle'},
-  {key: 'UNDOCKING',     labelKey: 'nodeUndock',   x: 170, y: 70, group: 'cycle'},
-  {key: 'TRANSIT',       labelKey: 'nodeTransit',  x: 280, y: 70, group: 'cycle'},
-  {key: 'MOWING',        labelKey: 'nodeMow',      x: 390, y: 70, group: 'cycle'},
-  {key: 'RETURNING_HOME', labelKey: 'nodeReturn',  x: 500, y: 70, group: 'cycle'},
-  {key: 'DOCKING',       labelKey: 'nodeDock',     x: 610, y: 70, group: 'cycle'},
-  {key: 'CHARGING',      labelKey: 'nodeCharge',   x: 720, y: 70, group: 'cycle'},
-
-  // fault row (below)
-  {key: 'OBSTACLE_BACKOFF',          labelKey: 'nodeObstacle', x: 170, y: 140, group: 'fault'},
-  {key: 'RAIN_DETECTED_DOCKING',     labelKey: 'nodeRainDock', x: 280, y: 140, group: 'fault'},
-  {key: 'LOW_BATTERY_DOCKING',       labelKey: 'nodeLowBatt',  x: 390, y: 140, group: 'fault'},
-  {key: 'BOUNDARY_RECOVERY',         labelKey: 'nodeRecovery', x: 500, y: 140, group: 'fault'},
-  {key: 'EMERGENCY',                 labelKey: 'nodeEstop',    x: 610, y: 140, group: 'fault'},
-  {key: 'FAILURE',                   labelKey: 'nodeFailure',  x: 720, y: 140, group: 'fault'},
-
-  // manual row (above)
-  {key: 'MANUAL_MOWING',  labelKey: 'nodeManual',    x: 390, y: 20,  group: 'manual'},
-  {key: 'RECORDING',      labelKey: 'nodeRecording', x: 280, y: 20,  group: 'manual'},
-];
 
 const EDGES: Edge[] = [
   {from: 'IDLE_DOCKED', to: 'UNDOCKING'},
