@@ -19,6 +19,8 @@ const (
 	maxReconnectDelay     = 30 * time.Second
 	callServiceTimeout    = 10 * time.Second
 	defaultWriteTimeout   = 5 * time.Second
+	defaultPingInterval   = 5 * time.Second
+	defaultPongTimeout    = 15 * time.Second
 )
 
 // subscriberEntry associates a caller-supplied ID with its callback.
@@ -122,6 +124,8 @@ type Client struct {
 	reconnectDelay time.Duration
 	maxReconnect   time.Duration
 	writeTimeout   time.Duration
+	pingInterval   time.Duration
+	pongTimeout    time.Duration
 
 	subIDCounter  atomic.Uint32
 	callIDCounter atomic.Uint32
@@ -185,6 +189,8 @@ func NewClient(url string) *Client {
 		reconnectDelay: defaultReconnectDelay,
 		maxReconnect:   maxReconnectDelay,
 		writeTimeout:   defaultWriteTimeout,
+		pingInterval:   defaultPingInterval,
+		pongTimeout:    defaultPongTimeout,
 		dialer: websocket.Dialer{
 			Subprotocols:     []string{"foxglove.sdk.v1"},
 			HandshakeTimeout: 10 * time.Second,
@@ -232,26 +238,19 @@ func (c *Client) Close() error {
 	var err error
 	c.closeOnce.Do(func() {
 		close(c.done)
-	}
-
-	c.connMu.Lock()
-	defer c.connMu.Unlock()
-
-	if c.conn == nil {
-		return nil
-	}
-
-	err := c.conn.WriteControl(
-		websocket.CloseMessage,
-		websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""),
-		time.Now().Add(c.writeTimeout),
-	)
-	closeErr := c.conn.Close()
-	c.connected.Store(false)
-
-	if closeErr != nil {
-		return fmt.Errorf("foxglove: close: %w", closeErr)
-	}
+		c.connMu.Lock()
+		defer c.connMu.Unlock()
+		if c.conn == nil {
+			return
+		}
+		// Closing the socket interrupts both ReadMessage and any heartbeat write.
+		// No new connection may be installed once done is closed.
+		err = c.conn.Close()
+		c.connected.Store(false)
+		if heartbeat := c.heartbeat.Load(); heartbeat != nil {
+			heartbeat.connected.Store(false)
+		}
+	})
 	return err
 }
 
@@ -475,7 +474,7 @@ func (c *Client) CallService(ctx context.Context, service string, args interface
 	copy(buf[13:13+len(encoding)], encoding)
 	copy(buf[13+len(encoding):], cdrData)
 
-	err = c.writeMessage(websocket.BinaryMessage, buf)
+	err = c.writeMessageOn(conn, websocket.BinaryMessage, buf)
 	if err != nil {
 		return nil, fmt.Errorf("foxglove: CallService send: %w", err)
 	}
@@ -527,10 +526,16 @@ func (c *Client) writeJSON(v interface{}) error {
 // terminal; close the socket so readPump triggers the existing reconnect and
 // desired subscriptions are replayed on the replacement connection.
 func (c *Client) writeMessage(messageType int, data []byte) error {
+	return c.writeMessageOn(nil, messageType, data)
+}
+
+// A service request belongs to the connection that supplied its service ID.
+// Never send it on a replacement transport after serialization/registration.
+func (c *Client) writeMessageOn(expected *websocket.Conn, messageType int, data []byte) error {
 	c.connMu.Lock()
 	defer c.connMu.Unlock()
-	if c.conn == nil {
-		return fmt.Errorf("foxglove: write: no connection")
+	if c.conn == nil || (expected != nil && c.conn != expected) {
+		return fmt.Errorf("foxglove: write: connection unavailable or replaced")
 	}
 	if err := c.conn.SetWriteDeadline(time.Now().Add(c.writeTimeout)); err != nil {
 		_ = c.conn.Close()
@@ -543,33 +548,29 @@ func (c *Client) writeMessage(messageType int, data []byte) error {
 	return err
 }
 
-func (c *Client) readPump() {
-	c.connMu.Lock()
-	conn := c.conn
-	c.connMu.Unlock()
-	if conn == nil {
-		return
-	}
+func (c *Client) readPump(ctx context.Context, conn *websocket.Conn, heartbeat *connectionHeartbeat) {
+	stop := make(chan struct{})
+	probeStopped := make(chan struct{})
 	defer func() {
+		close(stop)
+		_ = conn.Close()
+		<-probeStopped // The old socket's probe must exit before the next dial.
 		c.connMu.Lock()
 		if c.conn == conn {
-			_ = conn.Close()
-			// Finish calls from this transport before making reconnect visible.
-			// Otherwise a replacement can register a call in the gap and have
-			// its response slot failed by the previous read pump's cleanup.
+			// Complete old calls before publishing disconnection. No old reader or
+			// pong callback can run after this pump returns to the reconnect loop.
 			c.failPendingCalls("connection to foxglove_bridge lost before the response arrived")
 			c.conn = nil
+			heartbeat.connected.Store(false)
 			c.connected.Store(false)
 		}
 		c.connMu.Unlock()
 		logrus.Info("foxglove: readPump exiting")
 	}()
-
-	for {
-		select {
-		case <-c.done:
-			return
-		default:
+	conn.SetReadDeadline(time.Now().Add(c.pongTimeout))
+	conn.SetPongHandler(func(data string) error {
+		if data != heartbeatPayload {
+			return nil
 		}
 		now := time.Now()
 		heartbeat.lastPong.Store(&now)

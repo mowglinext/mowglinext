@@ -531,6 +531,8 @@ func serialDeviceAccess(device string) (string, string, error) {
 }
 
 func syncGNSSDeviceRuntimeEnv(cfg gnssSavedConfig) error {
+	settingsYAMLWriteMu.Lock()
+	defer settingsYAMLWriteMu.Unlock()
 	deviceGID, _, err := gnssSerialDeviceAccess(cfg.SerialDevice)
 	if err != nil {
 		return err

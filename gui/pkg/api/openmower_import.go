@@ -913,9 +913,10 @@ func validateImportDock(dock *mowgli.SetDockingPointReq) error {
 // Replace-mode only. Mirrors the same service sequence used by the
 // HTTP-driven ReplaceMapRoute + SetDockingPointRoute via the shared
 // helpers in mowglinext.go, so the importer and the regular save path
-// can't drift apart on what "save" means. A failure mid-sequence
-// surfaces as a 500 to the caller; replaceMapInternal puts the previous
-// map back and its error says whether that worked (map_replace.go).
+// can't drift apart on what "save" means. A failure surfaces as a 500 with
+// structured map/dock outcomes. Only failed clear/add operations attempt the
+// existing bounded area restoration. A dock failure never rolls back the
+// already-saved map. The lock covers both steps.
 func applyImport(c *gin.Context, rosProvider types.IRosProvider, replaceReq *mowgli.ReplaceMapReq, dockReq *mowgli.SetDockingPointReq) error {
 	return applyImportWithLockWait(c, rosProvider, replaceReq, dockReq, nil)
 }
@@ -944,8 +945,14 @@ func applyImportWithLockWait(c *gin.Context, rosProvider types.IRosProvider, rep
 	defer unlockMapReplacement()
 
 	logImportf("import/openmower applying: %d areas, dock=%v", len(replaceReq.Areas), dockReq != nil)
-	if err := replaceMapInternal(ctx, rosProvider, replaceReq); err != nil {
-		return err // already says "replace map …" and what state the robot is in
+	if err := replaceMapLocked(ctx, rosProvider, replaceReq); err != nil {
+		var replacement *mapReplacementError
+		if errors.As(err, &replacement) {
+			outcome.MapStatus = replacement.status
+		} else {
+			outcome.MapStatus = mapUnconfirmed
+		}
+		return fail(err)
 	}
 	outcome.MapStatus = mapPersisted
 	if dockReq != nil {

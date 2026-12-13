@@ -45,9 +45,9 @@ var topicMap = map[string]topicDef{
 	"imu":                 {"/imu/data", "sensor_msgs/msg/Imu"},
 	"ticks":               {"/wheel_ticks", "mowgli_interfaces/msg/WheelTick"},
 	"wheelOdom":           {"/wheel_odom", "nav_msgs/msg/Odometry"},
-	"map":                 {"", ""},                                     // virtual – populated via map_server services
+	"map":                 {"", ""}, // virtual – populated via map_server services
 	"path":                {"/coverage/plan_preview", "mowgli_interfaces/msg/CoveragePlanPreview"},
-	"plan":                {"/plan", "nav_msgs/msg/Path"},               // infrequent event
+	"plan":                {"/plan", "nav_msgs/msg/Path"}, // infrequent event
 	"power":               {"/hardware_bridge/power", "mowgli_interfaces/msg/Power"},
 	"emergency":           {"/hardware_bridge/emergency", "mowgli_interfaces/msg/Emergency"}, // safety-critical
 	"lidar":               {"/scan", "sensor_msgs/msg/LaserScan"},                            // large message
@@ -77,6 +77,18 @@ var topicMap = map[string]topicDef{
 	// Latched: what the STM32 actually runs for every runtime parameter, its
 	// envelope and whether it is persisted in the board's flash (protocol v7).
 	"firmwareParams": {"/hardware_bridge/firmware_params", "mowgli_interfaces/msg/FirmwareParams"},
+	// Passive blackbox telemetry; these keys never publish or call services.
+	"cmdVel":           {"/cmd_vel", "geometry_msgs/msg/TwistStamped"},
+	"cmdVelApplied":    {"/hardware_bridge/cmd_vel_applied", "geometry_msgs/msg/TwistStamped"},
+	"digEvent":         {"/hardware_bridge/dig_event", "mowgli_interfaces/msg/DigEvent"},
+	"localizationMode": {"/mowgli/localization/mode_id", "std_msgs/msg/Int32"},
+	"collisionMonitor": {"/collision_monitor_state", "nav2_msgs/msg/CollisionMonitorState"},
+	"gpsRaw":           {"/gps/fix", "sensor_msgs/msg/NavSatFix"},
+	// Native MAVROS inventory surfaces. VehicleInfo is exposed by the
+	// sys_status plugin through a service rather than a topic, so the provider
+	// republishes that unmodified service response as a virtual GUI stream.
+	"mavrosState":       {"/mavros/state", "mavros_msgs/msg/State"},
+	"mavrosVehicleInfo": {"", ""},
 }
 
 // TopicKeys returns every logical topic key the provider can subscribe to, so
@@ -208,6 +220,17 @@ type rosClient interface {
 	SetParameters(context.Context, []foxglove.Parameter) ([]foxglove.Parameter, error)
 }
 
+// TransportHealth exposes local heartbeat evidence independently of ROS topic
+// freshness. Kept optional on rosClient so test/alternate clients fail closed.
+func (r *RosProvider) TransportHealth() foxglove.TransportHealth {
+	if client, ok := r.client.(interface {
+		Health() foxglove.TransportHealth
+	}); ok {
+		return client.Health()
+	}
+	return foxglove.TransportHealth{}
+}
+
 type foxgloveSubscription struct {
 	// Serializes reconciliation for one key, never while holding RosProvider.mtx.
 	mtx        sync.Mutex
@@ -247,6 +270,11 @@ type RosProvider struct {
 	// notifier receives highLevelStatus + map payloads for push notifications;
 	// nil until AttachNotifier (guarded by mtx).
 	notifier *NotificationProvider
+
+	// The MAVROS vehicle-info service is polled only while a browser is
+	// listening. This keeps the established Mowgli backend completely idle on
+	// MAVROS-only ROS surfaces.
+	mavrosVehicleInfoPollCancel context.CancelFunc
 }
 
 // AttachNotifier routes highLevelStatus and map payloads to the notification
@@ -429,6 +457,49 @@ func (r *RosProvider) fanOut(logicalKey string, msg []byte) {
 	}
 }
 
+func (r *RosProvider) startMavrosVehicleInfoPolling() {
+	r.mtx.Lock()
+	if r.mavrosVehicleInfoPollCancel != nil || len(r.subscribers["mavrosVehicleInfo"]) == 0 {
+		r.mtx.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	r.mavrosVehicleInfoPollCancel = cancel
+	r.mtx.Unlock()
+
+	go func() {
+		poll := func() {
+			callCtx, callCancel := context.WithTimeout(ctx, 3*time.Second)
+			defer callCancel()
+			result, err := r.client.CallService(
+				callCtx,
+				"/mavros/vehicle_info_get",
+				map[string]interface{}{"sysid": 0, "compid": 0, "get_all": false},
+				"mavros_msgs/srv/VehicleInfoGet",
+			)
+			if err != nil {
+				if ctx.Err() == nil {
+					logrus.Debugf("RosProvider: MAVROS vehicle_info_get unavailable: %v", err)
+				}
+				return
+			}
+			r.fanOut("mavrosVehicleInfo", []byte(result))
+		}
+
+		poll()
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				poll()
+			}
+		}
+	}()
+}
+
 // initDockPoseSubscription subscribes to the map_server_node's docking_pose
 // topic (transient_local QoS) and caches the latest dock position/heading.
 // The cached values are included in the virtual "map" topic by pollMap().
@@ -493,13 +564,13 @@ func (r *RosProvider) initMapPolling() {
 		// Wait for foxglove_bridge to be ready
 		time.Sleep(5 * time.Second)
 
-		ticker := time.NewTicker(10 * time.Second)
+		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()
 
 		for range ticker.C {
 			start := time.Now()
 			r.pollMap()
-			if elapsed := time.Since(start); elapsed > 10*time.Second {
+			if elapsed := time.Since(start); elapsed > 5*time.Second {
 				logrus.WithField("elapsed", elapsed).Warn(
 					"pollMap: took longer than the 5s poll interval (ROS2 service " +
 						"calls contended, likely while actively mowing)")
@@ -658,6 +729,9 @@ func (r *RosProvider) Subscribe(topic string, id string, intervalMs int, cb func
 	}
 	r.mtx.Unlock()
 	r.reconcileFoxgloveSubscription(topic)
+	if topic == "mavrosVehicleInfo" {
+		r.startMavrosVehicleInfoPolling()
+	}
 	return nil
 }
 
@@ -681,6 +755,10 @@ func (r *RosProvider) UnSubscribe(topic string, id string) {
 	delete(subs, id)
 	if len(subs) == 0 {
 		delete(r.subscribers, topic)
+		if topic == "mavrosVehicleInfo" && r.mavrosVehicleInfoPollCancel != nil {
+			r.mavrosVehicleInfoPollCancel()
+			r.mavrosVehicleInfoPollCancel = nil
+		}
 		if def, ok := topicMap[topic]; ok && def.MsgType != "" {
 			// Live telemetry is stale once the last listener leaves. Virtual
 			// topics keep their existing internal polling/cache semantics.

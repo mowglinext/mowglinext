@@ -19,6 +19,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/mowglinext/mowglinext/pkg/msgs/geometry"
 	"github.com/mowglinext/mowglinext/pkg/msgs/mowgli"
+	"github.com/mowglinext/mowglinext/pkg/providers"
 	"github.com/mowglinext/mowglinext/pkg/types"
 	"github.com/vmihailenco/msgpack/v5"
 )
@@ -26,6 +27,16 @@ import (
 // wsWriteTimeout bounds a single WebSocket write. A frozen/slow client must not
 // block a delivery goroutine forever; on timeout the connection is closed.
 const wsWriteTimeout = 5 * time.Second
+
+// Frames at least this big are sent with permessage-deflate when the browser offers it.
+// The big ones are occupancy grids (mow progress, LiDAR map) that are almost all one
+// value, so they shrink by two orders of magnitude; small, frequent frames (pose, status)
+// are not worth the CPU. 4 KiB is well below any grid and above every status message.
+const wsCompressMinBytes = 4 * 1024
+
+// wsCompressionLevel favours speed: the mower's CPU is small and the win comes from
+// the redundancy of the data, not from squeezing the last byte.
+const wsCompressionLevel = 1
 
 func compactCoveragePreview(obj interface{}) {
 	message, ok := obj.(map[string]interface{})
@@ -46,6 +57,16 @@ func compactCoveragePreview(obj interface{}) {
 	}
 	message["xy"] = compact
 }
+
+// multiplexUpgrader is the upgrader the multiplex route uses. Identical to `upgrader`
+// except it negotiates permessage-deflate (RFC 7692) when the browser offers it, which
+// every current browser does; a client that does not simply gets uncompressed frames.
+// Only this route is opted in: it carries the large grids.
+var multiplexUpgrader = func() websocket.Upgrader {
+	u := upgrader
+	u.EnableCompression = true
+	return u
+}()
 
 var upgrader = websocket.Upgrader{
 	ReadBufferSize: 1024,
@@ -106,8 +127,9 @@ func topicSubscribeInterval(topic string) (int, bool) {
 	case "diagnostics", "status", "highLevelStatus", "btLog", "map",
 		"path", "plan", "power", "emergency", "dockingSensor",
 		"robotDescription", "recordingTrajectory",
-		"coverageResumeAvailable", "coverageSession",
-		"fusionDiag", "dockCalibrationStatus", "firmwareParams":
+		"coverageResumeAvailable", "coverageSession", "externalRainState",
+		"fusionDiag", "dockCalibrationStatus", "firmwareParams",
+		"digEvent", "localizationMode", "collisionMonitor", "mavrosState", "mavrosVehicleInfo":
 		return -1, true
 	default:
 		return -1, false
@@ -227,14 +249,21 @@ func setDockingPointInternal(ctx context.Context, provider types.IRosProvider, r
 	if err != nil {
 		return err
 	}
-	var res mowgli.SetDockingPointRes
-	if err := provider.CallService(ctx, "/map_server_node/set_docking_point", req, &res, "mowgli_interfaces/srv/SetDockingPoint"); err != nil {
-		return err
-	}
 	if !res.Success {
 		return fmt.Errorf("dock pose rejected by map_server: %s", res.Message)
 	}
 	return nil
+}
+
+// Preserve the complete acknowledgement for import callers that must also
+// distinguish an accepted in-memory pose from confirmed YAML persistence.
+func requestDockingPoint(ctx context.Context, provider types.IRosProvider, req *mowgli.SetDockingPointReq) (mowgli.SetDockingPointRes, error) {
+	var res mowgli.SetDockingPointRes
+	if req == nil {
+		return res, errors.New("setDockingPointInternal: nil request")
+	}
+	err := provider.CallService(ctx, "/map_server_node/set_docking_point", req, &res, "mowgli_interfaces/srv/SetDockingPoint")
+	return res, err
 }
 
 // SetDockingPointRoute set the docking point
@@ -378,8 +407,9 @@ func compactMultiplexNumbers(value any) any {
 // WebSocket so a single browser tab does not need ~25 simultaneous TCP
 // connections. Wire format:
 //
-//	client → server: JSON {"op": "subscribe"|"unsubscribe", "topic": "<key>"}
-//	server → client: MessagePack {"topic": "<key>", "data": <decoded object>}
+//	client → server: JSON {"op": "subscribe"|"unsubscribe"|"resync", "topic": "<key>", "delta": <bool>}
+//	server → client: MessagePack {"topic": "<key>", "data": <decoded object>[, "seq": n]}
+//	                 or, for a delta subscription, {"topic": "<key>", "patch": {...}} (grid_delta.go)
 //
 // Per-topic throttling reuses topicSubscribeInterval. Unknown topics are
 // ignored. On disconnect, all live subscriptions are released.
@@ -433,10 +463,14 @@ func MultiplexRoute(group *gin.RouterGroup, provider types.IRosProvider) {
 			var payload bytes.Buffer
 			encoder := msgpack.NewEncoder(&payload)
 			encoder.UseCompactInts(true)
-			err := encoder.Encode(map[string]interface{}{
+			frame := map[string]interface{}{
 				"topic": topic,
 				"data":  compactMultiplexNumbers(obj),
-			})
+			}
+			if len(seq) > 0 {
+				frame["seq"] = seq[0]
+			}
+			err := encoder.Encode(frame)
 			if err != nil {
 				return
 			}
@@ -449,6 +483,7 @@ func MultiplexRoute(group *gin.RouterGroup, provider types.IRosProvider) {
 			// timeout/error, close the conn so the read loop unblocks and the
 			// deferred cleanup releases all subscriptions.
 			_ = conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
+			conn.EnableWriteCompression(payload.Len() >= wsCompressMinBytes)
 			if err := conn.WriteMessage(websocket.BinaryMessage, payload.Bytes()); err != nil {
 				_ = conn.Close()
 			}
@@ -694,7 +729,7 @@ func ServiceRoute(group *gin.RouterGroup, provider types.IRosProvider) {
 				c.JSON(400, ErrorResponse{Error: err.Error()})
 				return
 			}
-			err = provider.CallService(ctx, "/hardware_bridge/mower_control", &CallReq, &mowgli.MowerControlRes{}, "mowgli_interfaces/srv/MowerControl")
+			err = providers.CallMowerControl(ctx, provider, &CallReq)
 		case "blade_control":
 			handleBladeControl(c, provider)
 			return
@@ -771,6 +806,36 @@ func ServiceRoute(group *gin.RouterGroup, provider types.IRosProvider) {
 				c.JSON(200, map[string]interface{}{"message": promoteRes.Message})
 				return
 			}
+		case "set_area_coverage_lines":
+			// Set or clear ONE mowing area's own swath angle and perimeter
+			// winding (opt-in overrides of the robot-wide mow_angle_deg /
+			// mow_direction). Addressed by the stable MapArea.id, never by
+			// index: the map save rebuilds the whole list. It is a plain map edit
+			// that only changes that area's NEXT plan; the Map page only offers
+			// it while the robot is not mowing, because a resume re-plans the
+			// area and its cursor would point into a different plan.
+			var linesReq mowgli.SetAreaCoverageLinesReq
+			if err = c.BindJSON(&linesReq); err != nil {
+				c.JSON(400, ErrorResponse{Error: err.Error()})
+				return
+			}
+			if linesReq.Id == 0 {
+				c.JSON(400, ErrorResponse{Error: "id is required: a new, never-saved area has no id yet"})
+				return
+			}
+			var linesRes mowgli.SetAreaCoverageLinesRes
+			err = provider.CallService(ctx,
+				"/map_server_node/set_area_coverage_lines",
+				&linesReq,
+				&linesRes,
+				"mowgli_interfaces/srv/SetAreaCoverageLines")
+			if err == nil && !linesRes.Success {
+				err = errors.New(linesRes.Message)
+			}
+			if err == nil {
+				c.JSON(200, map[string]interface{}{"message": linesRes.Message})
+				return
+			}
 		case "preview_obstacle_clearance":
 			// Read-only: buffers each obstacle polygon outward by the LIVE
 			// obstacle_margin coverage_server is actually planning with
@@ -796,6 +861,71 @@ func ServiceRoute(group *gin.RouterGroup, provider types.IRosProvider) {
 				if previewRes.Buffered == nil {
 					previewRes.Buffered = []geometry.Polygon{}
 				}
+				c.JSON(200, previewRes)
+				return
+			}
+		case "preview_coverage":
+			// Read-only dry run of coverage_server's planner for the Map page's
+			// "mowing lines" overlay: the same planBoustrophedon call a real
+			// PlanCoverage goal makes, but with the swath angle and perimeter
+			// winding taken from the request so the operator can try a value
+			// before saving it. Omitted angle/direction mean "auto" / "the live
+			// ring_direction parameter" — NOT 0, which is a real choice (0 deg,
+			// planner-default winding) — hence the pointers.
+			var previewReq struct {
+				OuterBoundary geometry.Polygon   `json:"outer_boundary"`
+				Obstacles     []geometry.Polygon `json:"obstacles"`
+				MowAngleDeg   *float64           `json:"mow_angle_deg"`
+				Perpendicular bool               `json:"perpendicular"`
+				RingDirection *int32             `json:"ring_direction"`
+				// Where the route starts: snapped onto the OUTERMOST headland ring.
+				// Omitted = the planner's own start.
+				HasStartPoint bool    `json:"has_start_point"`
+				StartX        float64 `json:"start_x"`
+				StartY        float64 `json:"start_y"`
+			}
+			if err = c.BindJSON(&previewReq); err != nil {
+				c.JSON(400, ErrorResponse{Error: err.Error()})
+				return
+			}
+			if len(previewReq.OuterBoundary.Points) < 3 {
+				c.JSON(400, ErrorResponse{Error: "outer_boundary needs at least 3 points"})
+				return
+			}
+			if previewReq.Obstacles == nil {
+				previewReq.Obstacles = []geometry.Polygon{}
+			}
+			previewCall := mowgli.PreviewCoverageReq{
+				OuterBoundary: previewReq.OuterBoundary,
+				Obstacles:     previewReq.Obstacles,
+				MowAngleDeg:   -1,
+				Perpendicular: previewReq.Perpendicular,
+				RingDirection: -1,
+				HasStartPoint: previewReq.HasStartPoint,
+				StartX:        previewReq.StartX,
+				StartY:        previewReq.StartY,
+			}
+			if previewReq.MowAngleDeg != nil {
+				previewCall.MowAngleDeg = *previewReq.MowAngleDeg
+			}
+			if previewReq.RingDirection != nil {
+				previewCall.RingDirection = *previewReq.RingDirection
+			}
+			var previewRes mowgli.PreviewCoverageRes
+			err = provider.CallService(ctx,
+				"/coverage_server/preview_coverage",
+				&previewCall,
+				&previewRes,
+				"mowgli_interfaces/srv/PreviewCoverage")
+			if err == nil {
+				if previewRes.Rings == nil {
+					previewRes.Rings = []geometry.Polygon{}
+				}
+				if previewRes.Swaths == nil {
+					previewRes.Swaths = []geometry.Polygon{}
+				}
+				// A planner refusal (field too small, bad direction) is a normal
+				// answer, not a transport error: the overlay shows its message.
 				c.JSON(200, previewRes)
 				return
 			}
@@ -844,44 +974,8 @@ func ServiceRoute(group *gin.RouterGroup, provider types.IRosProvider) {
 				return
 			}
 		case "set_lidar_ignore_corridors":
-			// Replace the whole LiDAR-ignore corridor list (clear + add each),
-			// the same rebuild shape the map save uses for areas. map_server
-			// clamps width_m and persists into areas.dat on every add.
-			var setReq struct {
-				Corridors []mowgli.LidarIgnoreCorridor `json:"corridors"`
-			}
-			if err = c.BindJSON(&setReq); err != nil {
-				c.JSON(400, ErrorResponse{Error: err.Error()})
-				return
-			}
-			var clearRes mowgli.ClearLidarIgnoreCorridorsRes
-			err = provider.CallService(ctx,
-				"/map_server_node/clear_lidar_ignore_corridors",
-				&mowgli.ClearLidarIgnoreCorridorsReq{},
-				&clearRes,
-				"mowgli_interfaces/srv/ClearLidarIgnoreCorridors")
-			if err == nil && !clearRes.Success {
-				err = errors.New("clear_lidar_ignore_corridors failed")
-			}
-			for i := 0; err == nil && i < len(setReq.Corridors); i++ {
-				corridor := setReq.Corridors[i]
-				if corridor.Polyline.Points == nil {
-					corridor.Polyline.Points = []geometry.Point32{}
-				}
-				var addRes mowgli.AddLidarIgnoreCorridorRes
-				err = provider.CallService(ctx,
-					"/map_server_node/add_lidar_ignore_corridor",
-					&mowgli.AddLidarIgnoreCorridorReq{Corridor: corridor},
-					&addRes,
-					"mowgli_interfaces/srv/AddLidarIgnoreCorridor")
-				if err == nil && !addRes.Success {
-					err = errors.New("add_lidar_ignore_corridor rejected a corridor (needs at least 2 points)")
-				}
-			}
-			if err == nil {
-				c.JSON(200, OkResponse{})
-				return
-			}
+			replaceLidarCorridors(c, ctx, provider)
+			return
 		case "ignore_obstacle", "discard_obstacle":
 			// Reject a PENDING obstacle proposal (currently: wheel-slip dig
 			// keepouts) by its MapObstacleInfo.id. Nothing was persisted, so
@@ -956,6 +1050,23 @@ func ServiceRoute(group *gin.RouterGroup, provider types.IRosProvider) {
 			}
 			var res TriggerRes
 			err = provider.CallService(ctx, "/hardware_bridge/reboot_board", &struct{}{}, &res, "std_srvs/srv/Trigger")
+			if err == nil && !res.Success {
+				err = errors.New(res.Message)
+			}
+			if err == nil {
+				c.JSON(200, map[string]interface{}{"message": res.Message})
+				return
+			}
+		case "reset_firmware_param_store":
+			// This action only arms an explicit, request-id-correlated reset
+			// marker. The GUI waits for the matching firmware status before it
+			// offers the separate reboot action.
+			type TriggerRes struct {
+				Success bool   `json:"success"`
+				Message string `json:"message"`
+			}
+			var res TriggerRes
+			err = provider.CallService(ctx, "/hardware_bridge/reset_firmware_param_store", &struct{}{}, &res, "std_srvs/srv/Trigger")
 			if err == nil && !res.Success {
 				err = errors.New(res.Message)
 			}

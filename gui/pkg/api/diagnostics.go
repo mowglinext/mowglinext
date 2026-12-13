@@ -44,8 +44,9 @@ type ContainerHealth struct {
 
 // SystemHealth holds host-level health metrics.
 type SystemHealth struct {
-	CpuTemperature float64  `json:"cpu_temperature"`
-	CpuUsage       *float64 `json:"cpu_usage"` // host-wide 0–100%; nil while unavailable/warming up
+	CpuTemperatureAvailable bool     `json:"cpu_temperature_available"`
+	CpuTemperature          float64  `json:"cpu_temperature"`
+	CpuUsage                *float64 `json:"cpu_usage"` // host-wide 0–100%; nil while unavailable/warming up
 }
 
 // AreaCoverageInfo holds per-area coverage data returned by the ROS service.
@@ -212,11 +213,9 @@ func getDiagnosticsSnapshot(dockerProvider types.IDockerProvider, rosProvider ty
 
 		// --- System ---
 		snapshot.System.CpuUsage = cpuUsage.Usage()
-		if data, err := os.ReadFile("/sys/class/thermal/thermal_zone0/temp"); err == nil {
-			tempStr := strings.TrimSpace(string(data))
-			if tempMilliC, err := strconv.ParseFloat(tempStr, 64); err == nil {
-				snapshot.System.CpuTemperature = tempMilliC / 1000.0
-			}
+		if temperature, ok := readCPUTemperature("/sys/class/thermal/thermal_zone0/temp"); ok {
+			snapshot.System.CpuTemperature = temperature
+			snapshot.System.CpuTemperatureAvailable = true
 		}
 
 		// Per-area coverage % is no longer tracked (cell grid removed; swath-based coverage TBD).

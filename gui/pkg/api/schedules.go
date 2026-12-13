@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -50,7 +49,7 @@ const maxAreaNameLength = 200
 
 // scheduleWriteMu serialises check-then-write so two concurrent saves (HTTP
 // and MQTT) cannot both pass the overlap check against the same stored state.
-var scheduleWriteMu sync.Mutex
+var scheduleWriteMu = &providers.ScheduleWriteMu
 
 // ScheduleConflictError reports that saving would make two enabled schedules overlap.
 type ScheduleConflictError struct {
@@ -157,16 +156,14 @@ func updateSchedule(dbProvider types.IDBProvider) gin.HandlerFunc {
 		}
 
 		sched.ID = id
-		sched.CreatedAt = existing.CreatedAt
-		sched.LastRun = existing.LastRun
-		sched.LastSkipReason = existing.LastSkipReason
-		sched.LastSkippedAt = existing.LastSkippedAt
-
-		if err := saveScheduleChecked(dbProvider, &sched); err != nil {
-			writeScheduleSaveError(c, err)
+		if err := updateScheduleChecked(dbProvider, &sched); err != nil {
+			if errors.Is(err, types.ErrKeyNotFound) {
+				c.JSON(http.StatusNotFound, ErrorResponse{Error: "schedule not found"})
+			} else {
+				writeScheduleSaveError(c, err)
+			}
 			return
 		}
-		notifyScheduleChanged()
 
 		notifyScheduleChanged()
 
@@ -297,6 +294,11 @@ func findOverlappingSchedule(candidate *Schedule, existing []Schedule) *Schedule
 func saveScheduleChecked(dbProvider types.IDBProvider, s *Schedule) error {
 	scheduleWriteMu.Lock()
 	defer scheduleWriteMu.Unlock()
+	return saveScheduleCheckedLocked(dbProvider, s)
+}
+
+// Called only while the shared store lock is held.
+func saveScheduleCheckedLocked(dbProvider types.IDBProvider, s *Schedule) error {
 	existing, err := getAllSchedules(dbProvider)
 	if err != nil {
 		return err
@@ -305,6 +307,27 @@ func saveScheduleChecked(dbProvider types.IDBProvider, s *Schedule) error {
 		return &ScheduleConflictError{With: *other}
 	}
 	return saveSchedule(dbProvider, s)
+}
+
+// Re-read editable data and metadata within the same transaction as the save.
+func updateScheduleChecked(dbProvider types.IDBProvider, s *Schedule) error {
+	scheduleWriteMu.Lock()
+	defer scheduleWriteMu.Unlock()
+	current, err := getSchedule(dbProvider, s.ID)
+	if err != nil {
+		return err
+	}
+	s.CreatedAt = current.CreatedAt
+	s.LastRun = current.LastRun
+	s.LastSkipReason = current.LastSkipReason
+	s.LastSkippedAt = current.LastSkippedAt
+	return saveScheduleCheckedLocked(dbProvider, s)
+}
+
+func deleteScheduleRecord(dbProvider types.IDBProvider, id string) error {
+	scheduleWriteMu.Lock()
+	defer scheduleWriteMu.Unlock()
+	return dbProvider.Delete(scheduleKeyPrefix + id)
 }
 
 func saveSchedule(dbProvider types.IDBProvider, s *Schedule) error {

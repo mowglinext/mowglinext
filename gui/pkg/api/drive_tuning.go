@@ -47,7 +47,14 @@ var feedForwardPersistedParamKeys = map[string]struct{}{
 // may persist: the FF allowlist above for feed-forward runs, everything for
 // the PID pass (which genuinely tunes the gains). A new map is returned; the
 // input is never mutated.
-func persistedParamsForMode(mode driveTuningMode, proposed map[string]float64) map[string]float64 {
+func persistedParamsForMode(mode driveTuningMode, proposed map[string]float64, backend ...string) map[string]float64 {
+	if len(backend) > 0 && backend[0] == "mavros" {
+		out := make(map[string]float64, 1)
+		if value, ok := proposed["ticks_per_meter"]; ok {
+			out["ticks_per_meter"] = value
+		}
+		return out
+	}
 	if mode != driveTuningModeFeedForward {
 		out := make(map[string]float64, len(proposed))
 		for key, value := range proposed {
@@ -633,7 +640,11 @@ func (m *driveTuningManager) runJob(job *driveTuningJob, commandArgs []string) {
 	job.appendLog("\nSaved report: " + job.reportPath + "\n")
 
 	if job.apply {
-		toPersist := persistedParamsForMode(job.mode, report.ProposedParams)
+		if job.backend == "mavros" && !validOdometryProposal(report) {
+			job.finish(driveTuningRunWarning, &exitCode, "No valid aligned odometry proposal; coefficient was not persisted. Review the report.")
+			return
+		}
+		toPersist := persistedParamsForMode(job.mode, report.ProposedParams, job.backend)
 		if err := persistRobotYamlUpdates(m.dbProvider, floatMapToAnyMap(toPersist)); err != nil {
 			job.appendLog("\nYAML persistence error: " + err.Error() + "\n")
 			job.finish(driveTuningRunWarning, &exitCode, "drive tuning applied live, but mowgli_robot.yaml persistence failed")
@@ -843,6 +854,13 @@ func buildFeedForwardCommand(req driveFFCalibrationStartRequest, backend ...stri
 		"--turn-direction", req.TurnDirection,
 		"--output", reportPath,
 		"--backup-file", driveTuningBackupFile,
+	}
+	if len(backend) > 0 && backend[0] == "mavros" {
+		args = append(args,
+			"--hardware-backend", "mavros",
+			"--hardware-node", "/hardware_bridge",
+			"--odometry-node", "/mavros/esc_wheel_odometry",
+		)
 	}
 	// Deliberately NO --custom-kp/ki/kd/integral-limit: the FF run drives on
 	// the live hardware_bridge gains (template defaults unless the operator

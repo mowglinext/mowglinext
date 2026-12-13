@@ -18,6 +18,7 @@
 // at our graph sizes (a few thousand nodes max per session).
 
 #pragma once
+#include <atomic>
 #include <chrono>
 #include <deque>
 #include <iosfwd>
@@ -66,6 +67,12 @@ struct TickOutput
 struct GraphStats
 {
   uint64_t total_nodes = 0;  // # nodes created since boot
+  uint64_t successful_updates = 0;  // monotonic, including measurement-only updates
+  uint64_t updates_since_rebase = 0;
+  uint64_t successful_rebases = 0;
+  size_t factor_slots = 0;
+  size_t live_factors = 0;
+  bool rebase_in_progress = false;
 
   // Health counters (incremented by graph_manager; reset to 0 only on
   // process restart). Each counter buckets a specific rejection cause
@@ -85,6 +92,8 @@ struct GraphStats
   // DEAD_RECKONING verdict never fired for the exact freeze this counter
   // catches, so the two counters tell you which mechanism actually acted.
   uint64_t gps_rejects_stuck_value = 0;
+  // iSAM2 updates that threw and forced a graph reset + re-seed.
+  uint64_t isam_resets = 0;
   uint64_t stationary_hand_push = 0;  // wheel stationary but gyro disagrees
   uint64_t slip_veto = 0;  // ticks where wheel translation was vetoed by gyro
   // Adaptive process-noise telemetry. residual_ema_rad is the
@@ -229,12 +238,23 @@ public:
                    double sigma_xy,
                    double sigma_theta);
 
-  // Reset iSAM2 with the current optimized values as tight priors,
-  // dropping every accumulated factor. Bounds the
-  // per-tick update cost on long sessions where factor count grows
-  // unbounded. Call periodically (e.g. every 2000 nodes); pose
-  // estimates and the variable set are preserved.
+  // Yaw-only anchor on a live node (YawUnaryFactor): corrects the heading
+  // without pinning XY to a position estimated under the wrong heading. Used by
+  // the 180° COG flip recovery.
+  void AnchorYaw(uint64_t node_index, double yaw, double sigma_theta);
+
+  // Rebuild iSAM2 from the current estimate, dropping every accumulated
+  // factor so per-tick cost stays bounded on long sessions. The kept window is
+  // re-linked by odometry-strength between-factors reconstructed from the
+  // estimate, and only the newest node carries an absolute prior — its full
+  // marginal covariance — so the published uncertainty is preserved and a
+  // delayed fix on an older node still reaches the head. Pose estimates and
+  // the variable set inside the window are preserved.
   void RebaseISAM2();
+
+  // Existing node budget also bounds successful measurement updates. Markers
+  // advance only after a successful rebuild; failure remains eligible to retry.
+  bool RebaseDue(uint64_t budget) const;
 
   // Apply a map-frame correction to every live pose and rebuild their priors.
   // Used at dock arrival to align the trajectory with the calibrated dock pose.
@@ -380,6 +400,16 @@ private:
   // throttle that O(N) call without losing covariance freshness on
   // the diagnostics + odom outputs.
   int ticks_since_cov_ = 0;
+  std::atomic<uint64_t> graph_epoch_{0};
+  uint64_t applied_gnss_token_ = 0;
+  uint64_t applied_gnss_revision_ = 0;
+  void InvalidateGnssSupportLocked();
+  void AcknowledgeGnssLocked(uint64_t token);
+  uint64_t estimate_revision_ = 0;  // never reset: distinguish re-seeded node IDs
+  uint64_t successful_updates_ = 0;  // never reset
+  uint64_t rebased_updates_ = 0;
+  uint64_t rebased_nodes_ = 0;
+  uint64_t successful_rebases_ = 0;
 
   // Health counters surfaced via Stats(). All bumps go through the
   // Record*() mutators below so mu_ wraps them — Stats() makes a

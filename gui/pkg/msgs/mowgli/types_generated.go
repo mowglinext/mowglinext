@@ -116,6 +116,19 @@ type FirmwareParams struct {
 	Params                    []FirmwareParam                `json:"params"`
 }
 
+// GnssFusionUpdate matches mowgli_interfaces/msg/GnssFusionUpdate.
+type GnssFusionUpdate struct {
+	Header                    geometry.Header                `json:"header"`
+	ProducerIncarnation       string                         `json:"producer_incarnation"`
+	GraphEpoch                uint64                         `json:"graph_epoch"`
+	EstimateRevision          uint64                         `json:"estimate_revision"`
+	PosePublished             bool                           `json:"pose_published"`
+	TfSupportStamp            geometry.Stamp                 `json:"tf_support_stamp"`
+	HasAppliedFix             bool                           `json:"has_applied_fix"`
+	AppliedFix                sensor.NavSatFix               `json:"applied_fix"`
+	AppliedRevision           uint64                         `json:"applied_revision"`
+}
+
 // GnssStatus matches mowgli_interfaces/msg/GnssStatus.
 type GnssStatus struct {
 	Header                    geometry.Header                `json:"header"`
