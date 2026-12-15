@@ -4,7 +4,8 @@ import math
 import struct
 from pathlib import Path
 
-from geometry_msgs.msg import Quaternion
+import rclpy
+from geometry_msgs.msg import PoseArray, Quaternion
 from std_msgs.msg import Header
 
 NODE_PATH = Path(__file__).parents[1] / "scripts" / "fleet_peer_obstacles.py"
@@ -266,3 +267,26 @@ def test_the_too_close_guard_needs_fresh_odometry_to_stand_down() -> None:
     assert fleet.not_reversing_out(now=10.0, wheel_odom_seen_at=9.9, hold_until=12.0), "held after motion"
     assert fleet.not_reversing_out(now=10.0, wheel_odom_seen_at=8.0, hold_until=5.0), "stale"
     assert fleet.not_reversing_out(now=10.0, wheel_odom_seen_at=-math.inf, hold_until=-math.inf), "never seen"
+
+
+def test_motion_topics_are_subscribed_only_once_a_peer_feed_exists() -> None:
+    """A lone mower must not pay for the pose and wheel odometry streams."""
+    rclpy.init()
+    node = fleet.FleetPeerObstaclesNode()
+    try:
+
+        def topics() -> list:
+            return sorted(sub.topic_name for sub in node.subscriptions)
+
+        motion = {"/odometry/filtered_map", "/wheel_odom"}
+        assert not motion & set(topics())
+
+        node._on_peers(PoseArray())
+        assert motion <= set(topics())
+
+        before = topics()
+        node._on_peers(PoseArray())
+        assert topics() == before
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
