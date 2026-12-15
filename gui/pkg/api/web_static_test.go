@@ -18,6 +18,10 @@ import (
 
 const testAssetPath = "/assets/index-ABC123.js"
 
+// Deterministic brotli-sidecar payload bytes used in unit tests (Go stdlib has
+// no brotli encoder; serving tests verify exact byte pass-through and headers).
+var testBrotliPayload = []byte("\x1b\x2f\x00\xf8\x65\x2a\x72\xb0mowglinext-br-fixture")
+
 func writeWebFixture(tb testing.TB) (string, []byte) {
 	tb.Helper()
 	webDir := tb.TempDir()
@@ -47,6 +51,8 @@ func writeWebFixture(tb testing.TB) (string, []byte) {
 	require.NoError(tb, err)
 	require.NoError(tb, gzipWriter.Close())
 	require.NoError(tb, compressedFile.Close())
+
+	require.NoError(tb, os.WriteFile(filepath.Join(webDir, testAssetPath+".br"), testBrotliPayload, 0o644))
 	return webDir, raw
 }
 
@@ -60,7 +66,11 @@ func newBaselineStaticRouter(webDir string) *gin.Engine {
 }
 
 func performRequest(router http.Handler, path, acceptEncoding string) *httptest.ResponseRecorder {
-	request := httptest.NewRequest(http.MethodGet, path, nil)
+	return performRequestWithMethod(router, http.MethodGet, path, acceptEncoding)
+}
+
+func performRequestWithMethod(router http.Handler, method, path, acceptEncoding string) *httptest.ResponseRecorder {
+	request := httptest.NewRequest(method, path, nil)
 	if acceptEncoding != "" {
 		request.Header.Set("Accept-Encoding", acceptEncoding)
 	}
@@ -69,9 +79,40 @@ func performRequest(router http.Handler, path, acceptEncoding string) *httptest.
 	return response
 }
 
-func TestRegisterWebUIUsesPrecompressedHashedAssets(t *testing.T) {
+func TestRegisterWebUIPrefersBrotliOverGzipWhenBothExist(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	webDir, _ := writeWebFixture(t)
+	router := gin.New()
+	registerWebUI(router, webDir)
+
+	response := performRequest(router, testAssetPath, "gzip, deflate, br")
+	require.Equal(t, http.StatusOK, response.Code)
+	require.Equal(t, "br", response.Header().Get("Content-Encoding"))
+	require.Equal(t, "Accept-Encoding", response.Header().Get("Vary"))
+	require.Equal(t, immutableAssetCacheControl, response.Header().Get("Cache-Control"))
+	require.Contains(t, response.Header().Get("Content-Type"), "javascript")
+	require.Equal(t, testBrotliPayload, response.Body.Bytes())
+}
+
+func TestRegisterWebUISupportsHeadForBrotliAssets(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	webDir, _ := writeWebFixture(t)
+	router := gin.New()
+	registerWebUI(router, webDir)
+
+	response := performRequestWithMethod(router, http.MethodHead, testAssetPath, "br, gzip")
+	require.Equal(t, http.StatusOK, response.Code)
+	require.Equal(t, "br", response.Header().Get("Content-Encoding"))
+	require.Equal(t, "Accept-Encoding", response.Header().Get("Vary"))
+	require.Equal(t, immutableAssetCacheControl, response.Header().Get("Cache-Control"))
+	require.Contains(t, response.Header().Get("Content-Type"), "javascript")
+	require.Empty(t, response.Body.Bytes())
+}
+
+func TestRegisterWebUIFallsBackToGzipWhenBrotliSidecarIsMissing(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	webDir, raw := writeWebFixture(t)
+	require.NoError(t, os.Remove(filepath.Join(webDir, testAssetPath+".br")))
 	router := gin.New()
 	registerWebUI(router, webDir)
 
@@ -90,27 +131,66 @@ func TestRegisterWebUIUsesPrecompressedHashedAssets(t *testing.T) {
 	require.Equal(t, raw, decoded)
 }
 
-func TestRegisterWebUIFallsBackWhenGzipIsRejected(t *testing.T) {
+func TestRegisterWebUIRespectsQualityValues(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	webDir, raw := writeWebFixture(t)
 	router := gin.New()
 	registerWebUI(router, webDir)
 
-	response := performRequest(router, testAssetPath, "gzip;q=0, identity")
+	// Client explicitly prefers gzip over br.
+	response := performRequest(router, testAssetPath, "br;q=0.5, gzip;q=1.0")
+	require.Equal(t, http.StatusOK, response.Code)
+	require.Equal(t, "gzip", response.Header().Get("Content-Encoding"))
+	reader, err := gzip.NewReader(response.Body)
+	require.NoError(t, err)
+	decoded, err := io.ReadAll(reader)
+	require.NoError(t, err)
+	require.NoError(t, reader.Close())
+	require.Equal(t, raw, decoded)
+
+	// Client rejects br explicitly while allowing wildcard -> falls back to gzip.
+	response = performRequest(router, testAssetPath, "*;q=1, br;q=0")
+	require.Equal(t, http.StatusOK, response.Code)
+	require.Equal(t, "gzip", response.Header().Get("Content-Encoding"))
+}
+
+func TestRegisterWebUIDoesNotServeGzipToBrotliOnlyClientWhenBrotliMissing(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	webDir, raw := writeWebFixture(t)
+	require.NoError(t, os.Remove(filepath.Join(webDir, testAssetPath+".br")))
+	router := gin.New()
+	registerWebUI(router, webDir)
+
+	response := performRequest(router, testAssetPath, "br")
+	require.Equal(t, http.StatusOK, response.Code)
+	require.Empty(t, response.Header().Get("Content-Encoding"))
+	require.Equal(t, "Accept-Encoding", response.Header().Get("Vary"))
+	require.Equal(t, immutableAssetCacheControl, response.Header().Get("Cache-Control"))
+	require.Equal(t, raw, response.Body.Bytes())
+}
+
+func TestRegisterWebUIFallsBackWhenEncodingsAreRejected(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	webDir, raw := writeWebFixture(t)
+	router := gin.New()
+	registerWebUI(router, webDir)
+
+	response := performRequest(router, testAssetPath, "br;q=0, gzip;q=0, identity")
 	require.Equal(t, http.StatusOK, response.Code)
 	require.Empty(t, response.Header().Get("Content-Encoding"))
 	require.Equal(t, immutableAssetCacheControl, response.Header().Get("Cache-Control"))
 	require.Equal(t, raw, response.Body.Bytes())
 }
 
-func TestRegisterWebUIFallsBackWhenSidecarIsMissing(t *testing.T) {
+func TestRegisterWebUIFallsBackWhenAllSidecarsAreMissing(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	webDir, raw := writeWebFixture(t)
+	require.NoError(t, os.Remove(filepath.Join(webDir, testAssetPath+".br")))
 	require.NoError(t, os.Remove(filepath.Join(webDir, testAssetPath+".gz")))
 	router := gin.New()
 	registerWebUI(router, webDir)
 
-	response := performRequest(router, testAssetPath, "gzip")
+	response := performRequest(router, testAssetPath, "br, gzip")
 	require.Equal(t, http.StatusOK, response.Code)
 	require.Empty(t, response.Header().Get("Content-Encoding"))
 	require.Equal(t, immutableAssetCacheControl, response.Header().Get("Cache-Control"))
@@ -132,7 +212,7 @@ func TestRegisterWebUIDoesNotCacheHTMLShell(t *testing.T) {
 		{path: "/index.html", statusCode: http.StatusMovedPermanently},
 		{path: "/settings", statusCode: http.StatusOK, body: "<html>shell</html>"},
 	} {
-		response := performRequest(router, test.path, "gzip")
+		response := performRequest(router, test.path, "br, gzip")
 		require.Equal(t, test.statusCode, response.Code, test.path)
 		require.Equal(t, noCacheHTMLControl, response.Header().Get("Cache-Control"), test.path)
 		require.Empty(t, response.Header().Get("Content-Encoding"), test.path)
@@ -155,6 +235,11 @@ func BenchmarkStaticAssetDelivery(b *testing.B) {
 			registerWebUI(router, webDir)
 			return router
 		}(), acceptEncoding: "gzip"},
+		{name: "precompressed_brotli", router: func() http.Handler {
+			router := gin.New()
+			registerWebUI(router, webDir)
+			return router
+		}(), acceptEncoding: "br, gzip"},
 	}
 
 	for _, benchmark := range benchmarks {
@@ -187,11 +272,43 @@ func TestAcceptsGzip(t *testing.T) {
 		{header: "*;q=0.5", want: true},
 		{header: "*;q=1, gzip;q=0", want: false},
 		{header: "gzip;q=bogus", want: false},
+		{header: "gzip;q=-0.5", want: false},
+		{header: "gzip;q=1.5", want: false},
 		{header: "br", want: false},
 		{header: "", want: false},
 	} {
 		t.Run(strings.ReplaceAll(test.header, ";", "_"), func(t *testing.T) {
 			require.Equal(t, test.want, acceptsGzip(test.header))
+		})
+	}
+}
+
+func TestSelectPrecompressedEncoding(t *testing.T) {
+	both := func(string) bool { return true }
+	onlyGzip := func(s string) bool { return s == ".gz" }
+	onlyBr := func(s string) bool { return s == ".br" }
+	none := func(string) bool { return false }
+
+	for _, test := range []struct {
+		name     string
+		header   string
+		has      func(string) bool
+		wantEnc  string
+		wantSuff string
+	}{
+		{name: "modern browser prefers br", header: "gzip, deflate, br, zstd", has: both, wantEnc: "br", wantSuff: ".br"},
+		{name: "falls back to gzip if no br sidecar", header: "gzip, deflate, br", has: onlyGzip, wantEnc: "gzip", wantSuff: ".gz"},
+		{name: "br-only client gets identity if no br sidecar", header: "br", has: onlyGzip, wantEnc: "", wantSuff: ""},
+		{name: "gzip-only client gets identity if only br sidecar", header: "gzip", has: onlyBr, wantEnc: "", wantSuff: ""},
+		{name: "explicit higher gzip q wins", header: "br;q=0.5, gzip;q=0.9", has: both, wantEnc: "gzip", wantSuff: ".gz"},
+		{name: "wildcard prefers br", header: "*", has: both, wantEnc: "br", wantSuff: ".br"},
+		{name: "wildcard with br rejected uses gzip", header: "*;q=1, br;q=0", has: both, wantEnc: "gzip", wantSuff: ".gz"},
+		{name: "no sidecars yields identity", header: "br, gzip", has: none, wantEnc: "", wantSuff: ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			enc, suff := selectPrecompressedEncoding(test.header, test.has)
+			require.Equal(t, test.wantEnc, enc)
+			require.Equal(t, test.wantSuff, suff)
 		})
 	}
 }
