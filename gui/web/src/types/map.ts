@@ -116,8 +116,7 @@ export class RobotPartFeature extends MowingFeature implements Feature<Polygon> 
 // target, and carries the tracker `obs_id` + a display `obs_label` so the map
 // and the TrackedObstaclesPanel share one visible identifier. feature_type
 // 'dyn-obstacle' drives its own fill / outline / highlight / label layers in
-// MapPage — it rides the same display-features source as mower-footprint, so
-// there is no second rendering path.
+// MapPage, on the dyn-obstacles source.
 export class DynObstacleFeature extends MowingFeature implements Feature<Polygon> {
     declare geometry: Polygon;
     constructor(id: string, ring: Position[], obstacleId: number, color = 'rgba(255, 100, 100, 0.4)') {
