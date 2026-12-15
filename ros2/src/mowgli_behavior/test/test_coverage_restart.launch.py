@@ -87,6 +87,7 @@ class TestCoverageProcessRestart(unittest.TestCase):
         self.follow_goals = []
         self.transit_goals = []
         self.resume_values = []
+        self.full_plans = []
         self.stopping = threading.Event()
         self.precision_enabled = threading.Event()
         self.observation_sequence = 0
@@ -361,6 +362,12 @@ class TestCoverageProcessRestart(unittest.TestCase):
             lambda msg: self.resume_values.append(msg.data),
             QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL),
         )
+        self.full_plan_sub = self.node.create_subscription(
+            NavPath,
+            '/coverage/full_plan',
+            self.full_plans.append,
+            QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL),
+        )
         second, log = self.start_process()  # no second START; test boot restoration
         self.assertNotEqual(first.pid, second.pid)
         self.wait_until(
@@ -383,4 +390,9 @@ class TestCoverageProcessRestart(unittest.TestCase):
             lambda: len(self.follow_goals) == 2, 'Next subpath not followed'
         )
         self.assertEqual(self.follow_goals[1][0].path.poses, self.units[1].poses)
+        # The node keeps only the drivable sub-paths; the whole plan is still published.
+        self.wait_until(lambda: self.full_plans, 'Full plan was not published')
+        self.assertEqual(
+            self.full_plans[0].poses, self.units[0].poses + self.units[1].poses
+        )
         self.assertIsNone(second.poll())

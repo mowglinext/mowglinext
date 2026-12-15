@@ -321,10 +321,8 @@ std::size_t forwardSkipIndex(const std::vector<geometry_msgs::msg::PoseStamped>&
 // to the sub-path-start heading, then FTC tracks the continuous path tightly
 // (following the connector arcs at swath U-turns) using a pose cursor
 // (path_progress_idx_ / total_path_poses_), not per-segment dispatch. Falls
-// back to ctx->current_strip_path or the raw ctx->current_strip_segments
-// (joined) only if current_strip_subpaths is empty — see swaths_ construction
-// in onStart(). ctx->current_strip_segments itself is GUI/resume bookkeeping,
-// not what this node normally drives.
+// back to ctx->current_strip_path only if current_strip_subpaths is empty —
+// see swaths_ construction in onStart().
 //
 // When the next unit's start is far from the robot (resume mid-list, a
 // skipped unit, or a concave field whose sub-paths hop across a hole), the
@@ -969,11 +967,10 @@ private:
 // ---------------------------------------------------------------------------
 // PlanCoverageArea — calls map_server's ~/get_mowing_area for the area's
 // polygon (outer + obstacle holes), then asks mowgli_coverage's
-// /plan_coverage action for the EXPLICIT segment list (headland rings +
-// straight serpentine swaths — no turn geometry). Stores the segments in
-// ctx->current_strip_segments (and the concatenated path in
-// ctx->current_strip_path for the GUI); FollowStrip executes them one
-// FollowCoveragePath goal at a time.
+// /plan_coverage action for the plan. Keeps ONLY the drivable sub-paths, in
+// ctx->current_strip_subpaths; FollowStrip executes them one FollowCoveragePath
+// goal at a time. The concatenated path is published for the GUI and dropped
+// with the rest of the action result: the plan is ~96 bytes per pose per copy.
 //
 // Plans the whole area in one shot at each (re)start; resume is swath-based
 // (FollowStrip skips segment indices already in ctx->area_completed_swaths —

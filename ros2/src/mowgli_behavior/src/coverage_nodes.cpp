@@ -41,6 +41,10 @@
 #include "mowgli_nav2_plugins/occupancy_grid_update.hpp"
 #include "tf2/exceptions.hpp"
 
+#ifdef __GLIBC__
+#include <malloc.h>  // malloc_trim
+#endif
+
 namespace mowgli_behavior
 {
 namespace
@@ -346,8 +350,7 @@ BT::NodeStatus FollowStrip::onStart()
   // Each resulting sub-path is safe to follow continuously with FTC. Joins that
   // cannot be made heading-continuous, or that cross an obstacle, are explicit
   // sub-path boundaries and are bridged below with blade-off Nav2 transits.
-  // TransitToStrip already positions the robot at the first path start. Fall
-  // back to full_path or raw segments only for compatibility with older servers.
+  // TransitToStrip already positions the robot at the first path start.
   swaths_.clear();
   swath_base_.clear();
   swath_resume_start_indices_.clear();
@@ -363,8 +366,8 @@ BT::NodeStatus FollowStrip::onStart()
   }
 
   // Build the drivable units. Prefer the hole-free, heading-continuous sub-paths;
-  // bridge every boundary with a blade-off Nav2 transit. Fall back to full_path,
-  // or to joining raw segments, if an older server provides no sub-paths.
+  // bridge every boundary with a blade-off Nav2 transit. Fall back to one
+  // continuous path if the context carries no sub-paths.
   std::vector<nav_msgs::msg::Path> units;
   if (!ctx->current_strip_subpaths.empty())
   {
@@ -378,36 +381,12 @@ BT::NodeStatus FollowStrip::onStart()
   }
   if (units.empty())
   {
-    nav_msgs::msg::Path full_path;
-    if (ctx->current_strip_path.poses.size() >= 2)
+    if (ctx->current_strip_path.poses.size() < 2)
     {
-      full_path = ctx->current_strip_path;
+      RCLCPP_ERROR(ctx->node->get_logger(), "FollowStrip: no coverage path in context");
+      return BT::NodeStatus::FAILURE;
     }
-    else
-    {
-      const auto& segs = ctx->current_strip_segments;
-      if (segs.empty())
-      {
-        RCLCPP_ERROR(ctx->node->get_logger(), "FollowStrip: no coverage path/segments in context");
-        return BT::NodeStatus::FAILURE;
-      }
-      full_path.header = segs.front().header;
-      for (const auto& seg : segs)
-      {
-        full_path.poses.insert(full_path.poses.end(), seg.poses.begin(), seg.poses.end());
-      }
-      if (full_path.poses.empty())
-      {
-        RCLCPP_ERROR(ctx->node->get_logger(), "FollowStrip: coverage path empty");
-        return BT::NodeStatus::FAILURE;
-      }
-      RCLCPP_WARN(
-          ctx->node->get_logger(),
-          "FollowStrip: no continuous path — fell back to %zu joined raw segments (%zu poses)",
-          segs.size(),
-          full_path.poses.size());
-    }
-    units.push_back(std::move(full_path));
+    units.push_back(ctx->current_strip_path);
   }
 
   // Prefix-sum base offsets (from ORIGINAL unit sizes) and the concatenation
@@ -2888,7 +2867,7 @@ BT::NodeStatus TransitToStrip::onStart()
   // already fully mowed → PlanCoverageArea returned an empty path with a
   // stale transit goal). Skip cleanly; FollowStrip will handle the empty
   // path via its own AreaUnreachable fallthrough.
-  if (ctx->current_strip_path.poses.empty())
+  if (ctx->current_strip_subpaths.empty() && ctx->current_strip_path.poses.empty())
   {
     return BT::NodeStatus::SUCCESS;
   }
@@ -4375,12 +4354,17 @@ BT::NodeStatus PlanCoverageArea::onRunning()
       return BT::NodeStatus::FAILURE;
     }
 
-    // Store the EXPLICIT segments (GUI/resume bookkeeping), the concatenated
-    // path (GUI / empty-checks), and the hole-free drivable SUB-PATHS that
-    // FollowStrip actually follows (issue #333 — one per hole-free field).
-    ctx->current_strip_segments = wrapped.result->segments;
-    ctx->current_strip_path = wrapped.result->full_path;
-    ctx->current_strip_subpaths = wrapped.result->drivable_subpaths;
+    // The result carries the plan THREE times (segments, full_path,
+    // drivable_subpaths), ~96 bytes per pose each, and both the result future
+    // and the goal handle keep it alive until the next plan. Take ownership here
+    // so it dies with this scope; only the sub-paths FollowStrip drives (issue
+    // #333, one per hole-free field) are kept for the mow.
+    auto result = std::move(wrapped.result);
+    result_future_ = {};
+    goal_future_ = {};  // shared state of the goal handle, which owns the result
+    goal_handle_.reset();
+    const std::size_t segment_count = result->segments.size();
+    const std::size_t subpath_count = result->drivable_subpaths.size();
 
     // Area geometry for FollowStrip's end-of-pass coverage-plausibility
     // cross-check (issue #680) — same get_mowing_area response as area_
@@ -4398,14 +4382,25 @@ BT::NodeStatus PlanCoverageArea::onRunning()
           ctx->node->create_publisher<nav_msgs::msg::Path>("/coverage/full_plan",
                                                            rclcpp::QoS(1).transient_local());
     }
-    full_plan_pub_->publish(ctx->current_strip_path);
+    full_plan_pub_->publish(result->full_path);
     if (!plan_preview_pub_)
     {
       plan_preview_pub_ = ctx->node->create_publisher<mowgli_interfaces::msg::CoveragePlanPreview>(
           "/coverage/plan_preview", rclcpp::QoS(1).transient_local());
     }
-    plan_preview_pub_->publish(
-        mowgli_behavior::makeCoveragePreview(wrapped.result->drivable_subpaths));
+    plan_preview_pub_->publish(mowgli_behavior::makeCoveragePreview(result->drivable_subpaths));
+
+    // Keep only the units FollowStrip drives (poses.size() >= 2, the filter it
+    // applies itself), so the fingerprint and the resume mapping below match its
+    // authoritative pass without another copy of the plan.
+    ctx->current_strip_path = nav_msgs::msg::Path{};
+    ctx->current_strip_subpaths = std::move(result->drivable_subpaths);
+    std::erase_if(ctx->current_strip_subpaths,
+                  [](const nav_msgs::msg::Path& sp)
+                  {
+                    return sp.poses.size() < 2;
+                  });
+    const std::vector<nav_msgs::msg::Path>& units = ctx->current_strip_subpaths;
 
     // Transit goal = the pose FollowStrip will ACTUALLY start driving from.
     // TransitToStrip (Nav2 Smac, obstacle/boundary-aware) drives the robot there
@@ -4427,19 +4422,12 @@ BT::NodeStatus PlanCoverageArea::onRunning()
     // transit — never a blade-on crossing.
     const uint32_t area_idx =
         (ctx->current_area >= 0) ? static_cast<uint32_t>(ctx->current_area) : 0u;
-    auto transit_goal = wrapped.result->drivable_subpaths.front().poses.front();
+    auto transit_goal = units.front().poses.front();
     {
-      // Build the drivable units EXACTLY as FollowStrip does (poses.size() >= 2),
-      // so the fingerprint and the resume mapping match its authoritative pass.
-      std::vector<nav_msgs::msg::Path> units;
       std::size_t total = 0;
-      for (const auto& sp : wrapped.result->drivable_subpaths)
+      for (const auto& unit : units)
       {
-        if (sp.poses.size() >= 2)
-        {
-          total += sp.poses.size();
-          units.push_back(sp);
-        }
+        total += unit.poses.size();
       }
       auto cit = ctx->area_resume_pose_index.find(area_idx);
       auto fpit = ctx->area_plan_fingerprint.find(area_idx);
@@ -4495,17 +4483,24 @@ BT::NodeStatus PlanCoverageArea::onRunning()
       }
     }
     ctx->current_transit_goal = transit_goal;
-    ctx->current_transit_goal.header = wrapped.result->full_path.header;
+    ctx->current_transit_goal.header = result->full_path.header;
 
     RCLCPP_INFO(ctx->node->get_logger(),
                 "PlanCoverageArea: %u ring(s) + %u swath(s) = %zu segments "
                 "(%zu drivable sub-path(s)), %.1fm total (planned in %.0fms)",
-                wrapped.result->ring_count,
-                wrapped.result->swath_count,
-                wrapped.result->segments.size(),
-                wrapped.result->drivable_subpaths.size(),
-                wrapped.result->total_distance,
-                1e3 * wrapped.result->planning_time_s);
+                result->ring_count,
+                result->swath_count,
+                segment_count,
+                subpath_count,
+                result->total_distance,
+                1e3 * result->planning_time_s);
+    result.reset();
+#ifdef __GLIBC__
+    // Receiving and unpacking the result leaves tens of MB of freed pages in
+    // glibc's heaps (the DDS receive thread's included) that would stay resident
+    // for the whole mow. Once per plan, blade off, before the transit.
+    malloc_trim(0);
+#endif
     return BT::NodeStatus::SUCCESS;
   }
 
@@ -4517,6 +4512,8 @@ void PlanCoverageArea::onHalted()
   auto ctx = config().blackboard->get<std::shared_ptr<BTContext>>("context");
   cancelGoalQuietly(action_client_, goal_handle_, ctx->node->get_logger(), "PlanCoverageArea");
   goal_handle_.reset();
+  result_future_ = {};
+  goal_future_ = {};  // a result that arrived before the halt must not keep the plan alive
   srv_future_.reset();
 }
 
