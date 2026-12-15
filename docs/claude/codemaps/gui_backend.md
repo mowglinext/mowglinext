@@ -57,7 +57,7 @@ See `docs/UPDATE_CHECKS.md` for the behavior.
 | `gui/main.go` | 40 | Wires providers (DB → Docker → Ros → Firmware → optional HomeKit/MQTT → IrriSense → Scheduler) then `api.NewAPI` |
 | `gui/go.mod` | ~110 | Module `github.com/mowglinext/mowglinext`, Go 1.25; gin, gorilla/websocket, bitcask, mochi-mqtt (the GUI's own embedded broker), eclipse/paho.mqtt.golang (schedule_mqtt.go's client to the *external* broker), brutella/hap, docker client, swaggo, nikoksr/notify (push notifications) |
 | `gui/Makefile` | 18 | `deps`, `build` (docker), `run-gui` (web), `run-backend` (`CGO_ENABLED=0 go run main.go`) |
-| `gui/Dockerfile` | 54 | 4-stage image: go build → `yarn build` + gzip sidecars → ubuntu 22.04 deps with openocd + platformio → final assembly; `WORKDIR /app`, `WEB_DIR=/app/web`, `DB_PATH=/app/db` |
+| `gui/Dockerfile` | ~165 | Multi-stage image: go build (stripped) → `yarn build` + gzip sidecars → openocd stage → PlatformIO CLI venv stage → minimal ubuntu 22.04 runtime with a `platformio` wrapper (PlatformIO packages download on demand into `/runtime_config/.platformio`, i.e. `./docker/.platformio` on the host; delete that directory if a custom firmware build keeps failing on a half-downloaded toolchain); `WORKDIR /app`, `WEB_DIR=/app/web`, `DB_PATH=/app/db` |
 | `gui/Dockerfile.msg` | 8 | Tiny bash image whose CMD is `generate_go_msgs.sh` (README's `generate-msg` tag) |
 | `gui/tygo.yaml` | 26 | tygo config from the OpenMower era (references `pkg/msgs/mower_msgs`, `xbot_msgs`, `dynamic_reconfigure` — none exist); unused by the scripts |
 | `gui/generate_go_msgs.sh` | 558 | Bash generator: embeds std ROS msgs, parses `ros2/src/mowgli_interfaces/{msg,srv}` → `pkg/msgs/{geometry,nav,sensor,std,visualization,mowgli}` |

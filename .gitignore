@@ -83,8 +83,6 @@ docker/docker-compose.yaml.legacy-*
 docker/.install-stack-*/
 docker/.compose-bundle-*/
 docker/.compose-plan-*/
-# On-demand PlatformIO toolchain cache populated by mowgli-gui (/runtime_config/.platformio)
-docker/.platformio/
 .blackbox-tools/
 .blackbox-results/
 .blackbox-preview.*
