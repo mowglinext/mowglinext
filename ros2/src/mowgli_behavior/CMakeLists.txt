@@ -980,6 +980,24 @@ if(BUILD_TESTING)
     ${tf2_geometry_msgs_TARGETS}
   )
 
+  # ---- test_node_spinner ----
+  # The node's executor arrangement: a tick blocking on a helper-node service
+  # future sees it complete, callbacks stay serialized, shutdown ends both threads.
+  ament_add_ros_isolated_gtest(test_node_spinner
+    test/test_node_spinner.cpp
+  )
+
+  target_include_directories(test_node_spinner PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:include>
+  )
+
+  target_link_libraries(test_node_spinner
+    ${rclcpp_TARGETS}
+    ${std_msgs_TARGETS}
+    ${std_srvs_TARGETS}
+  )
+
   # ---- test_goto_action ----
   # The ~/goto action server: the end-of-goal decision, and a real action
   # client against GotoActionServer (refusal, settled success, busy, cancel,

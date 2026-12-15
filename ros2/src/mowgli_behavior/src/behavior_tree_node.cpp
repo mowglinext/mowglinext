@@ -46,6 +46,7 @@
 #include "mowgli_behavior/goto_action.hpp"
 #include "mowgli_behavior/goto_request.hpp"
 #include "mowgli_behavior/localization_health.hpp"
+#include "mowgli_behavior/node_spinner.hpp"
 #include "mowgli_behavior/precision_coverage_support.hpp"
 #include "mowgli_behavior/recording_nodes.hpp"
 #include "mowgli_behavior/status_snapshot.hpp"
@@ -1141,7 +1142,7 @@ private:
     // GetNextUnmowedArea, EndSession) read/write these maps WITHOUT the context
     // mutex — safe today only because every callback of this node shares the
     // default MutuallyExclusive callback group, so tick/service/timers are
-    // serialized even under the MultiThreadedExecutor. Deferring keeps every
+    // serialized whatever the executor (node_spinner.hpp). Deferring keeps every
     // map mutation on the tick thread, so a future Reentrant group / callback
     // re-homing can't silently turn this into a data race against a mid-tick
     // `const auto& done = ctx->area_completed_swaths[...]` reference.
@@ -2071,18 +2072,10 @@ int main(int argc, char** argv)
   // shared_from_this() is valid.
   node->init();
 
-  // Use MultiThreadedExecutor so both the main BT node and the helper
-  // node (used for service clients from BT tick callbacks) get spun.
-  // Without spinning the helper, async service responses never reach
-  // the future, so GetCoverageStatus / GetNextStrip / etc. all time out
-  // — symptom: `GetNextUnmowedArea: all areas complete` immediately on
-  // start because the service future is never ready.
-  {
-    rclcpp::executors::MultiThreadedExecutor executor;
-    executor.add_node(node);
-    executor.add_node(node->context()->helper_node);
-    executor.spin();
-  }
+  // Service clients used by blocking BT ticks live on the helper node, which has
+  // its own thread. Without it their futures never complete, so
+  // GetNextUnmowedArea / PreFlightCheck / etc. all time out.
+  mowgli_behavior::spinBehaviorNodes(node, node->context()->helper_node);
 
   node->releaseResources();
   node.reset();
