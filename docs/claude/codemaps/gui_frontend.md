@@ -126,7 +126,7 @@ Settings updates: `components/settings/HostUpdaterPanel.tsx` and `hooks/useHostU
 | `paramCatalog.ts` | 142 | Curated tier (`basic`/`middle`/`expert`) + group + unit for ~45 ROS params; unknown params default to expert/"Other" |
 | **`src/theme/`, `src/i18n/`, `src/concept/`, `src/modes/`, `src/constants/`** | | |
 | `theme/ThemeContext.tsx` / `theme/colors.ts` | 84/248 | Dark-locked provider (`toggleMode` is a no-op) + display mode; palette and `cssVars()` |
-| `i18n/index.ts` + `locales/en.json` + `locales/fr.json` | 46/3233/3233 | i18next; detector order localStorage→navigator, key `mowglinext.lang`; fallback chain `["fr","en"]` |
+| `i18n/index.ts` + `locales/en.json` + `locales/fr.json` | 46/3233/3233 | i18next, ONE active locale loaded lazily (`initLazyI18n`; `main.tsx` waits for `i18nReady`; a language change resolves in request order); detector order localStorage→navigator, key `mowglinext.lang`; fallback chain `["fr","en"]`, the other locale fetched on a missing key. `utils/prefetchMap.ts` prefetches the map chunks when idle, after the first route's chunk, never on save-data/2G/cellular |
 | `concept/` (21 files, ~3.7k lines) | | DEV-ONLY design playground mounted at `/concept` only when `import.meta.env.DEV` (`main.tsx` L29–32). `concept/motion.ts` + `tokens.css`/`concept.css` ARE used by production pages; `concept/components/*` are reused by `MowgliNextPage` |
 | `modes/SplitLineMode.ts` / `modes/DirectSelectWithBoxMode.tsx` | 41/375 | Custom mapbox-gl-draw modes (2-click split; box-select direct-select) |
 | `constants/mowerModels.ts` | 115 | `MOWER_MODELS` presets used by onboarding + Hardware section |
