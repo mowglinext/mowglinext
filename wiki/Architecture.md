@@ -879,8 +879,8 @@ Starts (in order):
    helpers feeding the graph). `navsat_to_absolute_pose_node` is launched one
    level up, by `full_system.launch.py`.
 3. `nav2_navigation_launch.py` — all Nav2 servers plus `coverage_server`
-   (controller, smoother, planner, behaviors, collision_monitor, bt_navigator,
-   waypoint_follower, docking_server, coverage_server, lifecycle manager),
+   (controller, planner, behaviors, collision_monitor, bt_navigator,
+   docking_server, coverage_server, lifecycle manager),
    held back until `map→odom` exists. Deep-merges `nav2_params_base.yaml` with
    `nav2_params_lidar.yaml` when `use_lidar=true`, `nav2_params_no_lidar.yaml`
    otherwise, and injects the operator knobs from `mowgli_robot.yaml`
