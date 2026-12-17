@@ -33,6 +33,21 @@ static inline bool pac5210_should_stop_output(
          host_zero_intent || !authorization_current;
 }
 
+static inline bool pac5210_should_stop_output_with_recovery(
+    bool emergency_active, bool idle, bool link_inhibited,
+    bool feedback_healthy, bool host_zero_intent,
+    bool authorization_current, bool recovery_output_authorized) {
+  if (link_inhibited || !feedback_healthy) {
+    return true;
+  }
+  if (recovery_output_authorized) {
+    return false;
+  }
+  return pac5210_should_stop_output(emergency_active, idle, link_inhibited,
+                                    feedback_healthy, host_zero_intent,
+                                    authorization_current);
+}
+
 static inline Pac5210DriveRequest pac5210_apply_final_output_gate(
     Pac5210DriveRequest request, bool stop) {
   if (stop) {

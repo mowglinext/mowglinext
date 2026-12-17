@@ -27,6 +27,7 @@
 #include "charger.h"
 #include "drivemotor.h"
 #include "emergency.h"
+#include "emergency_recovery_policy.h"
 #include "blade_emergency_policy.hpp"
 #include "heartbeat_emergency_policy.hpp"
 #include "motor_output_safety.hpp"
@@ -270,6 +271,15 @@ static uint8_t blade_direction = 0;
 static volatile uint32_t last_cmd_vel_tick = 0;
 static volatile uint8_t valid_cmd_vel_seen = 0u;
 
+/* Remote emergency recovery crawl state (blade-off, single-wheel-lift or tilt
+ * only, hard-capped at EMERGENCY_RECOVERY_MAX_WHEEL_MPS with a 250 ms dead-man).
+ * Kept completely separate from normal cmd_vel so ordinary navigation/teleop
+ * can never drive the wheels during an emergency. */
+static volatile float recovery_left_target_mps = 0.0f;
+static volatile float recovery_right_target_mps = 0.0f;
+static volatile uint32_t last_recovery_cmd_tick = 0u;
+static volatile uint8_t valid_recovery_cmd_seen = 0u;
+
 /* ---------------------------------------------------------------------------
  * High-level state received from host
  * ---------------------------------------------------------------------------*/
@@ -300,6 +310,41 @@ static inline bool any_physical_emergency(void) {
   return Emergency_StopButtonYellow() || Emergency_StopButtonWhite() ||
          Emergency_WheelLiftBlue() || Emergency_WheelLiftRed() ||
          Emergency_Tilt() || Emergency_LowZAccelerometer();
+}
+
+static inline bool emergency_recovery_eligible_now(void) {
+  const EmergencyRecoveryEligibilityInputs in = {
+      Emergency_State() != 0u ? 1u : 0u,
+      I2C_OnboardHealthy() ? 1u : 0u,
+      {
+          (uint8_t)Emergency_StopButtonYellow(),
+          (uint8_t)Emergency_StopButtonWhite(),
+          (uint8_t)Emergency_WheelLiftBlue(),
+          (uint8_t)Emergency_WheelLiftRed(),
+          (uint8_t)Emergency_Tilt(),
+          (uint8_t)Emergency_LowZAccelerometer(),
+      },
+      target_blade_on_off,
+      BLADEMOTOR_bActivated ? 1u : 0u,
+      BLADEMOTOR_u16RPM,
+      chargecontrol_is_charging != 0 ? 1u : 0u,
+  };
+  return emergency_recovery_is_eligible(in);
+}
+
+extern "C" uint8_t Emergency_RecoveryOutputAuthorized(void) {
+  const uint32_t primask = __get_PRIMASK();
+  __disable_irq();
+  const bool eligible = emergency_recovery_eligible_now();
+  const bool fresh = emergency_recovery_is_fresh(
+      HAL_GetTick(), last_recovery_cmd_tick, valid_recovery_cmd_seen,
+      EMERGENCY_RECOVERY_TIMEOUT_MS);
+  const bool non_zero =
+      (recovery_left_target_mps != 0.0f) || (recovery_right_target_mps != 0.0f);
+  const bool authorized = eligible && fresh && non_zero &&
+                          (motor_link_rearm_required == 0u);
+  __set_PRIMASK(primask);
+  return authorized ? 1u : 0u;
 }
 
 /* ---------------------------------------------------------------------------
@@ -527,6 +572,40 @@ static void on_cmd_vel(const uint8_t *data, size_t len) {
   if (zero_motion && target_blade_on_off == 0u) {
     ++host_zero_phase_sequence;
   }
+}
+
+static void on_cmd_recovery_vel(const uint8_t *data, size_t len) {
+  if (len < sizeof(pkt_cmd_recovery_vel_t) - 2u) {
+    return;
+  }
+  pkt_cmd_recovery_vel_t pkt;
+  memcpy(&pkt, data, sizeof(pkt) - 2u);
+  if (pkt.magic != PKT_RECOVERY_VEL_MAGIC) {
+    return;
+  }
+
+  const uint32_t primask = __get_PRIMASK();
+  __disable_irq();
+  if (!std::isfinite(pkt.linear_x) || !std::isfinite(pkt.angular_z) ||
+      !emergency_recovery_eligible_now()) {
+    recovery_left_target_mps = 0.0f;
+    recovery_right_target_mps = 0.0f;
+    valid_recovery_cmd_seen = 0u;
+    __set_PRIMASK(primask);
+    return;
+  }
+
+  const float wheel_base = g_wheel_base;
+  const float max_mps = DRIVEMOTOR_GetMaxMps();
+  const float left_mps = emergency_recovery_clamp_wheel_mps(
+      pkt.linear_x - pkt.angular_z * wheel_base * 0.5f, max_mps);
+  const float right_mps = emergency_recovery_clamp_wheel_mps(
+      pkt.linear_x + pkt.angular_z * wheel_base * 0.5f, max_mps);
+  recovery_left_target_mps = left_mps;
+  recovery_right_target_mps = right_mps;
+  last_recovery_cmd_tick = HAL_GetTick();
+  valid_recovery_cmd_seen = 1u;
+  __set_PRIMASK(primask);
 }
 
 /* ---------------------------------------------------------------------------
@@ -942,6 +1021,11 @@ extern "C" void motors_handler() {
     uint32_t snap_blade_generation = target_blade_authorization_epoch;
     uint32_t snap_cmd_vel = last_cmd_vel_tick;
     uint32_t snap_cmd_vel_authorization_epoch = cmd_vel_authorization_epoch;
+    float snap_recovery_left = recovery_left_target_mps;
+    float snap_recovery_right = recovery_right_target_mps;
+    uint32_t snap_recovery_tick = last_recovery_cmd_tick;
+    uint8_t snap_recovery_seen = valid_recovery_cmd_seen;
+    bool snap_recovery_eligible = emergency_recovery_eligible_now();
     uint32_t snap_zero_phase = host_zero_phase_sequence;
     bool snap_zero_intent = host_zero_motion_intent != 0u;
     bool snap_yaw_inhibit = host_yaw_inhibit != 0u;
@@ -1040,9 +1124,32 @@ extern "C" void motors_handler() {
       }
       __set_PRIMASK(auth_primask);
     }
+    const bool recovery_cmd_fresh = emergency_recovery_is_fresh(
+        HAL_GetTick(), snap_recovery_tick, snap_recovery_seen,
+        EMERGENCY_RECOVERY_TIMEOUT_MS);
+    const bool recovery_drive_active =
+        (motor_link_rearm_required == 0u) && emergency_active &&
+        snap_recovery_eligible && recovery_cmd_fresh;
+    if (!recovery_drive_active && snap_recovery_seen != 0u) {
+      const uint32_t rec_primask = __get_PRIMASK();
+      __disable_irq();
+      recovery_left_target_mps = 0.0f;
+      recovery_right_target_mps = 0.0f;
+      valid_recovery_cmd_seen = 0u;
+      __set_PRIMASK(rec_primask);
+    }
+
     if (motor_link_rearm_required != 0u) {
       hard_stop = true;
       blade_on_off = 0;
+    } else if (recovery_drive_active) {
+      /* Blade-off remote recovery crawl: firmware-capped wheel targets only,
+       * yaw-rate loop disabled, blade remains unconditionally OFF above. */
+      snap_left_target = snap_recovery_left;
+      snap_right_target = snap_recovery_right;
+      snap_cmd_wz = 0.0f;
+      snap_yaw_inhibit = true;
+      hard_stop = (snap_left_target == 0.0f && snap_right_target == 0.0f);
     } else if (emergency_active) {
       hard_stop = true;
     } else if (idle) {
@@ -1384,12 +1491,13 @@ extern "C" void motors_handler() {
         target_blade_authorization_epoch != output_generation) {
       blade_on_off = 0;
     }
-    const bool final_drive_stop = hard_stop ||
-                                  !cmd_vel_authorization_current ||
-                                  !output_links_healthy ||
-                                  Emergency_State() != 0u ||
-                                  main_eOpenmowerStatus ==
-                                      OPENMOWER_STATUS_IDLE;
+    const bool recovery_output_ok =
+        Emergency_RecoveryOutputAuthorized() != 0u;
+    const bool final_drive_stop =
+        !output_links_healthy || hard_stop ||
+        (!recovery_output_ok &&
+         (!cmd_vel_authorization_current || Emergency_State() != 0u ||
+          main_eOpenmowerStatus == OPENMOWER_STATUS_IDLE));
     if (final_drive_stop) {
       DRIVEMOTOR_SetSpeedSigned(0, 0,
                                 snap_cmd_vel_authorization_epoch);
@@ -1580,12 +1688,29 @@ extern "C" void broadcast_handler() {
     // Emergency bitmask
     uint8_t emergency_bits = 0u;
     if (Emergency_State()) {
+      const bool lift_blue = Emergency_WheelLiftBlue() != 0;
+      const bool lift_red = Emergency_WheelLiftRed() != 0;
       emergency_bits |= EMERGENCY_BIT_LATCH;
       if (Emergency_StopButtonYellow() || Emergency_StopButtonWhite()) {
         emergency_bits |= EMERGENCY_BIT_STOP;
       }
-      if (Emergency_WheelLiftBlue() || Emergency_WheelLiftRed()) {
+      if (lift_blue || lift_red) {
         emergency_bits |= EMERGENCY_BIT_LIFT;
+      }
+      if (lift_blue && lift_red) {
+        emergency_bits |= EMERGENCY_BIT_BOTH_LIFT;
+      }
+      if (Emergency_Tilt() || Emergency_LowZAccelerometer()) {
+        emergency_bits |= EMERGENCY_BIT_TILT;
+      }
+      if (!I2C_OnboardHealthy()) {
+        emergency_bits |= EMERGENCY_BIT_SENSOR_FAULT;
+      }
+      if (emergency_recovery_eligible_now()) {
+        emergency_bits |= EMERGENCY_BIT_RECOVERY_ELIGIBLE;
+      }
+      if (Emergency_RecoveryOutputAuthorized() != 0u) {
+        emergency_bits |= EMERGENCY_BIT_RECOVERY_ACTIVE;
       }
     }
     status_pkt.emergency_bitmask = emergency_bits;
@@ -1723,6 +1848,7 @@ extern "C" void init_ROS() {
   // Register handlers for Host -> Firmware packets
   mowgli_comms_register_handler(PKT_ID_HEARTBEAT, on_heartbeat);
   mowgli_comms_register_handler(PKT_ID_CMD_VEL, on_cmd_vel);
+  mowgli_comms_register_handler(PKT_ID_CMD_RECOVERY_VEL, on_cmd_recovery_vel);
   mowgli_comms_register_handler(PKT_ID_HL_STATE, on_hl_state);
   mowgli_comms_register_handler(PKT_ID_CMD_BLADE, on_cmd_blade);
   mowgli_comms_register_handler(PKT_ID_REBOOT, on_reboot);
@@ -1755,6 +1881,10 @@ extern "C" void init_ROS() {
   last_heartbeat_tick = HAL_GetTick();
   last_cmd_vel_tick = 0;
   valid_cmd_vel_seen = 0u;
+  last_recovery_cmd_tick = 0u;
+  valid_recovery_cmd_seen = 0u;
+  recovery_left_target_mps = 0.0f;
+  recovery_right_target_mps = 0.0f;
   heartbeat_seen = 0u;
   DRIVEMOTOR_SetHostZeroMotionIntent(1u);
 }

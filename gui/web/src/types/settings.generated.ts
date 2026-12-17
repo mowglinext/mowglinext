@@ -104,6 +104,7 @@ export interface SettingsValues {
     loc_sigma_backstop_persist_s?: number | null;
     undock_distance?: number | null;
     undock_speed?: number | null;
+    min_gps_fix_type?: number | null;
     dock_approach_distance?: number | null;
     dock_approach_overshoot?: number | null;
     dock_max_retries?: number | null;
@@ -216,6 +217,7 @@ export interface SettingsValues {
     yaw_goal_tolerance?: number | null;
     coverage_xy_tolerance?: number | null;
     progress_timeout_sec?: number | null;
+    transit_planning_timeout_sec?: number | null;
     boundary_inner_margin_m?: number | null;
     dock_inner_margin_exempt_radius_m?: number | null;
     obstacle_transit_margin_m?: number | null;

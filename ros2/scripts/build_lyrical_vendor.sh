@@ -26,7 +26,7 @@ checkout grid_map https://github.com/ANYbotics/grid_map.git 7ae24725d7effa0c22a2
 checkout beluga https://github.com/Ekumen-OS/beluga.git 22adc90e08cc7229cde042a756f044b908600fed
 checkout sophus https://github.com/strasdat/Sophus.git de0f8d3d92bf776271e16de56d1803940ebccab9
 checkout navigation2 https://github.com/ros-navigation/navigation2.git a6354f3f39d12c6e5c3e323f8021c831752edb23
-checkout navigation2_costmap https://github.com/ros-navigation/navigation2.git 7b9be248a652224a19305469fd5e854d50512341
+checkout navigation2_costmap https://github.com/ros-navigation/navigation2.git ae23216fd4d0178f456975b644b842cb482a452e
 
 # Keep the costmap overlay ABI identical to the installed Nav2 clients. The
 # older Smac source pin has different class layouts and cannot supply this DSO.

@@ -344,10 +344,14 @@ func SubscriberRoute(group *gin.RouterGroup, provider types.IRosProvider) {
 // @Summary publish to a topic
 // @Description publish to a topic
 // @Tags mowglinext
-// @Param topic path string true "topic to publish to, could be: joy"
+// @Param topic path string true "topic to publish to, could be: joy, recovery_joy"
 // @Router /mowglinext/publish/{topic} [get]
 func PublisherRoute(group *gin.RouterGroup, provider types.IRosProvider) {
 	group.GET("/publish/:topic", func(c *gin.Context) {
+		rosTopic := "/cmd_vel_teleop"
+		if c.Param("topic") == "recovery_joy" {
+			rosTopic = "/hardware_bridge/emergency_recovery_cmd_vel"
+		}
 		var err error
 		conn, err := upgrader.Upgrade(c.Writer, c.Request, nil)
 		if err != nil {
@@ -366,7 +370,7 @@ func PublisherRoute(group *gin.RouterGroup, provider types.IRosProvider) {
 				log.Printf("PublisherRoute: unmarshal error: %v", err)
 				continue
 			}
-			err = provider.Publish("/cmd_vel_teleop", "geometry_msgs/msg/TwistStamped", &msgObj)
+			err = provider.Publish(rosTopic, "geometry_msgs/msg/TwistStamped", &msgObj)
 			if err != nil {
 				log.Printf("PublisherRoute: publish error: %v", err)
 				// Don't break — foxglove may reconnect; keep the browser WebSocket alive

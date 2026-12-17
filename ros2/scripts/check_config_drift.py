@@ -100,6 +100,7 @@ USER_OVERRIDE = {
     "ntrip_enabled", "ntrip_host", "ntrip_port",
     "ntrip_user", "ntrip_password", "ntrip_mountpoint",
     "transit_speed", "mowing_speed", "undock_speed", "undock_distance",
+    "min_gps_fix_type",
     "mowing_enabled", "automatic_mode", "rain_mode", "rain_debounce_sec",
     "rain_delay_minutes",
     "lift_recovery_mode", "lift_blade_resume_delay_sec",
@@ -124,7 +125,7 @@ USER_OVERRIDE = {
     "max_obstacle_avoidance_distance", "coverage_xy_tolerance",
     "obstacle_inflation_radius", "obstacle_margin", "obstacle_slowdown_ratio",
     "xy_goal_tolerance", "yaw_goal_tolerance",
-    "progress_timeout_sec",
+    "progress_timeout_sec", "transit_planning_timeout_sec",
     "battery_full_voltage", "battery_low_voltage",
     "dock_approach_distance", "dock_max_retries", "dock_use_charger_detection",
 }

@@ -52,7 +52,7 @@ namespace mowgli_hardware
 // formats and the operator must reflash. Bump this in lockstep with
 // MOWGLI_PROTOCOL_VERSION in mowgli_protocol.h when an incompatible wire
 // change requires a hard compatibility break.
-static constexpr uint8_t kMowgliProtocolVersion = 9u;
+static constexpr uint8_t kMowgliProtocolVersion = 10u;
 
 // ---------------------------------------------------------------------------
 // Packet type identifiers
@@ -81,12 +81,15 @@ enum PacketId : uint8_t
   PACKET_ID_LL_GET_PARAM = 0x59,  ///< Pi → STM32: request parameter report(s)
   PACKET_ID_LL_PARAM_COMMIT = 0x5A,  ///< Pi → STM32: persist the parameter set to flash
   PACKET_ID_LL_PARAM_STORE_RESET = 0x5B,  ///< Pi → STM32: explicit, confirmed store reset request
+  PACKET_ID_LL_CMD_RECOVERY_VEL = 0x5C,  ///< Pi → STM32: blade-off emergency recovery crawl
 };
 
 /// Magic byte in LlParamCommit.
 static constexpr uint8_t kLlParamCommitMagic = 0xC5;
 /// Magic byte in LlParamStoreReset; explicit operator action only.
 static constexpr uint8_t kLlParamStoreResetMagic = 0xD3;
+/// Magic byte in LlCmdRecoveryVel; explicit remote recovery crawl only.
+static constexpr uint8_t kLlRecoveryVelMagic = 0xE7;
 
 /// Runtime firmware parameter ids — mirror of fw_param_catalog.h (pinned by
 /// test_fw_param_catalog.cpp). Ids are also flash record keys: never renumber.
@@ -167,6 +170,11 @@ constexpr uint8_t STATUS_BIT_UI_AVAIL = (1u << 7u);
 constexpr uint8_t EMERGENCY_BIT_LATCH = (1u << 0u);
 constexpr uint8_t EMERGENCY_BIT_STOP = (1u << 1u);
 constexpr uint8_t EMERGENCY_BIT_LIFT = (1u << 2u);
+constexpr uint8_t EMERGENCY_BIT_TILT = (1u << 3u);
+constexpr uint8_t EMERGENCY_BIT_BOTH_LIFT = (1u << 4u);
+constexpr uint8_t EMERGENCY_BIT_SENSOR_FAULT = (1u << 5u);
+constexpr uint8_t EMERGENCY_BIT_RECOVERY_ELIGIBLE = (1u << 6u);
+constexpr uint8_t EMERGENCY_BIT_RECOVERY_ACTIVE = (1u << 7u);
 
 // ---------------------------------------------------------------------------
 // Reset cause constants (ll_reset_cause::reset_cause)
@@ -374,6 +382,31 @@ struct LlCmdVel
 };
 
 /**
+ * @brief Emergency recovery crawl velocity command sent by the Pi
+ * (PACKET_ID_LL_CMD_RECOVERY_VEL = 0x5C).
+ *
+ * Distinct from LlCmdVel so normal navigation/teleop commands can never drive
+ * the wheels during an emergency. The STM32 validates magic, eligibility
+ * (single wheel lift or tilt, blade OFF/0 RPM, no STOP button, no I2C fault,
+ * not charging), clamps wheel speed to <= 0.15 m/s, and enforces a 250 ms
+ * dead-man timeout.
+ */
+struct LlCmdRecoveryVel
+{
+  uint8_t type;  ///< Must equal PACKET_ID_LL_CMD_RECOVERY_VEL
+  uint8_t magic;  ///< Must equal kLlRecoveryVelMagic (0xE7)
+  float linear_x;  ///< Forward velocity [m/s]
+  float angular_z;  ///< Angular (yaw) velocity [rad/s]
+  uint16_t crc;  ///< CRC-16 CCITT over all preceding bytes
+};
+static_assert(offsetof(LlCmdRecoveryVel, magic) == 1u, "LlCmdRecoveryVel.magic offset drifted");
+static_assert(offsetof(LlCmdRecoveryVel, linear_x) == 2u,
+              "LlCmdRecoveryVel.linear_x offset drifted");
+static_assert(offsetof(LlCmdRecoveryVel, angular_z) == 6u,
+              "LlCmdRecoveryVel.angular_z offset drifted");
+static_assert(offsetof(LlCmdRecoveryVel, crc) == 10u, "LlCmdRecoveryVel.crc offset drifted");
+
+/**
  * @brief Blade motor control packet sent by the Pi (PACKET_ID_LL_CMD_BLADE = 0x51).
  */
 struct LlCmdBlade
@@ -557,6 +590,7 @@ static_assert(sizeof(LlResetCause) == 5u, "LlResetCause layout mismatch");
 static_assert(sizeof(LlHeartbeat) == 5u, "LlHeartbeat layout mismatch");
 static_assert(sizeof(LlHighLevelState) == 5u, "LlHighLevelState layout mismatch");
 static_assert(sizeof(LlCmdVel) == 11u, "LlCmdVel layout mismatch");
+static_assert(sizeof(LlCmdRecoveryVel) == 12u, "LlCmdRecoveryVel layout mismatch");
 static_assert(sizeof(LlCmdBlade) == 5u, "LlCmdBlade layout mismatch");
 static_assert(sizeof(LlBladeStatus) == 16u, "LlBladeStatus layout mismatch");
 static_assert(sizeof(LlConfigReq) == 4u, "LlConfigReq layout mismatch");

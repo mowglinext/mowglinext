@@ -726,6 +726,14 @@ mowgli:
     # be lowered (the clamp no longer blocks it), but that is a supervised
     # physical-behaviour change, not a config tidy-up.
     undock_speed: 0.16             # reverse speed (m/s)
+    # Minimum GPS fix quality required on the dock before starting the undock
+    # reverse (PreFlightCheck in UndockSequence). Quality-monotonic encoding:
+    #   0 = any / no fix required (undock immediately on wheel odometry, then
+    #       wait for RTK Fixed in the open after reversing out of the station)
+    #   2 = 3D / DGPS fix
+    #   3 = RTK Float
+    #   4 = RTK Fixed
+    min_gps_fix_type: 2
     # Distance (m) to the staging pose behind the dock — the final
     # straight-in approach runway. Injected as opennav_docking
     # simple_charging_dock.staging_x_offset = -dock_approach_distance
@@ -1141,6 +1149,11 @@ mowgli:
     # obstacle-deviation + reverse-escape, not this timer, so the longer wait is
     # a coverage-completeness gain, not a safety regression.
     progress_timeout_sec: 30.0     # seconds without progress before a strip is aborted+skipped
+    # Feeds planner_server GridBased.max_planning_time (AuthorizedTransitPlanner)
+    # and BoundaryRecovery.max_planning_time via navigation.launch.py, clamped to
+    # [1.0, 60.0] s. Raise this on multi-zone gardens if return-to-dock or
+    # cross-zone transit path calculation times out on the 8.0 s budget.
+    transit_planning_timeout_sec: 8.0
 
     # -----------------------------------------------------------------
     # WS2812 status ring (mowgli_leds)
