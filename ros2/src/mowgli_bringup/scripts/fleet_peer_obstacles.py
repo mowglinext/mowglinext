@@ -441,19 +441,11 @@ class FleetPeerObstaclesNode(Node):
         feed_qos = QoSProfile(depth=5, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.VOLATILE)
         self._sub = self.create_subscription(PoseArray, "/fleet/peers", self._on_peers, feed_qos)
         self._docked_sub = self.create_subscription(PoseArray, "/fleet/docked_peers", self._on_docked, feed_qos)
-        self._odom_sub = self.create_subscription(
-            Odometry,
-            "/odometry/filtered_map",
-            self._on_odom,
-            QoSProfile(depth=5, reliability=ReliabilityPolicy.BEST_EFFORT, durability=DurabilityPolicy.VOLATILE),
-        )
-        # Measured motion: the fused pose carries no linear twist.
-        self._wheel_odom_sub = self.create_subscription(
-            Odometry,
-            "/wheel_odom",
-            self._on_wheel_odom,
-            QoSProfile(depth=5, reliability=ReliabilityPolicy.BEST_EFFORT, durability=DurabilityPolicy.VOLATILE),
-        )
+        # Our own pose and wheel motion only matter for judging a peer, and are
+        # the node's costliest inputs: a lone mower (no /fleet/peers feed at
+        # all) never subscribes. See _subscribe_motion.
+        self._odom_sub = None
+        self._wheel_odom_sub = None
         # map_server latches the dock pose (transient_local) and re-sends it on change.
         self._dock_sub = self.create_subscription(
             PoseStamped,
@@ -472,7 +464,23 @@ class FleetPeerObstaclesNode(Node):
             f"peers expire after {self._timeout_s:.1f} s"
         )
 
+    def _subscribe_motion(self) -> None:
+        """Once, on the first peer feed message, and kept from then on. Until
+        the first samples arrive both read as stale: no dock exception."""
+        if self._odom_sub is not None:
+            return
+        best_effort = QoSProfile(depth=5, reliability=ReliabilityPolicy.BEST_EFFORT,
+                                 durability=DurabilityPolicy.VOLATILE)
+        self._odom_sub = self.create_subscription(
+            Odometry, "/odometry/filtered_map", self._on_odom, best_effort
+        )
+        # Measured motion: the fused pose carries no linear twist.
+        self._wheel_odom_sub = self.create_subscription(
+            Odometry, "/wheel_odom", self._on_wheel_odom, best_effort
+        )
+
     def _on_peers(self, msg: PoseArray) -> None:
+        self._subscribe_motion()
         now = monotonic()
         self._messages += 1
         if self._messages == 1:
