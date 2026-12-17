@@ -10,25 +10,71 @@ import {PALETTE} from "./theme/colors.ts";
 import {ThemeProvider, useThemeMode} from "./theme/ThemeContext.tsx";
 import {NotificationCenterProvider} from "./hooks/NotificationCenterProvider";
 import {TimeFormatProvider} from "./hooks/TimeFormatProvider";
-import "./i18n";
+import {i18nReady} from "./i18n";
 import {useTranslation} from "react-i18next";
 import enUS from "antd/locale/en_US";
 import frFR from "antd/locale/fr_FR";
 import dayjs from "dayjs";
 import "dayjs/locale/fr";
+import {observeAsync} from "./utils/async";
+import {scheduleIdlePrefetch} from "./utils/prefetchMap";
 
 // Lazy-load each page so the first paint only ships the shell + the route
 // the user actually opens. Everything else streams in on demand.
-const SettingsPage     = React.lazy(() => import("./pages/SettingsPage.tsx"));
-const LogsPage         = React.lazy(() => import("./pages/LogsPage.tsx"));
-const MowgliNextPage   = React.lazy(() => import("./pages/MowgliNextPage.tsx"));
-const MapPage          = React.lazy(() => import("./pages/MapPage.tsx"));
-const OnboardingPage   = React.lazy(() => import("./pages/OnboardingPage.tsx"));
-const SchedulePage     = React.lazy(() => import("./pages/SchedulePage.tsx"));
-const DiagnosticsPage  = React.lazy(() => import("./pages/DiagnosticsPage.tsx"));
-const StatisticsPage   = React.lazy(() => import("./pages/StatisticsPage.tsx"));
-const FleetPage        = React.lazy(() => import("./pages/FleetPage.tsx"));
-const ConceptRoot      = React.lazy(() => import("./concept/ConceptRoot.tsx"));
+const loadSettingsPage    = () => import("./pages/SettingsPage.tsx");
+const loadLogsPage        = () => import("./pages/LogsPage.tsx");
+const loadMowgliNextPage  = () => import("./pages/MowgliNextPage.tsx");
+const loadMapPage         = () => import("./pages/MapPage.tsx");
+const loadOnboardingPage  = () => import("./pages/OnboardingPage.tsx");
+const loadSchedulePage    = () => import("./pages/SchedulePage.tsx");
+const loadDiagnosticsPage = () => import("./pages/DiagnosticsPage.tsx");
+const loadStatisticsPage  = () => import("./pages/StatisticsPage.tsx");
+const loadFleetPage       = () => import("./pages/FleetPage.tsx");
+const loadConceptRoot     = () => import("./concept/ConceptRoot.tsx");
+
+// MapPage mounts react-map-gl which dynamically imports mapbox-gl only after
+// mount. Prefetching both eliminates the two-step waterfall when opening /map.
+const loadMapChunks = () => Promise.all([loadMapPage(), import("mapbox-gl")]);
+
+const SettingsPage     = React.lazy(loadSettingsPage);
+const LogsPage         = React.lazy(loadLogsPage);
+const MowgliNextPage   = React.lazy(loadMowgliNextPage);
+const MapPage          = React.lazy(loadMapPage);
+const OnboardingPage   = React.lazy(loadOnboardingPage);
+const SchedulePage     = React.lazy(loadSchedulePage);
+const DiagnosticsPage  = React.lazy(loadDiagnosticsPage);
+const StatisticsPage   = React.lazy(loadStatisticsPage);
+const FleetPage        = React.lazy(loadFleetPage);
+const ConceptRoot      = React.lazy(loadConceptRoot);
+
+function initialHashPath(): string {
+    const raw = window.location.hash.replace(/^#/, "").split("?")[0];
+    return !raw || raw === "/" ? "/mowglinext" : raw;
+}
+
+// Kick off the active route's chunk download in parallel with the initial
+// locale chunk so waiting on i18nReady adds no extra network round trip.
+function preloadInitialRoute(path: string): Promise<void> {
+    const loaders: Record<string, () => Promise<unknown>> = {
+        "/mowglinext": loadMowgliNextPage,
+        "/map": loadMapChunks,
+        "/settings": loadSettingsPage,
+        "/logs": loadLogsPage,
+        "/onboarding": loadOnboardingPage,
+        "/schedule": loadSchedulePage,
+        "/diagnostics": loadDiagnosticsPage,
+        "/parameters": loadDiagnosticsPage,
+        "/statistics": loadStatisticsPage,
+        "/fleet": loadFleetPage,
+    };
+    const loader = loaders[path];
+    if (!loader) {
+        return Promise.resolve();
+    }
+    // Settles (never rejects) once the chunk is in or has failed, so callers
+    // can order speculative work behind it.
+    return Promise.resolve().then(loader).then(() => {}, () => {});
+}
 
 const router = createHashRouter([
     // Standalone design-concept playground. It is 100% mocked data, so it is
@@ -88,7 +134,7 @@ const router = createHashRouter([
 
 function ThemedApp() {
     const {i18n} = useTranslation();
-    const french = i18n.language.startsWith("fr");
+    const french = (i18n.resolvedLanguage ?? i18n.language ?? "fr").startsWith("fr");
     dayjs.locale(french ? "fr" : "en");
     const {colors} = useThemeMode();
 
@@ -166,10 +212,20 @@ function ThemedApp() {
     );
 }
 
-ReactDOM.createRoot(document.getElementById('root')!).render(
-  <React.StrictMode>
-      <ThemeProvider>
-          <ThemedApp/>
-      </ThemeProvider>
-  </React.StrictMode>,
-)
+const startPath = initialHashPath();
+const initialRouteLoaded = preloadInitialRoute(startPath);
+
+observeAsync(i18nReady.then(() => {
+    ReactDOM.createRoot(document.getElementById('root')!).render(
+      <React.StrictMode>
+          <ThemeProvider>
+              <ThemedApp/>
+          </ThemeProvider>
+      </React.StrictMode>,
+    );
+    if (startPath !== "/map") {
+        // Only once the page being opened has its own chunk: browser idle is
+        // not network idle, and the map chunks must not share a weak link with it.
+        void initialRouteLoaded.then(() => scheduleIdlePrefetch(loadMapChunks));
+    }
+}));
