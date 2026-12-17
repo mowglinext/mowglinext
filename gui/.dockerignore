@@ -6,3 +6,4 @@ docker-compose.yaml
 .env
 mower_config.sh
 mowglinext-gui.iml
+openmower-gui

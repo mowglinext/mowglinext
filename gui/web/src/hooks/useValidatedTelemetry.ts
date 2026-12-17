@@ -1,8 +1,10 @@
-import {useEffect, useState} from 'react';
+import {useEffect} from 'react';
 import {isJsonObject} from '../utils/json';
 import {isRosStamp} from '../utils/physicalTelemetry';
+import {resumed, useCoalescedState} from './useCoalescedState';
 import {useWS} from './useWS';
 import {telemetryStampIdentity, type TelemetryDecode} from '../utils/statusTelemetry';
+import {differsBeyond} from '../utils/telemetryEdges';
 
 export interface ValidatedTelemetry<T> {
     data: T;
@@ -27,7 +29,18 @@ export interface ValidatedTelemetry<T> {
     /** Browser monotonic time when that identity changed, not ROS age. */
     stampChangedAt: number | null;
 }
-/** Limited status boundary; retains the unthrottled useWS start/stop contract. */
+/** Delivery of a high-rate topic. Every frame is still validated and folded into
+ * the telemetry; this only says when React renders it. Any change of condition,
+ * assertion or ordering evidence renders at once, whatever `isEdge` says. */
+export interface TelemetryDelivery<T> {
+    /** True when the payload change must render immediately (utils/telemetryEdges.ts). */
+    isEdge: (previous: T, next: T) => boolean;
+    /** Otherwise: 'tick' = next display tick. 'skip' = not at all, only for a hook that exposes neither readings nor receipt times. */
+    otherwise: 'tick' | 'skip';
+}
+
+/** Limited status boundary; retains the unthrottled useWS start/stop contract.
+ * Without `delivery` every frame renders. */
 export function useValidatedTelemetry<T>(
     topic: string,
     initial: T,
@@ -36,11 +49,21 @@ export function useValidatedTelemetry<T>(
     accumulateAssertions?: (previous: T, next: T) => T,
     readIdentity: (raw: unknown) => string | null = telemetryStampIdentity,
     publicationPolicy: 'ordered' | 'receipt' = 'ordered',
+    delivery?: TelemetryDelivery<T>,
 ) {
-    const [telemetry, setTelemetry] = useState<ValidatedTelemetry<T>>({
+    const [telemetry, setTelemetry] = useCoalescedState<ValidatedTelemetry<T>>(() => ({
         data: initial, hasReceivedFrame: false, assertions: initial, condition: 'missing', lastValidReceiptAt: null,
         stampIdentity: null, stampChangedAt: null,
-    });
+    }), (previous, next) => !delivery
+        || previous.condition !== next.condition
+        || previous.publicationBlocked !== next.publicationBlocked
+        || previous.publicationRegressed !== next.publicationRegressed
+        || (previous.stampIdentity === null) !== (next.stampIdentity === null)
+        || differsBeyond(previous.assertions, next.assertions)
+        || delivery.isEdge(previous.data, next.data)
+        || delivery.otherwise === 'tick' && (resumed(previous.lastValidReceiptAt, next.lastValidReceiptAt)
+            || resumed(previous.stampChangedAt, next.stampChangedAt)
+            || resumed(previous.publicationProgressAt, next.publicationProgressAt)) ? 'now' : delivery.otherwise);
     const stream = useWS<unknown>(
         () => setTelemetry(previous => previous.condition === 'disconnected' ? previous : {
             ...previous, publicationBlocked: true, lastDisconnectAt: performance.now(), data: retainWarnings(previous.data, initial), condition: 'disconnected',

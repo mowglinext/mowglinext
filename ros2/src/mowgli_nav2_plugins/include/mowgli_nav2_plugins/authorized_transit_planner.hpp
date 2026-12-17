@@ -58,7 +58,8 @@ public:
     candidates.reserve(8);  // Node2D has at most eight grid neighbors.
     Node2D::getNeighbors(bridge, collision_checker, unknown, candidates);
     for (auto* candidate : candidates)
-      if (edge_allowed && edge_allowed(getIndex(), candidate->getIndex()))
+      if (!candidate->wasVisited() && edge_allowed &&
+          edge_allowed(getIndex(), candidate->getIndex()))
         neighbors.push_back(static_cast<TransitNode*>(candidate));
   }
 };
@@ -99,6 +100,7 @@ private:
   std::mutex geometry_mutex_, planning_mutex_;
   transit::Geometry geometry_;
   bool geometry_valid_{false};
+  double seam_tolerance_{0};
   uint64_t geometry_revision_{0};
   nav2::Subscription<visualization_msgs::msg::MarkerArray>::SharedPtr geometry_sub_;
   rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr config_guard_;

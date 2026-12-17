@@ -1,3 +1,4 @@
+import {memo} from "react";
 import {motion} from "framer-motion";
 import {useThemeMode} from "../../theme/ThemeContext.tsx";
 
@@ -57,17 +58,17 @@ const DEFAULT_POLY = [
   {x: 0.12, y: 0.46},
 ];
 
-export function LiveMapMini({
-  polygon = DEFAULT_POLY,
-  polygons,
-  progress = null,
-  robot,
-  dock,
-  height = 200,
-}: LiveMapMiniProps) {
-  const {displayMode} = useThemeMode();
-  const w = 600;
-  const h = height * (w / 600);
+interface GardenLayersProps {
+  polygon: {x: number; y: number}[];
+  polygons?: MiniArea[];
+  progress: MiniProgress | null;
+  w: number;
+  h: number;
+}
+
+/** Areas and mowed cells. Memoised apart from the robot: its position changes
+ *  several times a second, the garden almost never. */
+const GardenLayers = memo(function GardenLayers({polygon, polygons, progress, w, h}: GardenLayersProps) {
   const toX = (x: number) => x * w;
   const toY = (y: number) => y * h;
 
@@ -84,6 +85,61 @@ export function LiveMapMini({
       .join(" ")
   );
   const clipPathD = areaPaths.join(" ");
+
+  return (
+    <>
+      {/* areas -- soft fill + clean edge, holes punched via even-odd */}
+      {areaPaths.map((d, i) => (
+        <motion.path
+          key={i}
+          d={d}
+          fillRule="evenodd"
+          fill="url(#lawnFill)"
+          stroke="url(#lawnEdge)"
+          strokeWidth={1.4}
+          strokeLinejoin="round"
+          initial={{pathLength: 0, opacity: 0}}
+          animate={{pathLength: 1, opacity: 1}}
+          transition={{duration: 1.2, ease: [0.2, 0.7, 0.2, 1], delay: 0.2}}
+        />
+      ))}
+
+      {/* overlay clipped to the union of all areas */}
+      <defs>
+        <clipPath id="polyClip"><path d={clipPathD} clipRule="evenodd"/></clipPath>
+      </defs>
+      <g clipPath="url(#polyClip)">
+        {progress && (
+          // Real mowed-cell overlay (same raster MapPage draws). Non-uniform
+          // scale matches the page's per-axis normalisation, so preserve none.
+          <motion.image
+            href={progress.url}
+            x={toX(progress.x)} y={toY(progress.y)}
+            width={progress.w * w} height={progress.h * h}
+            preserveAspectRatio="none"
+            style={{imageRendering: "pixelated"}}
+            initial={{opacity: 0}} animate={{opacity: 1}}
+            transition={{duration: 0.4}}
+          />
+        )}
+      </g>
+    </>
+  );
+});
+
+export function LiveMapMini({
+  polygon = DEFAULT_POLY,
+  polygons,
+  progress = null,
+  robot,
+  dock,
+  height = 200,
+}: LiveMapMiniProps) {
+  const {displayMode} = useThemeMode();
+  const w = 600;
+  const h = height * (w / 600);
+  const toX = (x: number) => x * w;
+  const toY = (y: number) => y * h;
 
   return (
     <div style={{position: "relative", width: "100%", height, overflow: "hidden"}}>
@@ -117,41 +173,7 @@ export function LiveMapMini({
           <path d={`M -20 ${h * 0.7} Q ${w * 0.4} ${h * 0.62}, ${w * 0.65} ${h * 0.76} T ${w + 20} ${h * 0.7}`}/>
         </g>
 
-        {/* areas -- soft fill + clean edge, holes punched via even-odd */}
-        {areaPaths.map((d, i) => (
-          <motion.path
-            key={i}
-            d={d}
-            fillRule="evenodd"
-            fill="url(#lawnFill)"
-            stroke="url(#lawnEdge)"
-            strokeWidth={1.4}
-            strokeLinejoin="round"
-            initial={{pathLength: 0, opacity: 0}}
-            animate={{pathLength: 1, opacity: 1}}
-            transition={{duration: 1.2, ease: [0.2, 0.7, 0.2, 1], delay: 0.2}}
-          />
-        ))}
-
-        {/* overlay clipped to the union of all areas */}
-        <defs>
-          <clipPath id="polyClip"><path d={clipPathD} clipRule="evenodd"/></clipPath>
-        </defs>
-        <g clipPath="url(#polyClip)">
-          {progress && (
-            // Real mowed-cell overlay (same raster MapPage draws). Non-uniform
-            // scale matches the page's per-axis normalisation, so preserve none.
-            <motion.image
-              href={progress.url}
-              x={toX(progress.x)} y={toY(progress.y)}
-              width={progress.w * w} height={progress.h * h}
-              preserveAspectRatio="none"
-              style={{imageRendering: "pixelated"}}
-              initial={{opacity: 0}} animate={{opacity: 1}}
-              transition={{duration: 0.4}}
-            />
-          )}
-        </g>
+        <GardenLayers polygon={polygon} polygons={polygons} progress={progress} w={w} h={h}/>
 
         {/* robot dot */}
         {robot && <g data-testid="mini-map-robot" transform={`translate(${toX(robot.x)} ${toY(robot.y)})`}>

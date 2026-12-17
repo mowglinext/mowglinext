@@ -34,6 +34,22 @@ const wsWriteTimeout = 5 * time.Second
 // are not worth the CPU. 4 KiB is well below any grid and above every status message.
 const wsCompressMinBytes = 4 * 1024
 
+// Diagnostics frames are compressed from a much lower size: after the per-status
+// limit (diagnostics_rate.go) there are only a few per second, and they are text
+// that repeats in every status (names, messages, value keys). The 0.5-3 kB
+// arrays of the mowgli/* and Nav2 updaters were otherwise sent at full size and
+// were half of what a client still received (#1097).
+const wsDiagnosticsCompressMinBytes = 512
+
+// compressFrame reports whether a multiplex frame of size bytes on topic is sent
+// with permessage-deflate (when the browser negotiated it).
+func compressFrame(topic string, size int) bool {
+	if topic == "diagnostics" {
+		return size >= wsDiagnosticsCompressMinBytes
+	}
+	return size >= wsCompressMinBytes
+}
+
 // wsCompressionLevel favours speed: the mower's CPU is small and the win comes from
 // the redundancy of the data, not from squeezing the last byte.
 const wsCompressionLevel = 1
@@ -365,10 +381,14 @@ func SubscriberRoute(group *gin.RouterGroup, provider types.IRosProvider) {
 // @Summary publish to a topic
 // @Description publish to a topic
 // @Tags mowglinext
-// @Param topic path string true "topic to publish to, could be: joy"
+// @Param topic path string true "topic to publish to, could be: joy, recovery_joy"
 // @Router /mowglinext/publish/{topic} [get]
 func PublisherRoute(group *gin.RouterGroup, provider types.IRosProvider) {
 	group.GET("/publish/:topic", func(c *gin.Context) {
+		rosTopic := "/cmd_vel_teleop"
+		if c.Param("topic") == "recovery_joy" {
+			rosTopic = "/hardware_bridge/emergency_recovery_cmd_vel"
+		}
 		var err error
 		conn, err := upgrader.Upgrade(c.Writer, c.Request, nil)
 		if err != nil {
@@ -387,7 +407,7 @@ func PublisherRoute(group *gin.RouterGroup, provider types.IRosProvider) {
 				log.Printf("PublisherRoute: unmarshal error: %v", err)
 				continue
 			}
-			err = provider.Publish("/cmd_vel_teleop", "geometry_msgs/msg/TwistStamped", &msgObj)
+			err = provider.Publish(rosTopic, "geometry_msgs/msg/TwistStamped", &msgObj)
 			if err != nil {
 				log.Printf("PublisherRoute: publish error: %v", err)
 				// Don't break — foxglove may reconnect; keep the browser WebSocket alive
@@ -432,8 +452,9 @@ func compactMultiplexNumbers(value any) any {
 //	server → client: MessagePack {"topic": "<key>", "data": <decoded object>[, "seq": n]}
 //	                 or, for a delta subscription, {"topic": "<key>", "patch": {...}} (grid_delta.go)
 //
-// Per-topic throttling reuses topicSubscribeInterval. Unknown topics are
-// ignored. On disconnect, all live subscriptions are released.
+// Per-topic throttling reuses topicSubscribeInterval; diagnostics is further
+// limited per status name (diagnostics_rate.go). Unknown topics are ignored.
+// On disconnect, all live subscriptions are released.
 //
 // @Summary multiplexed topic subscription
 // @Description multiplexed topic subscription
@@ -454,13 +475,16 @@ func MultiplexRoute(group *gin.RouterGroup, provider types.IRosProvider) {
 			// delta is set for the occupancy-grid topics the browser asked to receive as
 			// patches (see grid_delta.go); nil for every other subscription.
 			delta *gridDelta
+			// diagnostics limits the diagnostics topic per status name
+			// (diagnostics_rate.go); nil for every other subscription.
+			diagnostics *diagnosticsRateGate
 		}
 		var stateMu sync.Mutex
 		state := map[string]*subState{}
 
 		var writeMu sync.Mutex
 		// seq is set (one value) only on the full frames of a delta subscription.
-		writeFrame := func(topic string, data []byte, seq ...uint64) {
+		writeParsedFrame := func(topic string, data []byte, parsed *parsedGrid, seq ...uint64) {
 			// Re-encode the frame as MessagePack and send it as a BINARY frame.
 			// `data` is the per-message snake_case JSON produced upstream; we
 			// decode it to a generic value and msgpack-encode {topic, data:obj}
@@ -469,12 +493,18 @@ func MultiplexRoute(group *gin.RouterGroup, provider types.IRosProvider) {
 			// thread. Field names (snake_case) are preserved, so the frontend
 			// TS interfaces are unchanged. The JSON→obj cost moves to Go (fast,
 			// off the browser's single thread).
-			var obj interface{}
-			if err := json.Unmarshal(data, &obj); err != nil {
+			var obj any
+			var err error
+			if parsed != nil {
+				obj, err = parsed.object()
+			} else {
+				obj, err = multiplexObject(topic, data)
+			}
+			if err != nil {
 				return
 			}
-			// JSON numbers arrive as float64, including each OccupancyGrid
-			// cell. Only compact numbers that the browser decodes as Number:
+			// Generic JSON numbers arrive as float64. Parsed grid cells are
+			// already compact arrays. Only compact browser Number values:
 			// MessagePack int64/uint64 decode as BigInt in msgpackr.
 			// Keep the compact plan's coordinate array as MessagePack float32
 			// (generic JSON decoding otherwise widens every number to float64).
@@ -491,7 +521,7 @@ func MultiplexRoute(group *gin.RouterGroup, provider types.IRosProvider) {
 			if len(seq) > 0 {
 				frame["seq"] = seq[0]
 			}
-			err := encoder.Encode(frame)
+			err = encoder.Encode(frame)
 			if err != nil {
 				return
 			}
@@ -504,10 +534,14 @@ func MultiplexRoute(group *gin.RouterGroup, provider types.IRosProvider) {
 			// timeout/error, close the conn so the read loop unblocks and the
 			// deferred cleanup releases all subscriptions.
 			_ = conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
-			conn.EnableWriteCompression(payload.Len() >= wsCompressMinBytes)
+			conn.EnableWriteCompression(compressFrame(topic, payload.Len()))
 			if err := conn.WriteMessage(websocket.BinaryMessage, payload.Bytes()); err != nil {
 				_ = conn.Close()
 			}
+		}
+
+		writeFrame := func(topic string, data []byte, seq ...uint64) {
+			writeParsedFrame(topic, data, nil, seq...)
 		}
 
 		writePatch := func(topic string, f gridFrame) {
@@ -545,7 +579,7 @@ func MultiplexRoute(group *gin.RouterGroup, provider types.IRosProvider) {
 			case !ok:
 				writeFrame(topic, msg)
 			case f.Full:
-				writeFrame(topic, f.Raw, f.Seq)
+				writeParsedFrame(topic, f.Raw, f.parsed, f.Seq)
 			default:
 				writePatch(topic, f)
 			}
@@ -567,6 +601,11 @@ func MultiplexRoute(group *gin.RouterGroup, provider types.IRosProvider) {
 			if delta && gridDeltaTopics[topic] {
 				sub.delta = &gridDelta{}
 			}
+			if topic == "diagnostics" {
+				sub.diagnostics = newDiagnosticsRateGate(diagnosticsBrowserInterval, func(frame []byte) {
+					writeFrame(topic, frame)
+				})
+			}
 			state[topic] = sub
 			stateMu.Unlock()
 
@@ -578,6 +617,10 @@ func MultiplexRoute(group *gin.RouterGroup, provider types.IRosProvider) {
 					sendGrid(topic, sub.delta, msg)
 					return
 				}
+				if sub.diagnostics != nil {
+					sub.diagnostics.deliver(msg)
+					return
+				}
 				writeFrame(topic, msg)
 			})
 			if err != nil {
@@ -585,6 +628,9 @@ func MultiplexRoute(group *gin.RouterGroup, provider types.IRosProvider) {
 				stateMu.Lock()
 				delete(state, topic)
 				stateMu.Unlock()
+				if sub.diagnostics != nil {
+					sub.diagnostics.close()
+				}
 			}
 		}
 
@@ -595,6 +641,9 @@ func MultiplexRoute(group *gin.RouterGroup, provider types.IRosProvider) {
 			stateMu.Unlock()
 			if ok {
 				provider.UnSubscribe(topic, s.id)
+				if s.diagnostics != nil {
+					s.diagnostics.close()
+				}
 			}
 		}
 
@@ -603,18 +652,21 @@ func MultiplexRoute(group *gin.RouterGroup, provider types.IRosProvider) {
 			stateMu.Lock()
 			snapshot := make([]struct {
 				topic string
-				id    string
+				sub   *subState
 			}, 0, len(state))
 			for topic, s := range state {
 				snapshot = append(snapshot, struct {
 					topic string
-					id    string
-				}{topic, s.id})
+					sub   *subState
+				}{topic, s})
 			}
 			state = map[string]*subState{}
 			stateMu.Unlock()
 			for _, s := range snapshot {
-				provider.UnSubscribe(s.topic, s.id)
+				provider.UnSubscribe(s.topic, s.sub.id)
+				if s.sub.diagnostics != nil {
+					s.sub.diagnostics.close()
+				}
 			}
 		}()
 
@@ -645,7 +697,7 @@ func MultiplexRoute(group *gin.RouterGroup, provider types.IRosProvider) {
 				stateMu.Unlock()
 				if sub != nil && sub.delta != nil {
 					if f, ok := sub.delta.resync(); ok {
-						writeFrame(m.Topic, f.Raw, f.Seq)
+						writeParsedFrame(m.Topic, f.Raw, f.parsed, f.Seq)
 					}
 				}
 			}
