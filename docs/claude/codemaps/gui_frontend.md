@@ -88,7 +88,8 @@ Settings updates: `components/settings/HostUpdaterPanel.tsx` and `hooks/useHostU
 | `map/utils/emojiToPolygon.ts`, `map/utils/types.ts` | 135/26 | Emoji → polygon ring (marching squares + RDP); `MowingAreaEdit`, `AreaListItem` |
 | **`src/hooks/` — transport** | | |
 | `hooks/multiplexedSocket.ts` | 273 | THE shared WebSocket: JSON `{op,topic}` up, msgpack `{topic,data}` down; ref-counted per topic, reconnect backoff to 30 s, rate-limited decode warnings |
-| `hooks/useTopic.ts` | 93 | Typed subscribe + throttle/select/timestamp wrapper over the multiplexer |
+| `hooks/useTopic.ts` | 129 | Typed subscribe + throttle/select/timestamp/`isEdge` wrapper over the multiplexer |
+| `hooks/useCoalescedState.ts` / `utils/telemetryEdges.ts` | 61/42 | Render policy of the 10 Hz telemetry (`status`, `power`, `emergency`, `gnssStatus`): every frame is folded in as it arrives; an EDGE (any field not listed as a measurement) renders at once, a reading that merely moved waits for the shared 500 ms display tick |
 | `hooks/useWS.ts` | 153 | Legacy `start(uri)/stop()` API; subscribe URIs go through the multiplexer, `/publish/...` keeps a dedicated base64 socket. Also `useMultiplexStatus()` |
 | `hooks/useApi.ts`, `utils/apiHost.ts` | 9/30 | One shared `Api` instance (`baseUrl = "/api"`); `httpBase()` / `wsBase()` |
 | **`src/hooks/` — topic hooks** (thin `useTopic` wrappers unless noted) | | |
@@ -219,6 +220,7 @@ cd gui/web && yarn generate:api   # regenerate src/api/Api.ts from ../docs/swagg
 - `useTopic`'s first argument is the backend TOPIC KEY (`fusionRaw`, `mowProgress`, `dockingSensor`), not a ROS topic name. Inventing a key silently yields a subscription the backend never answers — no error, just no data.
 - The multiplexer is a module singleton (`getMultiplexedSocket()`); it closes the socket when the LAST listener unsubscribes and reconnects on the next subscribe. A component that subscribes in a `useEffect` without returning the unsubscribe leaks a server-side ROS subscription for the tab's lifetime.
 - `useMapStreams` deliberately depends on `settings["datum_lon"]`/`["datum_lat"]` and NOT on the whole `settings` object (L462–479) — reverting that re-creates the re-subscribe storm that made every map stream look stale.
+- SAFETY: emergency assertions and clears are never coalesced. `utils/telemetryEdges.ts` lists the only fields that may wait for the display tick, and every other field, known or not, is immediate. Never add a flag, state or reason to those lists, and never put `throttleMs` on `emergency` or `highLevelStatus` (pinned by `hooks/telemetryDelivery.test.tsx`).
 - Teleop teardown is debounced by 1200 ms in BOTH `useMapStreams` L438–445 and `useManualMode.ts`; a single stray non-`MANUAL_MOWING` frame must not kill the joystick mid-drive.
 - `theme/ThemeContext.tsx` is hard-locked to dark; `toggleMode` is an intentional no-op and the light tokens in `colors.ts` are unused. Do not wire a light-mode switch expecting it to work.
 - Display mode is presentation-only: `mapRenderBudget.ts` changes render cadence, never subscriptions or robot-side rates.

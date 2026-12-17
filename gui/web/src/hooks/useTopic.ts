@@ -1,5 +1,6 @@
 import {useEffect, useRef, useState} from "react";
 import {getMultiplexedSocket} from "./multiplexedSocket.ts";
+import {cancelDisplayPublish, publishOnDisplayTick, resumed} from "./useCoalescedState.ts";
 
 export interface UseTopicOptions<T> {
     /**
@@ -8,6 +9,12 @@ export interface UseTopicOptions<T> {
      * final value is never dropped. 0/undefined = every message re-renders.
      */
     throttleMs?: number;
+    /**
+     * Instead of `throttleMs`: render at once when this reports a change the
+     * operator must see now, and everything else on the display tick shared by
+     * all telemetry hooks (useCoalescedState.ts).
+     */
+    isEdge?: (previous: T, next: T) => boolean;
     /** Track Date.now() of the last delivered message in `lastMessageAt`. */
     withTimestamp?: boolean;
     /**
@@ -64,6 +71,7 @@ export const useTopic = <T>(
         let lastEmitAt = 0;
         let pendingTimer: number | null = null;
         let latest: { data: T; at: number } | null = null;
+        let received: { data: T; at: number } | null = null;
 
         const emit = () => {
             if (latest === null) return;
@@ -81,6 +89,15 @@ export const useTopic = <T>(
             const next = select ? select(raw) : (raw as T);
             if (next === undefined) return;
             latest = {data: next, at: Date.now()};
+
+            const isEdge = optsRef.current?.isEdge;
+            if (isEdge) {
+                const edge = received === null || resumed(received.at, latest.at) || isEdge(received.data, next);
+                received = latest;
+                if (edge) emit();
+                else publishOnDisplayTick(emit);
+                return;
+            }
 
             const throttleMs = optsRef.current?.throttleMs ?? 0;
             if (throttleMs <= 0) {
@@ -102,6 +119,7 @@ export const useTopic = <T>(
 
         return () => {
             if (pendingTimer !== null) window.clearTimeout(pendingTimer);
+            cancelDisplayPublish(emit);
             unsubscribe();
         };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `initial` is a literal at every call site

@@ -3,11 +3,12 @@ import {Popover} from 'antd';
 import {useTranslation} from 'react-i18next';
 import {useTopic} from '../hooks/useTopic';
 import type {Status} from '../types/ros';
+import {isStatusEdge} from '../utils/telemetryEdges';
 
 /** Command intent, independently aged using receipt time (also works in simulation). */
 export function BladeDirectionDisplay({compact = false}: {compact?: boolean}) {
     const {t} = useTranslation();
-    const {data, lastMessageAt} = useTopic<Status>('status', {}, {withTimestamp: true});
+    const {data, lastMessageAt} = useTopic<Status>('status', {}, {withTimestamp: true, isEdge: isStatusEdge});
     const [now, setNow] = useState(() => Date.now());
     useEffect(() => {
         const timer = setInterval(() => setNow(Date.now()), 1000);
