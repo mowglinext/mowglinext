@@ -1,4 +1,4 @@
-import {useEffect, useMemo} from "react";
+import {useLayoutEffect, useMemo} from "react";
 import type {Feature, FeatureCollection} from "geojson";
 import type {GeoJSONSource} from "mapbox-gl";
 import {Layer, Source, useMap} from "react-map-gl/mapbox";
@@ -41,8 +41,9 @@ function LiveRobotData({source, livePose, robot, offsetX, offsetY, datum, peers}
         ? [...buildMowerFeatures(pose, offsetX, offsetY, datum, robot), ...peers]
         : peers, [pose, offsetX, offsetY, datum, robot, peers]);
     // A style change replaces the source object, which must then be filled again.
+    // Layout timing fills the source before the frame that created it can paint.
     const target = source && map?.style ? map.getSource<GeoJSONSource>(source) : undefined;
-    useEffect(() => {
+    useLayoutEffect(() => {
         target?.setData({type: "FeatureCollection", features});
     }, [target, features]);
     return null;
