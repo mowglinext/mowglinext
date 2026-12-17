@@ -13,23 +13,21 @@ import {
     TrackedObstacle,
 } from "../../../types/ros.ts";
 import {
-    LineFeatureBase,
     MowingFeature,
-    MowerFeatureBase,
-    RobotPartFeature,
     PathFeature,
-    DynObstacleFeature,
 } from "../../../types/map.ts";
-import { drawLine, drawRobotSilhouette, transpose } from "../../../utils/map.tsx";
+import { transpose } from "../../../utils/map.tsx";
 import { rasterizeMowProgress } from "../../../utils/mowProgress.ts";
 import { rasterizeLidarMap } from "../../../utils/lidarMap.ts";
 import { GridImage, useGridImageStream } from "./useGridImageStream.ts";
-import { useRobotDescription } from "../../../hooks/useRobotDescription.ts";
+import {createLivePoseStore, type LivePose} from "../livePose.ts";
 import {useLatestThrottle} from "./useLatestThrottle.ts";
 import {useThemeMode} from "../../../theme/ThemeContext.tsx";
 import {MAP_RENDER_BUDGETS} from "./mapRenderBudget.ts";
 
 export type MowProgressImage = GridImage;
+
+const NO_SCAN: GeoJSON.FeatureCollection = {type: "FeatureCollection", features: []};
 
 interface UseMapStreamsOptions {
     editMap: boolean;
@@ -41,12 +39,11 @@ interface UseMapStreamsOptions {
     setEditMap: React.Dispatch<React.SetStateAction<boolean>>;
     setMapKey: React.Dispatch<React.SetStateAction<string>>;
     mapInstanceRef: React.RefObject<MapboxMap | null>;
-    robotPoseRef: React.RefObject<{ x: number; y: number; heading: number } | null>;
 }
 
 interface LidarRenderFrame {
     scan: LaserScan;
-    pose: { x: number; y: number; heading: number };
+    pose: LivePose;
 }
 
 export function useMapStreams({
@@ -59,15 +56,11 @@ export function useMapStreams({
     setEditMap,
     setMapKey,
     mapInstanceRef,
-    robotPoseRef,
 }: UseMapStreamsOptions) {
     const [map, setMap] = useState<MapType | undefined>(undefined);
     const [path, setPath] = useState<CoveragePlanPreview | undefined>(undefined);
     const [plan, setPlan] = useState<Path | undefined>(undefined);
-    const [lidarCollection, setLidarCollection] = useState<GeoJSON.FeatureCollection>({
-        type: "FeatureCollection",
-        features: [],
-    });
+    const [lidarCollection, setLidarCollection] = useState<GeoJSON.FeatureCollection>(NO_SCAN);
     const [dynamicObstacles, setDynamicObstacles] = useState<TrackedObstacle[]>([]);
     // Debounce timer for tearing down the teleop joy stream. A single stray
     // non-MANUAL_MOWING/non-RECORDING frame (guard blip ahead of MainLogic) must
@@ -79,47 +72,17 @@ export function useMapStreams({
     const {displayMode} = useThemeMode();
     const renderBudget = MAP_RENDER_BUDGETS[displayMode];
 
-    // Robot geometry from the /robot_description URDF — single source of truth
-    // for the on-map robot shape, so it matches the sensors-page model.
-    const robot = useRobotDescription();
-
+    // Latest received pose, whole: the LiDAR scan is placed with it.
+    const robotPoseRef = useRef<LivePose | null>(null);
+    const [livePose] = useState(createLivePoseStore);
     const poseRender = useLatestThrottle<AbsolutePose>((pose) => {
         // position.x/y are optional on the wire. The old `?.x!` claimed
         // otherwise and drew the robot at NaN on a malformed pose; drop the
         // frame instead — the previous good pose stays on screen.
-        const posX = pose.pose?.pose?.position?.x;
-        const posY = pose.pose?.pose?.position?.y;
-        if (posX === undefined || posY === undefined) return;
-        const mower_lonlat = transpose(
-            offsetX,
-            offsetY,
-            datum,
-            posY,
-            posX
-        );
-        setFeatures((oldFeatures) => {
-            const orientation = pose.motion_heading ?? 0;
-            const line = drawLine(offsetX, offsetY, datum, posY, posX, orientation);
-            // URDF-derived robot silhouette (chassis + drive wheels + blade)
-            // so the map robot matches the sensors-page model exactly.
-            const sil = drawRobotSilhouette(
-                offsetX, offsetY, datum, posY, posX, orientation, robot
-            );
-            return {
-                ...oldFeatures,
-                mower: new MowerFeatureBase(mower_lonlat),
-                ["mower-footprint"]: new RobotPartFeature("mower-footprint", sil.chassis, "#00a6ff"),
-                ["mower-wheel-l"]: new RobotPartFeature("mower-wheel-l", sil.wheelL, "#0b2e3f"),
-                ["mower-wheel-r"]: new RobotPartFeature("mower-wheel-r", sil.wheelR, "#0b2e3f"),
-                ["mower-blade"]: new RobotPartFeature("mower-blade", sil.blade, "#ff6b6b"),
-                ["mower-heading"]: new LineFeatureBase(
-                    "mower-heading",
-                    [mower_lonlat, line],
-                    "#ff0000",
-                    "heading"
-                ),
-            };
-        });
+        const x = pose.pose?.pose?.position?.x;
+        const y = pose.pose?.pose?.position?.y;
+        if (x === undefined || y === undefined) return;
+        livePose.set({x, y, heading: pose.motion_heading ?? 0});
     }, renderBudget.poseIntervalMs);
 
     const poseStream = useWS<AbsolutePose>(
@@ -194,16 +157,6 @@ export function useMapStreams({
     // rasterized off the message handler (see useGridImageStream).
     const mowProgress = useGridImageStream(rasterizeMowProgress, offsetX, offsetY, datum);
     const lidarMap = useGridImageStream(rasterizeLidarMap, offsetX, offsetY, datum);
-    // Once fusion_graph publishes its LiDAR map the map REPLACES the raw scan
-    // points: the points are what the map is built from, and drawing both just
-    // hides the walls under a moving cloud. Ref, not state, so the WebSocket
-    // handler closure below never reads a stale value.
-    const lidarMapPresentRef = useRef(false);
-    useEffect(() => {
-        lidarMapPresentRef.current = lidarMap.image != null;
-        if (lidarMap.image != null) setLidarCollection({type: "FeatureCollection", features: []});
-    }, [lidarMap.image]);
-
     const lidarRender = useLatestThrottle<LidarRenderFrame>(({scan, pose}) => {
         if (!scan.ranges) return;
 
@@ -264,7 +217,6 @@ export function useMapStreams({
         () => {
         },
         (e) => {
-            if (lidarMapPresentRef.current) return;
             const pose = robotPoseRef.current;
             if (!pose) return;
             lidarRender.push({scan: e, pose});
@@ -279,31 +231,6 @@ export function useMapStreams({
             if (parsed.obstacles) {
                 // Only show persistent obstacles (status=1)
                 setDynamicObstacles(parsed.obstacles.filter(o => o.status === 1));
-
-                // Render obstacle polygons on the map
-                setFeatures((oldFeatures) => {
-                    const newFeatures = { ...oldFeatures };
-                    // Remove old dynamic obstacle features
-                    Object.keys(newFeatures).forEach(k => {
-                        if (k.startsWith("dyn-obs-")) delete newFeatures[k];
-                    });
-                    // Add current obstacles as semi-transparent polygons
-                    (parsed.obstacles ?? []).filter(o => o.status === 1).forEach((obs) => {
-                        if (obs.polygon?.points && obs.polygon.points.length >= 3) {
-                            const coords = obs.polygon.points.map(p =>
-                                transpose(offsetX, offsetY, datum, p.y ?? 0, p.x ?? 0)
-                            );
-                            // Close the polygon ring (GeoJSON requires first == last)
-                            coords.push(coords[0]);
-                            newFeatures["dyn-obs-" + obs.id] = new DynObstacleFeature(
-                                "dyn-obs-" + obs.id,
-                                coords,
-                                obs.id ?? 0
-                            );
-                        }
-                    });
-                    return newFeatures;
-                });
             }
         }
     );
@@ -393,15 +320,12 @@ export function useMapStreams({
             poseStop();
             pathStop();
             planStop();
-            lidarStop();
             poseRender.cancel();
-            lidarRender.cancel();
             obstaclesStop();
             recordingStop();
             highLevelStop();
             setPath(undefined);
             setPlan(undefined);
-            setLidarCollection({ type: "FeatureCollection", features: [] });
             return;
         }
         if (
@@ -415,11 +339,25 @@ export function useMapStreams({
         mapStart("/api/mowglinext/subscribe/map");
         pathStart("/api/mowglinext/subscribe/path");
         planStart("/api/mowglinext/subscribe/plan");
-        lidarStart("/api/mowglinext/subscribe/lidar");
         obstaclesStart("/api/mowglinext/subscribe/obstacles");
         progressStart("/api/mowglinext/subscribe/mowProgress");
         lidarMapStart("/api/mowglinext/subscribe/lidarMap");
-    }, [editMap, datumLongitude, datumLatitude, poseStart, mapStart, pathStart, joyStart, planStart, lidarStart, obstaclesStart, recordingStart, highLevelStart, progressStart, lidarMapStart, poseStop, mapStop, pathStop, joyStop, planStop, lidarStop, obstaclesStop, recordingStop, highLevelStop, progressStop, lidarMapStop, poseRender, lidarRender]);
+    }, [editMap, datumLongitude, datumLatitude, poseStart, mapStart, pathStart, joyStart, planStart, obstaclesStart, recordingStart, highLevelStart, progressStart, lidarMapStart, poseStop, mapStop, pathStop, joyStop, planStop, obstaclesStop, recordingStop, highLevelStop, progressStop, lidarMapStop, poseRender]);
+
+    // Once fusion_graph publishes its LiDAR map the map REPLACES the raw scan
+    // points: the points are what the map is built from, and drawing both just
+    // hides the walls under a moving cloud. So the scan is only subscribed to
+    // while its points can be shown.
+    const drawsScan = !editMap && datumLongitude != undefined && datumLatitude != undefined && lidarMap.image == null;
+    useEffect(() => {
+        if (!drawsScan) return;
+        lidarStart("/api/mowglinext/subscribe/lidar");
+        return () => {
+            lidarStop();
+            lidarRender.cancel();
+            setLidarCollection(NO_SCAN);
+        };
+    }, [drawsScan, lidarStart, lidarStop, lidarRender]);
 
     // Start joy + recording trajectory streams on RECORDING state
     useEffect(() => {
@@ -469,9 +407,7 @@ export function useMapStreams({
             pathStop();
             joyStop();
             planStop();
-            lidarStop();
             poseRender.cancel();
-            lidarRender.cancel();
             obstaclesStop();
             progressStop();
             cancelProgress();
@@ -480,10 +416,11 @@ export function useMapStreams({
             recordingStop();
             highLevelStop();
         };
-    }, [poseStop, mapStop, pathStop, joyStop, planStop, lidarStop, obstaclesStop, recordingStop, highLevelStop, progressStop, lidarMapStop, poseRender, lidarRender, cancelProgress, cancelLidarMap]);
+    }, [poseStop, mapStop, pathStop, joyStop, planStop, obstaclesStop, recordingStop, highLevelStop, progressStop, lidarMapStop, poseRender, cancelProgress, cancelLidarMap]);
 
     return {
         map,
+        livePose,
         dynamicObstacles,
         setMap,
         path,

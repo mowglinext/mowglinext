@@ -19,6 +19,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
+find_package(rclcpp_action REQUIRED)
+find_package(action_msgs REQUIRED)
 find_package(diagnostic_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
@@ -83,6 +85,8 @@ target_include_directories(mowgli_monitoring_core
 
 target_link_libraries(mowgli_monitoring_core
   ${rclcpp_TARGETS}
+  ${rclcpp_action_TARGETS}
+  ${action_msgs_TARGETS}
   ${diagnostic_msgs_TARGETS}
   ${sensor_msgs_TARGETS}
   ${std_msgs_TARGETS}
@@ -217,6 +221,13 @@ if(BUILD_TESTING)
     test/test_mqtt_bridge.cpp
   )
 
+  # ROS-free: the derived client ID and the reconnect backoff.
+  ament_add_gtest(test_mqtt_connection
+    test/test_mqtt_connection.cpp
+  )
+  target_include_directories(test_mqtt_connection
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+
   # ROS-free: the bridge's send-on-change / deadband / diagnostics-merge policies.
   ament_add_gtest(test_mqtt_publish_policy
     test/test_mqtt_publish_policy.cpp
@@ -226,6 +237,13 @@ if(BUILD_TESTING)
   target_link_libraries(test_mqtt_publish_policy
     ${diagnostic_msgs_TARGETS}
   )
+  # MQTT GOTO: the mqtt_goto.hpp helpers, then the bridge against a fake ~/goto server.
+  ament_add_ros_isolated_gtest(test_mqtt_goto
+    test/test_mqtt_goto.cpp
+    TIMEOUT 120
+  )
+  target_link_libraries(test_mqtt_goto mowgli_monitoring_core ${rclcpp_action_TARGETS})
+
   ament_add_ros_isolated_gtest(test_mqtt_map_poll
     test/test_mqtt_map_poll.cpp
   )

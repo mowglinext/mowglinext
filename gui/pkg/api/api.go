@@ -36,6 +36,7 @@ func NewAPI(dbProvider types.IDBProvider, dockerProvider types.IDockerProvider, 
 	webDir := string(webDirectory)
 	registerWebUI(r, webDir)
 	apiGroup := r.Group("/api")
+	apiGroup.Use(apiGzipCompression())
 	HealthRoutes(apiGroup, rosProvider)
 	ConfigRoute(apiGroup, dbProvider)
 	SettingsRoutes(apiGroup, dbProvider)

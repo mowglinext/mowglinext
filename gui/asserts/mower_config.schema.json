@@ -705,6 +705,18 @@
           "default": 0.16,
           "description": "Reverse speed when undocking (m/s)."
         },
+        "min_gps_fix_type": {
+          "type": "integer",
+          "title": "Minimum GPS Fix for Undock",
+          "default": 2,
+          "enum": [
+            0,
+            2,
+            3,
+            4
+          ],
+          "description": "Minimum GPS fix quality required on the dock before reversing out (PreFlightCheck in UndockSequence). 0 = any / no fix required (undock immediately on wheel odometry, then wait for RTK Fixed in the open after leaving the station); 2 = 3D / DGPS fix; 3 = RTK Float; 4 = RTK Fixed. Applied after ROS2 restart."
+        },
         "dock_approach_distance": {
           "type": "number",
           "title": "Dock Approach Distance",
@@ -1485,6 +1497,14 @@
           "title": "Progress Timeout",
           "default": 30.0,
           "description": "Seconds without progress before recovery."
+        },
+        "transit_planning_timeout_sec": {
+          "type": "number",
+          "title": "Transit Planning Timeout",
+          "default": 8.0,
+          "minimum": 1.0,
+          "maximum": 60.0,
+          "description": "Maximum time (seconds) allowed for the global transit planner (AuthorizedTransitPlanner) to compute a route across zones or back to the dock. Clamped to [1.0, 60.0] s at launch. Applied after ROS2 restart."
         },
         "boundary_inner_margin_m": {
           "type": "number",
