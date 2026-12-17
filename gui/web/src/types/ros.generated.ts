@@ -244,6 +244,11 @@ export type Emergency = {
   lift_warning?: boolean;
   lift_duration_sec?: number;
   reason?: string;
+  tilt_active?: boolean;
+  both_wheels_lifted?: boolean;
+  sensor_fault?: boolean;
+  recovery_eligible?: boolean;
+  recovery_active?: boolean;
 };
 
 export const enum FirmwareParamConstants {

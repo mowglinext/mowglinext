@@ -12,10 +12,11 @@ import {deriveGpsStatus} from "../utils/gpsStatus.ts";
 import {PowerMenu} from "./PowerMenu.tsx";
 import {useMowerAction} from "./MowerActions.tsx";
 import {Badge, Button, Space, Tooltip, Typography} from "antd";
-import {PoweroffOutlined, WifiOutlined, AlertOutlined} from "@ant-design/icons"
+import {PoweroffOutlined, WifiOutlined, AlertOutlined, ControlOutlined} from "@ant-design/icons"
 import {stateRenderer} from "./utils.tsx";
 import {useThemeMode} from "../theme/ThemeContext.tsx";
-import type {CSSProperties} from "react";
+import {EmergencyRecoveryModal} from "./EmergencyRecoveryModal.tsx";
+import {useState, type CSSProperties} from "react";
 import {useTranslation} from "react-i18next";
 
 // Colour by the NUMERIC high-level state (status_nodes.cpp publishes it every
@@ -104,6 +105,8 @@ export const MowerStatus = () => {
     const resetEmergencyAction = mowerAction("emergency", {Emergency: 0});
     const showResetEmergency =
         emergencyData.active_emergency || emergencyData.latched_emergency || isEmergency;
+    const showRecoveryCrawl = Boolean(emergencyData.recovery_eligible);
+    const [recoveryModalOpen, setRecoveryModalOpen] = useState(false);
 
     return (
         <>
@@ -137,6 +140,18 @@ export const MowerStatus = () => {
                         </Typography.Text>
                     </Space>
                 </Tooltip>
+                {showRecoveryCrawl && (
+                    <Tooltip title={t('mowerStatus.recoverEmergencyTooltip')}>
+                        <Button
+                            size="small"
+                            icon={<ControlOutlined/>}
+                            onClick={() => setRecoveryModalOpen(true)}
+                            style={{borderColor: colors.warning, color: colors.warning}}
+                        >
+                            {t('mowerStatus.recover')}
+                        </Button>
+                    </Tooltip>
+                )}
                 {showResetEmergency && (
                     <Tooltip title={t('mowerStatus.rearmEmergencyTooltip')}>
                         <Button
@@ -185,6 +200,12 @@ export const MowerStatus = () => {
                     </Button>
                 </PowerMenu>
             </Space>
+            <EmergencyRecoveryModal
+                open={recoveryModalOpen}
+                onClose={() => setRecoveryModalOpen(false)}
+                emergency={emergencyData}
+                onRearm={asyncHandler(resetEmergencyAction)}
+            />
         </>
     );
 }
