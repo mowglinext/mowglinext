@@ -352,6 +352,7 @@ def generate_launch_description() -> LaunchDescription:
             # references in main_tree.xml. See issue #191.
             {"undock_speed": float(robot_params.get("undock_speed", 0.15))},
             {"undock_distance": float(robot_params.get("undock_distance", 1.0))},
+            {"min_gps_fix_type": int(robot_params.get("min_gps_fix_type", 2))},
             # rain_mode / rain_delay_minutes / rain_debounce_sec: consumed by
             # IsNewRain / IsRainModeAtLeast off the {rain_mode} /
             # {rain_debounce_sec} blackboard refs (condition_nodes.cpp) and
@@ -532,6 +533,9 @@ def generate_launch_description() -> LaunchDescription:
             # COMMAND_GOTO: a NavigateToPose run longer than this is cancelled
             # and the GOTO ends on GOTO_FAILED (0 = no limit).
             {"goto_timeout_sec": float(robot_params.get("goto_timeout_sec", 300.0))},
+            # ~/goto action: a goal still active this long after acceptance,
+            # pauses included, is stopped and ends DEADLINE (0 = no limit).
+            {"goto_deadline_sec": float(robot_params.get("goto_deadline_sec", 1800.0))},
             {
                 "battery_critical_recovery_percent": float(
                     robot_params.get("battery_critical_recovery_percent", 30.0)

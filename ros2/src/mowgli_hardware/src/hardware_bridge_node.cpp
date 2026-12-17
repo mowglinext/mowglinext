@@ -1017,6 +1017,17 @@ private:
           on_cmd_vel(msg);
         });
 
+    // Dedicated blade-off remote recovery lane during an eligible emergency
+    // (single wheel lift or tilt). Kept completely separate from ~/cmd_vel so
+    // Nav2, BT, and ordinary teleop can never drive the wheels in emergency.
+    sub_recovery_cmd_vel_ = create_subscription<geometry_msgs::msg::TwistStamped>(
+        "~/emergency_recovery_cmd_vel",
+        rclcpp::SystemDefaultsQoS(),
+        [this](geometry_msgs::msg::TwistStamped::ConstSharedPtr msg)
+        {
+          on_recovery_cmd_vel(msg);
+        });
+
     // /gps/status is the authoritative fix-state source for the GPS-LOCK LED.
     // Use the same typed status helper as the behavior tree so a missing or
     // rejected NavSatFix covariance cannot disagree with the BT/GUI RTK state.
@@ -1712,8 +1723,22 @@ private:
       const bool stop_active = (pkt.emergency_bitmask & EMERGENCY_BIT_STOP) != 0u;
       const bool lift_active = (pkt.emergency_bitmask & EMERGENCY_BIT_LIFT) != 0u;
       const bool latch_active = (pkt.emergency_bitmask & EMERGENCY_BIT_LATCH) != 0u;
+      const bool tilt_active = (pkt.emergency_bitmask & EMERGENCY_BIT_TILT) != 0u;
+      const bool both_wheels_lifted = (pkt.emergency_bitmask & EMERGENCY_BIT_BOTH_LIFT) != 0u;
+      const bool sensor_fault = (pkt.emergency_bitmask & EMERGENCY_BIT_SENSOR_FAULT) != 0u;
+      const bool recovery_eligible =
+          (pkt.emergency_bitmask & EMERGENCY_BIT_RECOVERY_ELIGIBLE) != 0u;
+      const bool recovery_active = (pkt.emergency_bitmask & EMERGENCY_BIT_RECOVERY_ACTIVE) != 0u;
 
-      if (lift_recovery_mode_ && lift_active && !stop_active)
+      msg.tilt_active = tilt_active;
+      msg.both_wheels_lifted = both_wheels_lifted;
+      msg.sensor_fault = sensor_fault;
+      msg.recovery_eligible = recovery_eligible;
+      msg.recovery_active = recovery_active;
+      fw_recovery_eligible_ = recovery_eligible;
+
+      if (lift_recovery_mode_ && lift_active && !stop_active && !tilt_active &&
+          !both_wheels_lifted && !sensor_fault)
       {
         // Lift recovery mode: blade off, wheels keep running, no emergency.
         // Firmware may set its own emergency latch — auto-release it.
@@ -1747,9 +1772,9 @@ private:
       else
       {
         // Normal mode or stop button: full emergency
-        if (stop_active || lift_active || latch_active)
+        if (stop_active || lift_active || tilt_active || sensor_fault || latch_active)
           blade_intent_authorized_ = false;
-        msg.active_emergency = stop_active || lift_active;
+        msg.active_emergency = stop_active || lift_active || tilt_active || sensor_fault;
         msg.latched_emergency = latch_active;
         fw_latched_emergency_ = latch_active;
         msg.lift_warning = false;
@@ -1757,8 +1782,16 @@ private:
 
         if (stop_active)
           msg.reason = "STOP button";
+        else if (sensor_fault)
+          msg.reason = "Onboard safety sensor fault";
+        else if (both_wheels_lifted)
+          msg.reason = "Both wheels lifted";
+        else if (lift_active && tilt_active)
+          msg.reason = "Wheel lift and tilt detected";
         else if (lift_active)
           msg.reason = "Lift detected";
+        else if (tilt_active)
+          msg.reason = "Tilt detected";
         else if (latch_active)
           msg.reason = "Latched (press play button to release)";
       }
@@ -4172,6 +4205,46 @@ private:
     pub_cmd_vel_applied_->publish(applied);
   }
 
+  /// Dedicated blade-off remote recovery velocity subscriber.
+  /// Never writes LlCmdVel and never promotes HL_MODE; the STM32 firmware
+  /// remains the sole authority for eligibility, speed cap (0.15 m/s),
+  /// blade-off enforcement, and the 250 ms dead-man timeout.
+  void on_recovery_cmd_vel(geometry_msgs::msg::TwistStamped::ConstSharedPtr msg)
+  {
+    double vx = msg->twist.linear.x;
+    double wz = msg->twist.angular.z;
+    if (!actuation_allowed() || mowgli_interfaces::updateMaintenanceActive() ||
+        !fw_recovery_eligible_ || is_charging_ || blade_active_)
+    {
+      vx = 0.0;
+      wz = 0.0;
+    }
+    send_recovery_cmd_vel_packet(vx, wz);
+  }
+
+  void send_recovery_cmd_vel_packet(double vx, double wz)
+  {
+    if (!mowgli_hardware::is_float32_representable_velocity_command(vx, wz))
+    {
+      RCLCPP_WARN_THROTTLE(get_logger(),
+                           *get_clock(),
+                           5000,
+                           "Refusing non-finite or out-of-range LlCmdRecoveryVel values "
+                           "(linear.x=%f, angular.z=%f).",
+                           vx,
+                           wz);
+      return;
+    }
+
+    LlCmdRecoveryVel pkt{};
+    pkt.type = PACKET_ID_LL_CMD_RECOVERY_VEL;
+    pkt.magic = kLlRecoveryVelMagic;
+    pkt.linear_x = static_cast<float>(vx);
+    pkt.angular_z = static_cast<float>(wz);
+    send_raw_packet(reinterpret_cast<const uint8_t*>(&pkt),
+                    sizeof(LlCmdRecoveryVel) - sizeof(uint16_t));
+  }
+
   // ---------------------------------------------------------------------------
   // Service handlers
   // ---------------------------------------------------------------------------
@@ -4501,6 +4574,7 @@ private:
   bool have_dig_tick_{false};
   rclcpp::Time last_dig_tick_{0, 0, RCL_ROS_TIME};
   rclcpp::Subscription<mowgli_interfaces::msg::GnssStatus>::SharedPtr sub_gnss_status_;
+  rclcpp::Subscription<geometry_msgs::msg::TwistStamped>::SharedPtr sub_recovery_cmd_vel_;
   rclcpp::Subscription<mowgli_interfaces::msg::AbsolutePose>::SharedPtr sub_gps_absolute_pose_;
   rclcpp::Subscription<mowgli_interfaces::msg::HighLevelStatus>::SharedPtr sub_hl_status_;
 
@@ -4554,6 +4628,7 @@ private:
   // mode-inference fallback in on_cmd_vel (task #18): stray velocity traffic
   // must never auto-promote HL_MODE while the firmware has a latch asserted.
   bool fw_latched_emergency_{false};
+  bool fw_recovery_eligible_{false};
 
   // Lift recovery mode: blade off on lift, no emergency, auto-resume
   bool lift_recovery_mode_{false};
