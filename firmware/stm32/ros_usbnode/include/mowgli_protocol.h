@@ -72,9 +72,15 @@ extern "C" {
  * between the same received samples, retaining time across USB packet drops.
  * Host and firmware must be upgraded together; the compatibility gate blocks
  * mowing with an older protocol. IMU timing is unchanged.
+ * v10 adds remote emergency recovery crawl: packet PKT_ID_CMD_RECOVERY_VEL
+ * (0x5C, magic 0xE7, 12 bytes) and status emergency_bitmask flags
+ * EMERGENCY_BIT_TILT / BOTH_LIFT / SENSOR_FAULT / RECOVERY_ELIGIBLE /
+ * RECOVERY_ACTIVE. Normal PKT_ID_CMD_VEL remains unconditionally blocked
+ * during any emergency; only firmware-verified blade-off single-wheel-lift or
+ * tilt recovery is permitted, capped at 0.15 m/s with a 250 ms dead-man.
  * ---------------------------------------------------------------------------*/
 
-#define MOWGLI_PROTOCOL_VERSION 9u
+#define MOWGLI_PROTOCOL_VERSION 10u
 
 /* ---------------------------------------------------------------------------
  * Firmware version (semantic version of THIS firmware build).
@@ -187,6 +193,11 @@ extern "C" {
 #define PKT_ID_PARAM_STORE_RESET 0x5Bu
 #define PKT_PARAM_STORE_RESET_MAGIC 0xD3u
 
+/** Bounded, blade-off remote recovery velocity command during an eligible
+ *  emergency (single wheel lift or tilt). Requires PKT_RECOVERY_VEL_MAGIC. */
+#define PKT_ID_CMD_RECOVERY_VEL 0x5Cu
+#define PKT_RECOVERY_VEL_MAGIC 0xE7u
+
 /* ---------------------------------------------------------------------------
  * status_bitmask bit definitions  (pkt_status_t::status_bitmask)
  * ---------------------------------------------------------------------------*/
@@ -224,8 +235,23 @@ extern "C" {
 /** Stop-button emergency is active. */
 #define EMERGENCY_BIT_STOP (1u << 1u)
 
-/** Wheel-lift emergency is active. */
+/** Wheel-lift emergency is active (at least one wheel lifted). */
 #define EMERGENCY_BIT_LIFT (1u << 2u)
+
+/** Mechanical or accelerometer tilt emergency is active. */
+#define EMERGENCY_BIT_TILT (1u << 3u)
+
+/** Both wheels are lifted simultaneously (recovery forbidden). */
+#define EMERGENCY_BIT_BOTH_LIFT (1u << 4u)
+
+/** Onboard safety I2C sensor fault (0x40, recovery forbidden). */
+#define EMERGENCY_BIT_SENSOR_FAULT (1u << 5u)
+
+/** Firmware-authoritative flag: remote recovery crawl is currently eligible. */
+#define EMERGENCY_BIT_RECOVERY_ELIGIBLE (1u << 6u)
+
+/** Firmware-authoritative flag: recovery crawl output is currently active. */
+#define EMERGENCY_BIT_RECOVERY_ACTIVE (1u << 7u)
 
 /* ---------------------------------------------------------------------------
  * Reset cause values  (pkt_reset_cause_t::reset_cause)
@@ -466,6 +492,24 @@ typedef struct {
   float angular_z; /**< Yaw (angular) velocity [rad/s] */
   uint16_t crc;    /**< CRC-16 CCITT over preceding bytes */
 } pkt_cmd_vel_t;
+
+/**
+ * @brief Emergency recovery crawl velocity packet — Host -> Firmware
+ * (PKT_ID_CMD_RECOVERY_VEL = 0x5C).
+ *
+ * Separate from PKT_ID_CMD_VEL so normal navigation/teleop commands can never
+ * move the robot during an emergency. Accepted only when magic matches
+ * PKT_RECOVERY_VEL_MAGIC and firmware recovery eligibility holds.
+ *
+ * Wire size: 12 bytes (must match sizeof(LlCmdRecoveryVel) in ll_datatypes.hpp).
+ */
+typedef struct {
+  uint8_t type;    /**< PKT_ID_CMD_RECOVERY_VEL */
+  uint8_t magic;   /**< Must equal PKT_RECOVERY_VEL_MAGIC (0xE7) */
+  float linear_x;  /**< Forward velocity [m/s] (clamped firmware-side) */
+  float angular_z; /**< Yaw (angular) velocity [rad/s] (clamped firmware-side) */
+  uint16_t crc;    /**< CRC-16 CCITT over preceding bytes */
+} pkt_cmd_recovery_vel_t;
 
 /**
  * @brief Blade motor control packet — Host -> Firmware (PKT_ID_CMD_BLADE =
@@ -719,6 +763,16 @@ _Static_assert(sizeof(pkt_heartbeat_t) == 5u,
 _Static_assert(sizeof(pkt_hl_state_t) == 5u,
                "pkt_hl_state_t layout unexpected");
 _Static_assert(sizeof(pkt_cmd_vel_t) == 11u, "pkt_cmd_vel_t layout unexpected");
+_Static_assert(sizeof(pkt_cmd_recovery_vel_t) == 12u,
+               "pkt_cmd_recovery_vel_t layout unexpected");
+_Static_assert(offsetof(pkt_cmd_recovery_vel_t, magic) == 1u,
+               "pkt_cmd_recovery_vel_t.magic offset unexpected");
+_Static_assert(offsetof(pkt_cmd_recovery_vel_t, linear_x) == 2u,
+               "pkt_cmd_recovery_vel_t.linear_x offset unexpected");
+_Static_assert(offsetof(pkt_cmd_recovery_vel_t, angular_z) == 6u,
+               "pkt_cmd_recovery_vel_t.angular_z offset unexpected");
+_Static_assert(offsetof(pkt_cmd_recovery_vel_t, crc) == 10u,
+               "pkt_cmd_recovery_vel_t.crc offset unexpected");
 _Static_assert(sizeof(pkt_config_req_t) == 4u,
                "pkt_config_req_t layout unexpected");
 _Static_assert(sizeof(pkt_config_rsp_t) == 8u,

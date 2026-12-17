@@ -457,7 +457,19 @@
     "shutdownPiConfirm": "The system will shut down. Physical access will be required to power it back on.",
     "rearm": "Re-arm",
     "rearmEmergencyTooltip": "Re-arm the emergency stop (the firmware decides whether the latch releases)",
+    "recover": "Recover",
+    "recoverEmergencyTooltip": "Move the mower slowly (blade locked OFF) while a single wheel is lifted or tilted",
     "powerMenuAria": "Battery and power menu"
+  },
+  "emergencyRecovery": {
+    "title": "Emergency recovery move",
+    "safetyTitle": "Blade locked OFF — slow recovery mode (max 0.15 m/s)",
+    "safetyBody": "The STM32 firmware keeps the blade disabled and stops the wheels within 250 ms as soon as you release the joystick. Only permitted for a single lifted wheel or tilt — never with STOP pressed or both wheels lifted.",
+    "statusEligible": "Recovery permitted by firmware",
+    "statusNotEligible": "Recovery unavailable",
+    "notEligibleHint": "Sensors are either clear (you can click Re-arm now) or a blocking safety condition is active (STOP button, both wheels lifted, sensor fault, or charging).",
+    "confirmAreaClear": "I confirm the area around the mower is clear and safe to move",
+    "deadmanHint": "Hold and drag to creep clear (0.15 m/s max). Release to stop immediately, then click Re-arm."
   },
   "mowerActions": {
     "sendHomeTitle": "Send the robot back to base?",

@@ -111,6 +111,18 @@ TEST(ProtocolSizes, CmdVelPacketSize)
   EXPECT_EQ(sizeof(LlCmdVel), 11u);
 }
 
+TEST(ProtocolSizes, CmdRecoveryVelPacketLayoutAndBitmasks)
+{
+  EXPECT_EQ(sizeof(LlCmdRecoveryVel), 12u);
+  EXPECT_EQ(PACKET_ID_LL_CMD_RECOVERY_VEL, 0x5Cu);
+  EXPECT_EQ(kLlRecoveryVelMagic, 0xE7u);
+  EXPECT_EQ(EMERGENCY_BIT_TILT, (1u << 3u));
+  EXPECT_EQ(EMERGENCY_BIT_BOTH_LIFT, (1u << 4u));
+  EXPECT_EQ(EMERGENCY_BIT_SENSOR_FAULT, (1u << 5u));
+  EXPECT_EQ(EMERGENCY_BIT_RECOVERY_ELIGIBLE, (1u << 6u));
+  EXPECT_EQ(EMERGENCY_BIT_RECOVERY_ACTIVE, (1u << 7u));
+}
+
 TEST(ProtocolSizes, RebootPacketSize)
 {
   EXPECT_EQ(sizeof(LlReboot), 4u);  // type(1) + magic(1) + crc(2)

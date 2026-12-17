@@ -457,7 +457,19 @@
     "shutdownPiConfirm": "Le système va s'éteindre. Un accès physique sera nécessaire pour le rallumer.",
     "rearm": "Réarmer",
     "rearmEmergencyTooltip": "Réarmer l'arrêt d'urgence (le firmware décide si le verrou se libère)",
+    "recover": "Dégager",
+    "recoverEmergencyTooltip": "Déplacer lentement le robot (lame verrouillée OFF) lorsqu'une seule roue est levée ou qu'il est incliné",
     "powerMenuAria": "Menu batterie et alimentation"
+  },
+  "emergencyRecovery": {
+    "title": "Dégagement d'urgence",
+    "safetyTitle": "Lame verrouillée OFF — dégagement lent (max 0,15 m/s)",
+    "safetyBody": "Le firmware STM32 maintient la lame coupée et arrête les roues sous 250 ms dès que vous relâchez le joystick. Autorisé uniquement pour une seule roue levée ou une inclinaison — jamais si le bouton STOP est enfoncé ou les deux roues levées.",
+    "statusEligible": "Dégagement autorisé par le firmware",
+    "statusNotEligible": "Dégagement indisponible",
+    "notEligibleHint": "Les capteurs sont revenus au repos (vous pouvez cliquer sur Réarmer) ou une condition bloquante est active (bouton STOP, deux roues levées, défaut capteur ou en charge).",
+    "confirmAreaClear": "Je confirme que la zone autour du robot est dégagée et sûre",
+    "deadmanHint": "Maintenez et déplacez le joystick pour dégager le robot (0,15 m/s max). Relâchez pour arrêter immédiatement, puis cliquez sur Réarmer."
   },
   "mowerActions": {
     "sendHomeTitle": "Renvoyer le robot à la base ?",
