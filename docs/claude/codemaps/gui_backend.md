@@ -45,7 +45,7 @@ See `docs/UPDATE_CHECKS.md` for the behavior.
 | Live ROS param read/write (no restart) | `gui/pkg/api/params.go` → `ros.go:555-570` → `foxglove/parameters.go` |
 | MQTT / HomeKit bridge | `gui/pkg/providers/mqtt.go` (embedded mochi broker, `<prefix>/<key>` + `<prefix>/call<service>`), `gui/pkg/providers/homekit.go` (hap switch, `:8000`, pin `system.homekit.pincode`) |
 | Schedules → external MQTT | `gui/pkg/api/schedule_mqtt.go` (`ScheduleMqttBridge`, paho client, gated on `mqtt_enabled` in `mowgli_robot.yaml` — the SAME broker settings `mqtt_bridge_node` uses, not `providers/mqtt.go`'s embedded broker) |
-| Static bundle / gzip sidecars / SPA fallback | `gui/pkg/api/web_static.go` (`registerWebUI`), gzip produced in `gui/Dockerfile:10-12` |
+| Static bundle / br+gzip sidecars / SPA fallback / API JSON gzip | `gui/pkg/api/web_static.go` (`registerWebUI`, br/gzip by Accept-Encoding q-values), `gui/pkg/api/api_compress.go` (gzip middleware for `application/json`; WebSocket/SSE/binary pass through), brotli sidecars from `gui/web/vite.config.ts` |
 | Fleet: identity, peer registry, peer mirror, command proxy, map push | `gui/pkg/providers/fleet_identity.go` (`robot_name` from yaml, `fleet.robot_id`), `fleet.go` (`fleet.peers`, symmetric add/remove, `Robots()` snapshot, `Call()` proxy allowlist), `fleet_peer_client.go` (WebSocket mirror of a peer's multiplex), `fleet_map.go` (`PushMap`); routes `gui/pkg/api/fleet.go`; two-robot in-process tests `gui/pkg/api/fleet_test.go` |
 | Coordinated mowing (area assignment, completed memory, peer poses, yield rule) | `gui/pkg/providers/fleet_coordinator_logic.go` (pure: `computeAssignment`, `updateCompletedMemory`, `decideYield`), `fleet_coordinator.go` (2 s loop, DB keys `fleet.coordination` / `fleet.session.completed`, pushes `~/set_fleet_assignment`); the 5 Hz peer feed `fleet_peer_feed.go` publishes `/fleet/peers` + `/fleet/docked_peers`; design in `docs/MULTI_ROBOT.md` |
 | Regenerate Go/TS msg types after a `.msg`/`.srv` change | `gui/generate_go_msgs.sh` → `gui/pkg/msgs/*/…_generated.go`; `gui/generate_ts_types.sh` → `gui/web/src/types/ros.generated.ts`; drift gate `.github/workflows/msg-codegen-drift.yml` |
@@ -92,7 +92,7 @@ See `docs/UPDATE_CHECKS.md` for the behavior.
 | `gui/pkg/api/weather.go` | 158 | `/weather`: open-meteo at the yaml datum, 10 min cache |
 | `gui/pkg/api/ntrip.go` | 139 | `/ntrip/sourcetable`: fetch + parse a caster sourcetable |
 | `gui/pkg/api/utm.go` | 138 | WGS84↔UTM + grid convergence (import reprojection) |
-| `gui/pkg/api/web_static.go` | 123 | Static bundle, `.gz` sidecar negotiation, no-cache HTML shell, SPA `NoRoute` |
+| `gui/pkg/api/web_static.go` | 123 | Static bundle, `.br`/`.gz` sidecar negotiation (q-values, `Vary`), no-cache HTML shell, SPA `NoRoute` |
 | `gui/pkg/api/config.go` | 116 | Raw DB key get/set + `/config/envs` (tile URI) |
 | `gui/pkg/api/system.go` | 101 | CPU temp, host reboot/poweroff via `nsenter` |
 | `gui/pkg/api/utils.go` | 65 | `unmarshalROSMessage` (mapstructure, case/underscore-insensitive), `snakeToCamel` |
