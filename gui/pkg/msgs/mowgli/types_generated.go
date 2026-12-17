@@ -86,6 +86,11 @@ type Emergency struct {
 	LiftWarning               bool                           `json:"lift_warning"`
 	LiftDurationSec           float32                        `json:"lift_duration_sec"`
 	Reason                    string                         `json:"reason"`
+	TiltActive                bool                           `json:"tilt_active"`
+	BothWheelsLifted          bool                           `json:"both_wheels_lifted"`
+	SensorFault               bool                           `json:"sensor_fault"`
+	RecoveryEligible          bool                           `json:"recovery_eligible"`
+	RecoveryActive            bool                           `json:"recovery_active"`
 }
 
 // FirmwareParam matches mowgli_interfaces/msg/FirmwareParam.

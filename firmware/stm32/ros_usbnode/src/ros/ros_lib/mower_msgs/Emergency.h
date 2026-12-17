@@ -92,7 +92,7 @@ namespace mower_msgs
     }
 
     virtual const char * getType() override { return "mower_msgs/Emergency"; };
-    virtual const char * getMD5() override { return "6dcfd299684b169865102369af95a2ce"; };
+    virtual const char * getMD5() override { return "627a85af04f6e40b1fcaeef108c85b14"; };
 
   };
 

@@ -26,6 +26,8 @@ function matches(value: unknown, fields: Record<string, FieldGuard>): value is R
 const emergencyFields: Fields<Emergency> = {
     stamp, active_emergency: boolean, latched_emergency: boolean,
     lift_warning: boolean, lift_duration_sec: nonnegative, reason: string,
+    tilt_active: boolean, both_wheels_lifted: boolean, sensor_fault: boolean,
+    recovery_eligible: boolean, recovery_active: boolean,
 };
 const highLevelFields: Fields<HighLevelStatus> = {
     state: uint8, state_name: string, sub_state_name: string,

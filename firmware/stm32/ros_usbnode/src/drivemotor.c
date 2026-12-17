@@ -414,12 +414,15 @@ void DRIVEMOTOR_App_10ms(void) {
     {
       const uint32_t primask = __get_PRIMASK();
       __disable_irq();
-      if (Emergency_State() != 0u ||
-          main_eOpenmowerStatus == OPENMOWER_STATUS_IDLE ||
-          MOTORLINK_OutputInhibited() || !DRIVEMOTOR_FeedbackHealthy() ||
-          drivemotor_host_zero_intent != 0u ||
-          !ActuatorAuthorization_DriveRequestIsCurrent(
-              drivemotor_authorization_epoch)) {
+      const bool recovery_authorized = Emergency_RecoveryOutputAuthorized() != 0u;
+      if (pac5210_should_stop_output_with_recovery(
+              Emergency_State() != 0u,
+              main_eOpenmowerStatus == OPENMOWER_STATUS_IDLE,
+              MOTORLINK_OutputInhibited() != 0u, DRIVEMOTOR_FeedbackHealthy(),
+              drivemotor_host_zero_intent != 0u,
+              ActuatorAuthorization_DriveRequestIsCurrent(
+                  drivemotor_authorization_epoch),
+              recovery_authorized)) {
         drivemotor_prepareMsg(0, 0, 0, 0);
       }
       HAL_UART_Transmit_DMA(&DRIVEMOTORS_USART_Handler,
@@ -811,13 +814,14 @@ __STATIC_INLINE void drivemotor_prepareMsg(uint8_t left_speed,
                 (left_dir ? 0xc0u : 0x80u)),
       left_speed,
       right_speed};
-  const bool stop = pac5210_should_stop_output(
+  const bool stop = pac5210_should_stop_output_with_recovery(
       Emergency_State() != 0u,
       main_eOpenmowerStatus == OPENMOWER_STATUS_IDLE,
       MOTORLINK_OutputInhibited() != 0u, DRIVEMOTOR_FeedbackHealthy(),
       drivemotor_host_zero_intent != 0u,
       ActuatorAuthorization_DriveRequestIsCurrent(
-          drivemotor_authorization_epoch));
+          drivemotor_authorization_epoch),
+      Emergency_RecoveryOutputAuthorized() != 0u);
   request = pac5210_apply_final_output_gate(request, stop);
   pac5210_encode_drive_packet(drivemotor_pu8RqstMessage, request);
 }
