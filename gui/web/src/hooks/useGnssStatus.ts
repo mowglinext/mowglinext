@@ -2,9 +2,11 @@ import {useEffect, useMemo, useState} from 'react';
 import {GnssStatusConstants as C, type GnssStatus} from '../types/ros';
 import {DIAGNOSTIC_STALE_MS, useDiagnostics} from './useDiagnostics';
 import type {ValidatedTelemetry} from './useValidatedTelemetry';
+import {resumed, useCoalescedState} from './useCoalescedState';
 import {useWS} from './useWS';
 import {decodeGnssStatus, gnssObservationIdentity} from '../utils/gnssTelemetry';
 import {deriveGnssStatusFromDiagnostics} from '../utils/gpsStatus';
+import {isGnssEdge} from '../utils/telemetryEdges';
 
 // Reuse the existing GUI diagnostic delivery window, not a ROS acquisition age.
 export const GNSS_DISPLAY_STALE_MS = DIAGNOSTIC_STALE_MS;
@@ -18,12 +20,18 @@ const laterHeader = (a: GnssStatus['header'], b: GnssStatus['header']): boolean 
 export const useGnssStatusState = () => {
     const {diagnostics} = useDiagnostics();
     // This disconnect boundary is used only for local diagnostic delivery ages.
-    const [state, setState] = useState<{telemetry: ValidatedTelemetry<GnssStatus>; disconnectedAt: number;
+    const [state, setState] = useCoalescedState<{telemetry: ValidatedTelemetry<GnssStatus>; disconnectedAt: number;
         blockedIdentity: string | null; blockedDiagnosticStamps: (string | undefined)[];
         sequence: number; blockedSequence: number; source: string | undefined; requiresIdentity: boolean;
         header: GnssStatus['header']; blockedHeader: GnssStatus['header'];
         sources: ReadonlyMap<string | undefined, {sequence: number; header: GnssStatus['header']}>}>(() => ({telemetry: initialTelemetry(), disconnectedAt: -Infinity,
-        blockedIdentity: null, blockedDiagnosticStamps: [], sequence: 0, blockedSequence: 0, source: undefined, requiresIdentity: false, header: undefined, blockedHeader: undefined, sources: new Map()}));
+        blockedIdentity: null, blockedDiagnosticStamps: [], sequence: 0, blockedSequence: 0, source: undefined, requiresIdentity: false, header: undefined, blockedHeader: undefined, sources: new Map()}),
+    // Fix, RTK and validity changes render at once; accuracies and counts wait for the display tick.
+    (previous, next) => previous.disconnectedAt !== next.disconnectedAt || previous.source !== next.source
+        || previous.telemetry.condition !== next.telemetry.condition
+        || isGnssEdge(previous.telemetry.data, next.telemetry.data)
+        || resumed(previous.telemetry.lastValidReceiptAt, next.telemetry.lastValidReceiptAt)
+        || resumed(previous.telemetry.stampChangedAt, next.telemetry.stampChangedAt) ? 'now' : 'tick');
     const [clock, setClock] = useState(() => ({mono: performance.now()}));
     const stream = useWS<unknown>(
         () => {

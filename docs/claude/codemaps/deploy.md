@@ -179,7 +179,7 @@ Coordinated updates: `install/deployment.json` owns the publication build list a
 | `./docker/config/mowgli` | `/config` | ro | `gps`; the external Universal GNSS runtime reads `/config/mowgli_robot.yaml` |
 | `./docker/config/mowgli` | `/mowgli_config` | rw | `gui` (gui L29) |
 | `./docker/config/cyclonedds.xml` | `/cyclonedds.xml` | ro | every ROS service |
-| `./docker/config/om` / `./docker/config/db` / `./docker` | `/config` / `/db` / `/runtime_config` | ro / rw / rw | `gui` |
+| `./docker/config/om` / `./docker/config/db` / `./docker` | `/config` / `/db` / `/runtime_config` | ro / rw / rw | `gui` (also holds the on-demand PlatformIO cache `./docker/.platformio`, filled by the first custom firmware build) |
 | `/dev`, `/var/run/docker.sock` | same | — | privileged hardware services / `gui` as required by their compose fragments |
 
 ### Sensor container topic contract

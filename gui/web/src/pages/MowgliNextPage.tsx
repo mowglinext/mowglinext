@@ -165,7 +165,6 @@ export const MowgliNextPage = () => {
   const mavros = useMavrosInfo(!hardware.loading && hardware.backend === "mavros");
   const {snapshot} = useDiagnosticsSnapshot();
   const map = useMowingMap();
-  const odom = useFusionOdom();
 
   const coverage = snapshot?.coverage ?? [];
   // Show the area the robot is ACTUALLY mowing, not always area 0 — otherwise
@@ -181,53 +180,48 @@ export const MowgliNextPage = () => {
   // holes, the robot and the mow-progress grid through the SAME transform so
   // they overlay coherently. Was previously working_area[0] only, which made a
   // multi-area field render just the first zone on the dashboard.
-  const workingAreas = map.working_area ?? [];
-  const validAreas = workingAreas.filter(a => (a.area?.points?.length ?? 0) >= 3);
-  const dock = typeof map.dock_x === "number" && Number.isFinite(map.dock_x)
-    && typeof map.dock_y === "number" && Number.isFinite(map.dock_y)
-    ? {x: map.dock_x, y: map.dock_y} : undefined;
-  const bbox = (() => {
-    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-    validAreas.forEach(a => (a.area?.points ?? []).forEach(p => {
-      const x = p.x ?? 0, y = p.y ?? 0;
-      if (x < x0) x0 = x;
-      if (y < y0) y0 = y;
-      if (x > x1) x1 = x;
-      if (y > y1) y1 = y;
-    }));
-    if (!isFinite(x0)) return null;
-    // Docks can sit outside the mowing polygons. Expand the shared bounds
-    // instead of clipping the marker or clamping it to a false position.
-    if (dock) {
-      x0 = Math.min(x0, dock.x); x1 = Math.max(x1, dock.x);
-      y0 = Math.min(y0, dock.y); y1 = Math.max(y1, dock.y);
-    }
-    return {x0, y0, dx: (x1 - x0) || 1, dy: (y1 - y0) || 1};
-  })();
-  // Map frame -> unit square with a 10 % inset (matches the old look). Non-
-  // uniform per-axis scale — the robot dot, area rings and mow-progress raster
-  // all ride the same distortion, so they stay aligned.
-  const norm = (x: number, y: number): {x: number; y: number} => bbox
-    ? {x: (x - bbox.x0) / bbox.dx * 0.8 + 0.1, y: 1 - ((y - bbox.y0) / bbox.dy * 0.8 + 0.1)}
-    : {x: 0.5, y: 0.5};
+  // Rebuilt only when the map changes; the robot moves on top of it (LiveMapCard).
+  const garden = useMemo(() => {
+    const workingAreas = map.working_area ?? [];
+    const validAreas = workingAreas.filter(a => (a.area?.points?.length ?? 0) >= 3);
+    const dock = typeof map.dock_x === "number" && Number.isFinite(map.dock_x)
+      && typeof map.dock_y === "number" && Number.isFinite(map.dock_y)
+      ? {x: map.dock_x, y: map.dock_y} : undefined;
+    const bbox = (() => {
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      validAreas.forEach(a => (a.area?.points ?? []).forEach(p => {
+        const x = p.x ?? 0, y = p.y ?? 0;
+        if (x < x0) x0 = x;
+        if (y < y0) y0 = y;
+        if (x > x1) x1 = x;
+        if (y > y1) y1 = y;
+      }));
+      if (!isFinite(x0)) return null;
+      // Docks can sit outside the mowing polygons. Expand the shared bounds
+      // instead of clipping the marker or clamping it to a false position.
+      if (dock) {
+        x0 = Math.min(x0, dock.x); x1 = Math.max(x1, dock.x);
+        y0 = Math.min(y0, dock.y); y1 = Math.max(y1, dock.y);
+      }
+      return {x0, y0, dx: (x1 - x0) || 1, dy: (y1 - y0) || 1};
+    })();
+    // Map frame -> unit square with a 10 % inset (matches the old look). Non-
+    // uniform per-axis scale — the robot dot, area rings and mow-progress raster
+    // all ride the same distortion, so they stay aligned.
+    const norm = (x: number, y: number): {x: number; y: number} => bbox
+      ? {x: (x - bbox.x0) / bbox.dx * 0.8 + 0.1, y: 1 - ((y - bbox.y0) / bbox.dy * 0.8 + 0.1)}
+      : {x: 0.5, y: 0.5};
 
-  const polygons: MiniArea[] = bbox ? validAreas.map(a => ({
-    outer: (a.area?.points ?? []).map(p => norm(p.x ?? 0, p.y ?? 0)),
-    holes: (a.obstacles ?? [])
-      .filter(h => (h.points?.length ?? 0) >= 3)
-      .map(h => (h.points ?? []).map(p => norm(p.x ?? 0, p.y ?? 0))),
-  })) : [];
+    const polygons: MiniArea[] = bbox ? validAreas.map(a => ({
+      outer: (a.area?.points ?? []).map(p => norm(p.x ?? 0, p.y ?? 0)),
+      holes: (a.obstacles ?? [])
+        .filter(h => (h.points?.length ?? 0) >= 3)
+        .map(h => (h.points ?? []).map(p => norm(p.x ?? 0, p.y ?? 0))),
+    })) : [];
 
-  const pose = odom?.pose?.pose?.position;
-  const ori = odom?.pose?.pose?.orientation;
-  const robotYawDeg = ori
-    ? (Math.atan2(2 * (ori.w * ori.z + ori.x * ori.y),
-                  1 - 2 * (ori.y * ori.y + ori.z * ori.z)) * 180) / Math.PI
-    : 0;
-  const robotNormalised = (pose && Number.isFinite(pose.x) && Number.isFinite(pose.y) && bbox)
-    ? {...norm(pose.x, pose.y), heading: robotYawDeg}
-    : undefined;
-  const dockNormalised = dock && bbox ? norm(dock.x, dock.y) : undefined;
+    return {polygons, bbox, norm, dock: dock && bbox ? norm(dock.x, dock.y) : undefined};
+  }, [map]);
+  const {bbox, norm} = garden;
 
   // Real mowed-cell overlay: same OccupancyGrid MapPage renders, rasterised
   // once per grid message (throttled to ~1 Hz) and placed in the same unit
@@ -235,17 +229,16 @@ export const MowgliNextPage = () => {
   // (cheap) re-runs when the bbox moves.
   const mowGrid = useMowProgress();
   const raster = useMemo(() => rasterizeMowProgress(mowGrid), [mowGrid]);
-  const progress: MiniProgress | null = (raster && bbox)
-    ? (() => {
-        const gW = raster.width * raster.resolution;
-        const gH = raster.height * raster.resolution;
-        const left = norm(raster.originX, 0).x;
-        const right = norm(raster.originX + gW, 0).x;
-        const top = norm(0, raster.originY + gH).y;   // max map-y -> smaller unit-y
-        const bottom = norm(0, raster.originY).y;
-        return {url: raster.dataUrl, x: left, y: top, w: right - left, h: bottom - top};
-      })()
-    : null;
+  const progress = useMemo((): MiniProgress | null => {
+    if (!raster || !bbox) return null;
+    const gW = raster.width * raster.resolution;
+    const gH = raster.height * raster.resolution;
+    const left = norm(raster.originX, 0).x;
+    const right = norm(raster.originX + gW, 0).x;
+    const top = norm(0, raster.originY + gH).y;   // max map-y -> smaller unit-y
+    const bottom = norm(0, raster.originY).y;
+    return {url: raster.dataUrl, x: left, y: top, w: right - left, h: bottom - top};
+  }, [raster, bbox, norm]);
 
   const phase: "idle" | "playing" | "returning" | "alert" =
     data.commandEmergency ? "alert" :
@@ -264,13 +257,10 @@ export const MowgliNextPage = () => {
   // The summary API counts the map server's fixed 5 cm cells.
   const remainingCells = Math.max(0, totalArea - todayMowedM2);
   const remainingM2 = remainingCells * 0.05 * 0.05;
-  const toolWidthM = data.toolWidth;
-  const speedMs = odom?.twist?.twist?.linear?.x;
-  const remainingMin = data.activity === "mowing" && data.isMoving && !data.scanPaused && !data.emergency
-    && typeof toolWidthM === "number" && Number.isFinite(toolWidthM) && toolWidthM > 0
-    && typeof speedMs === "number" && Number.isFinite(speedMs) && speedMs > 0.05 && remainingCells > 0
-    ? Math.max(1, Math.round(remainingM2 / (toolWidthM * speedMs) / 60))
-    : 0;
+  const withEstimate = (text: (minutes: number) => ReactNode) => (
+    <CuttingEstimate remainingM2={remainingM2} toolWidthM={data.toolWidth} text={text}
+                     active={data.activity === "mowing" && data.isMoving && !data.scanPaused && !data.emergency}/>
+  );
   const activityLabel = data.activity ? t(`mowgliNextPage.activity.${data.activity}`) : undefined;
 
   // Headline mirrors the subline's branch order: SCAN_PAUSED gets the operator
@@ -287,9 +277,9 @@ export const MowgliNextPage = () => {
     : isResumingMowing
       ? t('mowgliNextPage.headlineResumingMowing')
     : data.isMoving
-      ? remainingMin > 0
-        ? t('mowgliNextPage.cuttingEstimate', {value: remainingMin})
-        : activityLabel
+      ? withEstimate(minutes => minutes > 0
+        ? t('mowgliNextPage.cuttingEstimate', {value: minutes})
+        : activityLabel)
     : chargeHold
       ? <>{t('mowgliNextPage.headlineMowingPausedPrefix')}<span style={{
           background: 'var(--grad-primary, linear-gradient(135deg, #7CFFB2, #2BAA66))',
@@ -315,9 +305,9 @@ export const MowgliNextPage = () => {
     : isResumingMowing
       ? t('mowgliNextPage.sublineResumingMowing')
     : data.isMoving
-      ? remainingMin > 0
+      ? withEstimate(minutes => minutes > 0
         ? t('mowgliNextPage.cuttingEstimateScope', {area: data.currentArea ?? t('mowgliNextPage.activeZone')})
-        : t('mowgliNextPage.activityDetail', {activity: activityLabel, area: data.currentArea ?? t('mowgliNextPage.activeZone')})
+        : t('mowgliNextPage.activityDetail', {activity: activityLabel, area: data.currentArea ?? t('mowgliNextPage.activeZone')}))
       : chargeHold
         ? chargeHold.autoResume
           ? t('mowgliNextPage.sublineChargeHold')
@@ -445,7 +435,7 @@ export const MowgliNextPage = () => {
                 todayMowedM2={todayMowedM2} totalArea={totalArea}
               />
             </motion.div>
-            <motion.div variants={riseFade}><LiveMapCard polygons={polygons} progress={progress} robot={robotNormalised} dock={dockNormalised} onViewMap={asyncHandler(() => navigate("/map"))}/></motion.div>
+            <motion.div variants={riseFade}><LiveMapCard garden={garden} progress={progress} onViewMap={asyncHandler(() => navigate("/map"))}/></motion.div>
             <motion.div variants={riseFade}><TilesRow data={data}/></motion.div>
             <motion.div variants={riseFade}><HealthCard data={data} hardware={hardware} mavros={mavros}/></motion.div>
           </div>
@@ -464,7 +454,7 @@ export const MowgliNextPage = () => {
               <motion.div variants={riseFade}><HealthCard data={data} hardware={hardware} mavros={mavros}/></motion.div>
             </div>
             <div style={{display: 'flex', flexDirection: 'column', gap: 18}}>
-              <motion.div variants={riseFade}><LiveMapCard polygons={polygons} progress={progress} robot={robotNormalised} dock={dockNormalised} height={300} onViewMap={asyncHandler(() => navigate("/map"))}/></motion.div>
+              <motion.div variants={riseFade}><LiveMapCard garden={garden} progress={progress} height={300} onViewMap={asyncHandler(() => navigate("/map"))}/></motion.div>
               <motion.div variants={riseFade}><TilesRow data={data}/></motion.div>
             </div>
           </div>
@@ -489,7 +479,7 @@ interface HeroCardProps {
   chargeHold?: ChargeHold;
   actionPending: boolean;
   headline: React.ReactNode;
-  subline: string;
+  subline: React.ReactNode;
   coveragePct: number;
   todayMowedM2: number;
   totalArea: number;
@@ -589,17 +579,52 @@ function HeroCard({
   );
 }
 
+interface CuttingEstimateProps {
+  active: boolean;
+  remainingM2: number;
+  toolWidthM: number | undefined;
+  /** Receives 0 when no estimate can be established. */
+  text: (minutes: number) => ReactNode;
+}
+
+/** Holds the odometry subscription itself, so a speed sample renders this text and not the whole page. */
+function CuttingEstimate({active, remainingM2, toolWidthM, text}: CuttingEstimateProps) {
+  const speedMs = useFusionOdom()?.twist?.twist?.linear?.x;
+  const minutes = active
+    && typeof toolWidthM === "number" && Number.isFinite(toolWidthM) && toolWidthM > 0
+    && typeof speedMs === "number" && Number.isFinite(speedMs) && speedMs > 0.05 && remainingM2 > 0
+    ? Math.max(1, Math.round(remainingM2 / (toolWidthM * speedMs) / 60))
+    : 0;
+  return <>{text(minutes)}</>;
+}
+
 interface LiveMapCardProps {
-  polygons: MiniArea[];
+  garden: {
+    polygons: MiniArea[];
+    /** Map frame -> unit square; only meaningful once there is a bbox. */
+    norm: (x: number, y: number) => {x: number; y: number};
+    bbox: object | null;
+    dock?: {x: number; y: number};
+  };
   progress: MiniProgress | null;
-  robot?: {x: number; y: number; heading: number};
-  dock?: {x: number; y: number};
   height?: number;
   onViewMap?: () => void;
 }
 
-function LiveMapCard({polygons, progress, robot, dock, height = 220, onViewMap}: LiveMapCardProps) {
+/** Holds the odometry subscription itself, so a moving robot renders this card and not the whole page. */
+function LiveMapCard({garden, progress, height = 220, onViewMap}: LiveMapCardProps) {
   const {t} = useTranslation();
+  const {polygons, norm, bbox, dock} = garden;
+  const odom = useFusionOdom();
+  const pose = odom?.pose?.pose?.position;
+  const ori = odom?.pose?.pose?.orientation;
+  const robotYawDeg = ori
+    ? (Math.atan2(2 * (ori.w * ori.z + ori.x * ori.y),
+                  1 - 2 * (ori.y * ori.y + ori.z * ori.z)) * 180) / Math.PI
+    : 0;
+  const robot = (pose && Number.isFinite(pose.x) && Number.isFinite(pose.y) && bbox)
+    ? {...norm(pose.x, pose.y), heading: robotYawDeg}
+    : undefined;
   const hasArea = polygons.length > 0;
   return (
     <GlassCard padding={0} style={{overflow: 'hidden'}}>

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"math"
 	"mime"
 	"net/http"
 	"os"
@@ -16,6 +17,18 @@ const (
 	noCacheHTMLControl         = "no-cache, no-store, must-revalidate"
 	immutableAssetCacheControl = "public, max-age=31536000, immutable"
 )
+
+type precompressedVariant struct {
+	encoding string
+	suffix   string
+}
+
+// Preference order on equal client q-values: brotli first (smaller on the wire),
+// falling back to gzip when br is absent or rejected.
+var precompressedVariants = []precompressedVariant{
+	{encoding: "br", suffix: ".br"},
+	{encoding: "gzip", suffix: ".gz"},
+}
 
 func registerWebUI(router *gin.Engine, webDir string) {
 	router.Use(webAssetDelivery(webDir))
@@ -42,16 +55,25 @@ func webAssetDelivery(webDir string) gin.HandlerFunc {
 		appendVary(c.Writer.Header(), "Accept-Encoding")
 
 		if (c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead) ||
-			!acceptsGzip(c.GetHeader("Accept-Encoding")) ||
-			!isCompressibleAsset(requestPath) ||
-			!hasGzipSidecar(webDir, requestPath) {
+			!isCompressibleAsset(requestPath) {
+			c.Next()
+			return
+		}
+
+		encoding, suffix := selectPrecompressedEncoding(
+			c.GetHeader("Accept-Encoding"),
+			func(candidateSuffix string) bool {
+				return hasAssetSidecar(webDir, requestPath, candidateSuffix)
+			},
+		)
+		if encoding == "" {
 			c.Next()
 			return
 		}
 
 		originalPath := c.Request.URL.Path
-		c.Request.URL.Path += ".gz"
-		c.Header("Content-Encoding", "gzip")
+		c.Request.URL.Path += suffix
+		c.Header("Content-Encoding", encoding)
 		if contentType := mime.TypeByExtension(filepath.Ext(originalPath)); contentType != "" {
 			c.Header("Content-Type", contentType)
 		}
@@ -60,14 +82,14 @@ func webAssetDelivery(webDir string) gin.HandlerFunc {
 	}
 }
 
-func hasGzipSidecar(webDir, requestPath string) bool {
+func hasAssetSidecar(webDir, requestPath, suffix string) bool {
 	relativePath := filepath.Clean(strings.TrimPrefix(requestPath, "/"))
 	assetsPrefix := "assets" + string(filepath.Separator)
 	if !strings.HasPrefix(relativePath, assetsPrefix) {
 		return false
 	}
 
-	info, err := os.Stat(filepath.Join(webDir, relativePath) + ".gz")
+	info, err := os.Stat(filepath.Join(webDir, relativePath) + suffix)
 	return err == nil && !info.IsDir()
 }
 
@@ -80,35 +102,75 @@ func isCompressibleAsset(requestPath string) bool {
 	}
 }
 
-func acceptsGzip(header string) bool {
-	var wildcardQuality *float64
+type parsedAcceptEncoding struct {
+	explicit map[string]float64
+	wildcard *float64
+}
+
+func parseAcceptEncoding(header string) parsedAcceptEncoding {
+	parsed := parsedAcceptEncoding{
+		explicit: make(map[string]float64),
+	}
 	for _, value := range strings.Split(header, ",") {
 		parts := strings.Split(value, ";")
 		encoding := strings.ToLower(strings.TrimSpace(parts[0]))
+		if encoding == "" {
+			continue
+		}
 		quality := 1.0
 		for _, parameter := range parts[1:] {
 			name, rawValue, found := strings.Cut(strings.TrimSpace(parameter), "=")
 			if !found || !strings.EqualFold(strings.TrimSpace(name), "q") {
 				continue
 			}
-			parsed, err := strconv.ParseFloat(strings.TrimSpace(rawValue), 64)
-			if err != nil {
+			q, err := strconv.ParseFloat(strings.TrimSpace(rawValue), 64)
+			if err != nil || math.IsNaN(q) || q < 0 || q > 1 {
 				quality = 0
 			} else {
-				quality = parsed
+				quality = q
 			}
 		}
 
-		switch encoding {
-		case "gzip":
-			return quality > 0
-		case "*":
-			qualityCopy := quality
-			wildcardQuality = &qualityCopy
+		if encoding == "*" {
+			qCopy := quality
+			parsed.wildcard = &qCopy
+		} else {
+			parsed.explicit[encoding] = quality
 		}
 	}
+	return parsed
+}
 
-	return wildcardQuality != nil && *wildcardQuality > 0
+func (p parsedAcceptEncoding) quality(encoding string) float64 {
+	if q, ok := p.explicit[encoding]; ok {
+		return q
+	}
+	if p.wildcard != nil {
+		return *p.wildcard
+	}
+	return 0
+}
+
+func selectPrecompressedEncoding(header string, hasSidecar func(suffix string) bool) (string, string) {
+	accepted := parseAcceptEncoding(header)
+	var best precompressedVariant
+	bestQuality := 0.0
+	for _, variant := range precompressedVariants {
+		q := accepted.quality(variant.encoding)
+		if q <= bestQuality {
+			continue
+		}
+		if !hasSidecar(variant.suffix) {
+			continue
+		}
+		best = variant
+		bestQuality = q
+	}
+	return best.encoding, best.suffix
+}
+
+func acceptsGzip(header string) bool {
+	return parseAcceptEncoding(header).quality("gzip") > 0
 }
 
 func appendVary(header http.Header, value string) {

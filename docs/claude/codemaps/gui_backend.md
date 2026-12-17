@@ -45,7 +45,7 @@ See `docs/UPDATE_CHECKS.md` for the behavior.
 | Live ROS param read/write (no restart) | `gui/pkg/api/params.go` → `ros.go:555-570` → `foxglove/parameters.go` |
 | MQTT / HomeKit bridge | `gui/pkg/providers/mqtt.go` (embedded mochi broker, `<prefix>/<key>` + `<prefix>/call<service>`), `gui/pkg/providers/homekit.go` (hap switch, `:8000`, pin `system.homekit.pincode`) |
 | Schedules → external MQTT | `gui/pkg/api/schedule_mqtt.go` (`ScheduleMqttBridge`, paho client, gated on `mqtt_enabled` in `mowgli_robot.yaml` — the SAME broker settings `mqtt_bridge_node` uses, not `providers/mqtt.go`'s embedded broker) |
-| Static bundle / gzip sidecars / SPA fallback | `gui/pkg/api/web_static.go` (`registerWebUI`), gzip produced in `gui/Dockerfile:10-12` |
+| Static bundle / br+gzip sidecars / SPA fallback / API JSON gzip | `gui/pkg/api/web_static.go` (`registerWebUI`, br/gzip by Accept-Encoding q-values), `gui/pkg/api/api_compress.go` (gzip middleware for `application/json`; WebSocket/SSE/binary pass through), brotli sidecars from `gui/web/vite.config.ts` |
 | Fleet: identity, peer registry, peer mirror, command proxy, map push | `gui/pkg/providers/fleet_identity.go` (`robot_name` from yaml, `fleet.robot_id`), `fleet.go` (`fleet.peers`, symmetric add/remove, `Robots()` snapshot, `Call()` proxy allowlist), `fleet_peer_client.go` (WebSocket mirror of a peer's multiplex), `fleet_map.go` (`PushMap`); routes `gui/pkg/api/fleet.go`; two-robot in-process tests `gui/pkg/api/fleet_test.go` |
 | Coordinated mowing (area assignment, completed memory, peer poses, yield rule) | `gui/pkg/providers/fleet_coordinator_logic.go` (pure: `computeAssignment`, `updateCompletedMemory`, `decideYield`), `fleet_coordinator.go` (2 s loop, DB keys `fleet.coordination` / `fleet.session.completed`, pushes `~/set_fleet_assignment`); the 5 Hz peer feed `fleet_peer_feed.go` publishes `/fleet/peers` + `/fleet/docked_peers`; design in `docs/MULTI_ROBOT.md` |
 | Regenerate Go/TS msg types after a `.msg`/`.srv` change | `gui/generate_go_msgs.sh` → `gui/pkg/msgs/*/…_generated.go`; `gui/generate_ts_types.sh` → `gui/web/src/types/ros.generated.ts`; drift gate `.github/workflows/msg-codegen-drift.yml` |
@@ -57,7 +57,7 @@ See `docs/UPDATE_CHECKS.md` for the behavior.
 | `gui/main.go` | 40 | Wires providers (DB → Docker → Ros → Firmware → optional HomeKit/MQTT → IrriSense → Scheduler) then `api.NewAPI` |
 | `gui/go.mod` | ~110 | Module `github.com/mowglinext/mowglinext`, Go 1.25; gin, gorilla/websocket, bitcask, mochi-mqtt (the GUI's own embedded broker), eclipse/paho.mqtt.golang (schedule_mqtt.go's client to the *external* broker), brutella/hap, docker client, swaggo, nikoksr/notify (push notifications) |
 | `gui/Makefile` | 18 | `deps`, `build` (docker), `run-gui` (web), `run-backend` (`CGO_ENABLED=0 go run main.go`) |
-| `gui/Dockerfile` | 54 | 4-stage image: go build → `yarn build` + gzip sidecars → ubuntu 22.04 deps with openocd + platformio → final assembly; `WORKDIR /app`, `WEB_DIR=/app/web`, `DB_PATH=/app/db` |
+| `gui/Dockerfile` | ~165 | Multi-stage image: go build (stripped) → `yarn build` + gzip sidecars → openocd stage → PlatformIO CLI venv stage → minimal ubuntu 22.04 runtime with a `platformio` wrapper (PlatformIO packages download on demand into `/runtime_config/.platformio`, i.e. `./docker/.platformio` on the host; delete that directory if a custom firmware build keeps failing on a half-downloaded toolchain); `WORKDIR /app`, `WEB_DIR=/app/web`, `DB_PATH=/app/db` |
 | `gui/Dockerfile.msg` | 8 | Tiny bash image whose CMD is `generate_go_msgs.sh` (README's `generate-msg` tag) |
 | `gui/tygo.yaml` | 26 | tygo config from the OpenMower era (references `pkg/msgs/mower_msgs`, `xbot_msgs`, `dynamic_reconfigure` — none exist); unused by the scripts |
 | `gui/generate_go_msgs.sh` | 558 | Bash generator: embeds std ROS msgs, parses `ros2/src/mowgli_interfaces/{msg,srv}` → `pkg/msgs/{geometry,nav,sensor,std,visualization,mowgli}` |
@@ -74,6 +74,8 @@ See `docs/UPDATE_CHECKS.md` for the behavior.
 | **pkg/api/** (gin handlers) | | |
 | `gui/pkg/api/api.go` | 64 | `NewAPI`: CORS allow-all, static UI, `/api` group, route registration order, swagger, tile proxy gate, `r.Run(system.api.addr)` |
 | `gui/pkg/api/mowglinext.go` | 724 | ROS-facing routes: service switch, map add/clear/replace/dock, WS subscribe/publish/multiplex (msgpack frames), `topicSubscribeInterval` |
+| `gui/pkg/api/grid_decode.go` | ~280 | Canonical int8 grid decoding shared by full frames and delta subscriptions; immutable cells/metadata reused for full/resync, with generic JSON fallback outside that domain |
+| `gui/pkg/api/grid_delta.go` | ~135 | Per-subscription grid diff, geometry checks, sequence/base IDs, periodic full frames and resync |
 | `gui/pkg/api/settings.go` | 1445 | YAML settings (flatten/nest/sparsify), schema loader + Mowgli overlay, `GNSS_*` env derivation, `writeRuntimeEnvFile`, legacy `mower_config.sh` routes, `writePreservingPerms` |
 | `gui/pkg/api/gnss.go` | 957 | `/settings/gnss/*`: builds `gnss_config_plan/apply` CLI runs in a throwaway `mowgli-gps` image container, restart, baud persistence |
 | `gui/pkg/api/gnss_runtime_config.go` | 362 | Resolves yaml vs `.env` fallback per GNSS field, enumerates `/dev/serial/by-id/*`, `/dev/ttyUSB*`, `/dev/ttyACM*` |
@@ -93,7 +95,7 @@ See `docs/UPDATE_CHECKS.md` for the behavior.
 | `gui/pkg/api/weather.go` | 158 | `/weather`: open-meteo at the yaml datum, 10 min cache |
 | `gui/pkg/api/ntrip.go` | 139 | `/ntrip/sourcetable`: fetch + parse a caster sourcetable |
 | `gui/pkg/api/utm.go` | 138 | WGS84↔UTM + grid convergence (import reprojection) |
-| `gui/pkg/api/web_static.go` | 123 | Static bundle, `.gz` sidecar negotiation, no-cache HTML shell, SPA `NoRoute` |
+| `gui/pkg/api/web_static.go` | 123 | Static bundle, `.br`/`.gz` sidecar negotiation (q-values, `Vary`), no-cache HTML shell, SPA `NoRoute` |
 | `gui/pkg/api/config.go` | 116 | Raw DB key get/set + `/config/envs` (tile URI) |
 | `gui/pkg/api/system.go` | 101 | CPU temp, host reboot/poweroff via `nsenter` |
 | `gui/pkg/api/utils.go` | 65 | `unmarshalROSMessage` (mapstructure, case/underscore-insensitive), `snakeToCamel` |
@@ -131,6 +133,7 @@ See `docs/UPDATE_CHECKS.md` for the behavior.
 | **pkg/foxglove/** | | |
 | `gui/pkg/foxglove/client.go` | 952 | foxglove ws-protocol client (`foxglove.sdk.v1`): channels, subscribe/unsubscribe, binary publish, CDR service calls, decimators, reconnect |
 | `gui/pkg/foxglove/cdr.go` | 651 | `.msg` schema parser (multi-block, dependency-order-safe) + CDR deserializer |
+| `gui/pkg/foxglove/cdr_json.go` | ~150 | CDR→JSON byte-array path for arrays of at least 4096 cells; preserves the public decoder and sanitizer/JSON output contract |
 | `gui/pkg/foxglove/cdr_write.go` | 263 | JSON→CDR serializer (XCDR1 LE, 8-byte max align, empty-body padding) |
 | `gui/pkg/foxglove/protocol.go` | 156 | Opcodes + JSON envelope structs of the protocol |
 | `gui/pkg/foxglove/parameters.go` | 124 | `getParameters` / `setParameters` request/response routing |
@@ -167,7 +170,7 @@ See `docs/UPDATE_CHECKS.md` for the behavior.
 | `PUT /mowglinext/map` | `mowglinext.go` `ReplaceMapRoute` → `map_replace.go` | `get_mowing_area`×N (snapshot) → clear → add×N → `save_areas`; 60 s per call, overall `mapWriteBudget` (60 s + 5 s/area, cap 6 min); on failure the snapshot is restored and the 500 body says which step failed and what state the robot is in |
 | `POST /mowglinext/map/docking` | `mowglinext.go:253` | `/map_server_node/set_docking_point` |
 | `GET /mowglinext/subscribe/:topic` (WS) | `mowglinext.go:278` | one topic, base64 JSON text frames |
-| `GET /mowglinext/multiplex` (WS) | `mowglinext.go:361` | `{"op":"subscribe|unsubscribe","topic":key}` in, msgpack `{topic,data}` binary frames out; negotiates permessage-deflate (`multiplexUpgrader`, level 1) and compresses frames ≥ `wsCompressMinBytes` (4 KiB) only — the occupancy grids — so a mostly-empty mow-progress grid costs ~1/100 on the wire (`multiplex_deflate_test.go`); `diagnostics` frames from `wsDiagnosticsCompressMinBytes` (512 B) up (`compressFrame`, #1097); `"delta":true` on a subscribe of `mowProgress`/`lidarMap` (`gridDeltaTopics`) makes that subscription send one full grid (`seq`) then PATCHES `{base,seq,header,gaps,vals}` of only the changed cells (`grid_delta.go`: full again on geometry change, every 30 patches, or when >¼ of the cells changed; `{"op":"resync"}` re-sends the last grid in full); `diagnostics` is limited per status `(name, hardware_id)` to one report per second, with level/message changes sent at once and the newest held report sent when its second ends (`diagnostics_rate.go`, #1097) |
+| `GET /mowglinext/multiplex` (WS) | `mowglinext.go:361` | `{"op":"subscribe|unsubscribe","topic":key}` in, msgpack `{topic,data}` binary frames out; negotiates permessage-deflate (`multiplexUpgrader`, level 1) and compresses frames ≥ `wsCompressMinBytes` (4 KiB) only — the occupancy grids — so a mostly-empty mow-progress grid costs ~1/100 on the wire (`multiplex_deflate_test.go`); `diagnostics` frames from `wsDiagnosticsCompressMinBytes` (512 B) up (`compressFrame`, #1097); `"delta":true` on a subscribe of `mowProgress`/`lidarMap` (`gridDeltaTopics`) makes that subscription send one full grid (`seq`) then PATCHES `{base,seq,header,gaps,vals}` of only the changed cells (`grid_decode.go` decodes canonical grid cells once for diff/full/resync; `grid_delta.go`: full again on geometry change, every 30 patches, or when >¼ of the cells changed; `{"op":"resync"}` re-sends the last grid in full); `diagnostics` is limited per status `(name, hardware_id)` to one report per second, with level/message changes sent at once and the newest held report sent when its second ends (`diagnostics_rate.go`, #1097) |
 | `GET /mowglinext/publish/:topic` (WS) | `mowglinext.go:317` | body `geometry_msgs/TwistStamped` JSON → `/cmd_vel_teleop` (path param ignored) |
 | `POST /setup/flashBoard` (SSE) | `gui/pkg/api/setup.go:27` | body `types.FirmwareConfig` |
 | `GET /system/info`, `POST /system/reboot`, `POST /system/shutdown` | `gui/pkg/api/system.go:21-23` | |

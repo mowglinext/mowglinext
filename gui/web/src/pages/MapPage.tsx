@@ -4,7 +4,7 @@ import {visibleRobotGeometry} from "../utils/robotModel";
 import {dockVisualGeometry} from "../components/robot/dockGeometry";
 import {useMowerVisual} from "../hooks/useMowerVisual";
 import {StyledDockMarker} from "./map/components/StyledDockMarker";
-import {AssembledMowerMarker} from "./map/components/AssembledMowerMarker";
+import {LiveMowerMarker, LiveRobotLayers} from "./map/components/LiveRobots";
 import {formatArea} from "../utils/areaLabel.ts";
 import {mowingAreaIndexById} from "../utils/mapAreaIndex.ts";
 import "@mapbox/mapbox-gl-draw/dist/mapbox-gl-draw.css";
@@ -28,7 +28,7 @@ import {useSettings} from "../hooks/useSettings.ts";
 import {useConfig} from "../hooks/useConfig.tsx";
 import {useEnv} from "../hooks/useEnv.tsx";
 import {Spinner} from "../components/Spinner.tsx";
-import {MowingFeature, MowingAreaFeature, DockFeatureBase, LineFeatureBase, MowingFeatureBase, MowerFeatureBase, NavigationFeature, ObstacleFeature, ActivePathFeature, PathFeature, closeRing} from "../types/map.ts";
+import {MowingFeature, MowingAreaFeature, DockFeatureBase, MowingFeatureBase, NavigationFeature, ObstacleFeature, ActivePathFeature, PathFeature, closeRing} from "../types/map.ts";
 import {useMapEditHistory} from "./map/hooks/useMapEditHistory.ts";
 import {useMapOffset} from "./map/hooks/useMapOffset.ts";
 import {useMapBearing} from "./map/hooks/useMapBearing.ts";
@@ -71,8 +71,8 @@ const COVERAGE_SWATH_COLOR = '#ffe14a';
 import {extractObstacleProposals, isDigProposal} from "./map/utils/obstacleProposals.ts";
 import {MapOffsetPanel, MapRotationPanel} from "./map/components/MapOffsetPanel.tsx";
 import {MapImageMarker} from "./map/components/MapImageMarker.tsx";
-import {getMowerHeadingRad, hasValidMapPosition} from "./map/components/mapImageMarkerMath.ts";
-import {buildMapDisplayFeatures} from "./map/mapDisplayFeatures.ts";
+import {hasValidMapPosition} from "./map/components/mapImageMarkerMath.ts";
+import {buildDynObstacleFeatures, buildMapDisplayFeatures} from "./map/mapDisplayFeatures.ts";
 import {MapToolbar} from "./map/components/MapToolbar.tsx";
 import {MapToolbarMobile} from "./map/components/MapToolbarMobile.tsx";
 import {MapEditorToolbar} from "./map/components/MapEditorToolbar.tsx";
@@ -83,7 +83,7 @@ import {useIsMobile} from "../hooks/useIsMobile.ts";
 import {useThemeMode} from "../theme/ThemeContext.tsx";
 import {useFleetPeers} from "../hooks/useFleetPeers.ts";
 import {useRobotDescription} from "../hooks/useRobotDescription.ts";
-import {FLEET_PEER_COLOR, peerDisplayFeatures, peerMapPoses} from "../utils/fleetPeers.ts";
+import {peerDisplayFeatures, peerMapPoses} from "../utils/fleetPeers.ts";
 
 
 // Mapbox access token comes from the build env only — no hardcoded fallback.
@@ -164,14 +164,11 @@ export const MapPage: React.FC<{compact?: boolean}> = ({compact = false}) => {
     const dockAppearance = resolveDockAppearance(mowerVisual.dockAppearance);
     const [loadedDockImageSrc, setLoadedDockImageSrc] = useState<string>();
     const dockImage = dockAppearance.image;
-    const mowerFeature = features.mower;
     const dockFeature = features.dock;
-    const mowerHasValidPose = mowerFeature instanceof MowerFeatureBase && hasValidMapPosition(mowerFeature.geometry.coordinates);
     const dockHasValidPose = dockFeature instanceof DockFeatureBase && hasValidMapPosition(dockFeature.getCoordinates());
     const dockHeadingRad = dockFeature instanceof DockFeatureBase && dockFeature.hasValidHeading() && Number.isFinite(dockFeature.getHeading())
         ? dockFeature.getHeading()
         : undefined;
-    const mowerHeadingFeature = features["mower-heading"];
     const [dockPlacementMode, setDockPlacementMode] = useState<boolean>(false);
     // LiDAR-ignore line drawing. Field-reported 2026-09-29: a hand-rolled
     // point collector (a growing [lng,lat][] fed by our own <Map onClick>)
@@ -254,15 +251,14 @@ export const MapPage: React.FC<{compact?: boolean}> = ({compact = false}) => {
             return next;
         });
     }, [])
-    const robotPoseRef = useRef<{ x: number; y: number; heading: number } | null>(null)
     const mapInstanceRef = useRef<MapboxMap | null>(null)
     const drawRef = useRef<import('@mapbox/mapbox-gl-draw').default | null>(null);
 
-    // Only include editable polygon features for DrawControl — exclude mower,
-    // paths, and other display-only features so that frequent pose updates don't
-    // trigger DrawControl to deleteAll() + re-add, which wipes out selection state.
-    // Stable ref ensures the array identity only changes when mowing areas actually
-    // change, not on every pose update, preventing DrawControl sync timer thrashing.
+    // Only include editable polygon features for DrawControl — exclude paths and
+    // other display-only features so that their updates don't trigger DrawControl
+    // to deleteAll() + re-add, which wipes out selection state. Stable ref ensures
+    // the array identity only changes when mowing areas actually change, not on
+    // every path or plan update, preventing DrawControl sync timer thrashing.
     const prevMowingRef = useRef<GeoJSON.Feature[]>([]);
     const drawableFeatures = useMemo(() => {
         const next = Object.values(features).filter(f => f instanceof MowingFeatureBase) as GeoJSON.Feature[];
@@ -300,15 +296,10 @@ export const MapPage: React.FC<{compact?: boolean}> = ({compact = false}) => {
         return [_datumLat, _datumLon, 0]
     }, [_datumLat, _datumLon])
 
-    const mowerHeadingRad = mowerHeadingFeature instanceof LineFeatureBase
-        ? getMowerHeadingRad(mowerHeadingFeature.geometry.coordinates, (lng, lat) =>
-            itranspose(offsetX, offsetY, datum, lat, lng))
-        : undefined;
     const liveRobotGeometry = useRobotDescription();
     const lidarEnabled = settings.lidar_enabled;
     const robotGeometry = useMemo(() => visibleRobotGeometry(liveRobotGeometry, {lidar_enabled: lidarEnabled}),
         [liveRobotGeometry, lidarEnabled]);
-    const assembledMowerReady = !!robotGeometry.fromUrdf && mowerHasValidPose && mowerHeadingRad !== undefined;
     const styledDockReady = !!dockAppearance.layered && dockHasValidPose && dockHeadingRad !== undefined;
     const dockImageReady = styledDockReady || shouldDisplayMapImage(
         dockImage,
@@ -317,10 +308,10 @@ export const MapPage: React.FC<{compact?: boolean}> = ({compact = false}) => {
         dockHeadingRad !== undefined,
     );
 
-    // Display-only features (mower, dock, heading, paths) rendered as separate layers
+    // Display-only features (dock, heading, paths) rendered as separate layers. The
+    // robot and the tracked obstacles have sources of their own: they change often.
     const displayFeatures = useMemo(() => buildMapDisplayFeatures(
         features,
-        assembledMowerReady,
         dockImageReady,
         (dock) => {
             const coords = dock.getCoordinates();
@@ -329,18 +320,17 @@ export const MapPage: React.FC<{compact?: boolean}> = ({compact = false}) => {
             return {type: "LineString", coordinates: [coords, endPoint]};
         },
         LAYER_COLORS.dockHeading,
-    ), [features, offsetX, offsetY, datum, LAYER_COLORS, assembledMowerReady, dockImageReady]);
+    ), [features, offsetX, offsetY, datum, LAYER_COLORS, dockImageReady]);
 
     // The other robots of the fleet (docs/MULTI_ROBOT.md), drawn with this
     // robot's silhouette in their own colour and named.
     const fleetRobots = useFleetPeers();
-    const mapDisplayData = useMemo(() => {
-        const peers = peerDisplayFeatures(peerMapPoses(fleetRobots, datum), offsetX, offsetY, datum, robotGeometry);
-        return peers.length ? {...displayFeatures, features: [...displayFeatures.features, ...peers]} : displayFeatures;
-    }, [displayFeatures, fleetRobots, datum, offsetX, offsetY, robotGeometry]);
+    const fleetPeers = useMemo(
+        () => peerDisplayFeatures(peerMapPoses(fleetRobots, datum), offsetX, offsetY, datum, robotGeometry),
+        [fleetRobots, datum, offsetX, offsetY, robotGeometry]);
 
     // Layers for the persistent tracked-obstacle polygons (feature_type
-    // 'dyn-obstacle', carried in the same display-features source). Rendered as
+    // 'dyn-obstacle', in the dyn-obstacles source). Rendered as
     // a translucent fill + rose outline + an id label, so the map and the
     // TrackedObstaclesPanel share one visible identifier. `withHighlight` adds
     // an amber outline on the currently selected/hovered obstacle — its filter
@@ -380,7 +370,7 @@ export const MapPage: React.FC<{compact?: boolean}> = ({compact = false}) => {
 
     const [mowingAreas, setMowingAreas] = useState<{ key: string, label: string, feat: Feature }[]>([])
 
-    const {map, setMap, path, plan, lidarCollection, mowProgressImage, lidarMapImage, highLevelStatus, joyStream, dynamicObstacles} = useMapStreams({
+    const {map, setMap, livePose, path, plan, lidarCollection, mowProgressImage, lidarMapImage, highLevelStatus, joyStream, dynamicObstacles} = useMapStreams({
         editMap,
         settings,
         offsetX,
@@ -390,13 +380,12 @@ export const MapPage: React.FC<{compact?: boolean}> = ({compact = false}) => {
         setEditMap,
         setMapKey,
         mapInstanceRef,
-        robotPoseRef,
     });
 
-    const mowerImageMarker = assembledMowerReady && mowerFeature instanceof MowerFeatureBase
-        ? <AssembledMowerMarker values={settings} robot={robotGeometry} longitude={mowerFeature.geometry.coordinates[0]}
-            latitude={mowerFeature.geometry.coordinates[1]} headingRad={mowerHeadingRad}/>
-        : null;
+    const dynObstacleData = useMemo(
+        () => buildDynObstacleFeatures(dynamicObstacles, offsetX, offsetY, datum),
+        [dynamicObstacles, offsetX, offsetY, datum]);
+    const liveRobot = {livePose, robot: robotGeometry, offsetX, offsetY, datum};
     const dockImageMarker = styledDockReady && dockFeature instanceof DockFeatureBase
         ? <StyledDockMarker geometry={dockVisualGeometry(settings, robotGeometry.wheelXOffset, dockAppearance.layered, robotGeometry.chassisCenterX)} style={dockAppearance.layered} longitude={dockFeature.geometry.coordinates[0]} latitude={dockFeature.geometry.coordinates[1]} headingRad={dockHeadingRad}/>
         : dockImage && dockFeature instanceof DockFeatureBase && dockHasValidPose && dockHeadingRad !== undefined
@@ -660,17 +649,7 @@ export const MapPage: React.FC<{compact?: boolean}> = ({compact = false}) => {
             const feature = new ActivePathFeature("plan", coordinates);
             newFeatures[feature.id] = feature
         }
-        // Preserve the live robot features — they are owned by the pose stream
-        // (useMapStreams merges mower/mower-* in) and must survive this
-        // map/path/plan-driven rebuild. Replacing the record wholesale wiped
-        // the mower on every path update, so the robot only stayed visible
-        // while the path overlays were NOT being streamed.
-        setFeatures((old) => ({
-            ...newFeatures,
-            ...Object.fromEntries(
-                Object.entries(old).filter(([k]) => k === "mower" || k.startsWith("mower-"))
-            ),
-        }))
+        setFeatures(newFeatures)
     }, [map, path, plan, offsetX, offsetY, datum, editMap, LAYER_COLORS, buildFeatures]);
 
     useEffect(() => {
@@ -1467,19 +1446,23 @@ export const MapPage: React.FC<{compact?: boolean}> = ({compact = false}) => {
                                                          onLoad={onMapLoad}
                                                          attributionControl={false}
                 >
-                    {tileUri ? <Source type={"raster"} id={"custom-raster"} tiles={[tileUri]} tileSize={256}/> : null}
-                    {tileUri ? <Layer type={"raster"} source={"custom-raster"} id={"custom-layer"}/> : null}
-                    <Source type={"geojson"} id={"labels"} data={labelsCollection}/>
-                    <Layer type={"symbol"} id={"mower"} source={"labels"} layout={{
-                        "text-field": ['get', 'title'],
-                        "text-rotation-alignment": "auto",
-                        "text-allow-overlap": true,
-                        "text-anchor": "top"
-                    }} paint={{
-                        "text-color": LAYER_COLORS.labelText,
-                        "text-halo-color": LAYER_COLORS.labelHalo,
-                        "text-halo-width": 1.5,
-                    }}/>
+                    {/* Layers are children of their Source: after a style change both then come
+                        back together, in this order, whether or not the page renders again. */}
+                    {tileUri ? <Source type={"raster"} id={"custom-raster"} tiles={[tileUri]} tileSize={256}>
+                        <Layer type={"raster"} id={"custom-layer"}/>
+                    </Source> : null}
+                    <Source type={"geojson"} id={"labels"} data={labelsCollection}>
+                        <Layer type={"symbol"} id={"mower"} layout={{
+                            "text-field": ['get', 'title'],
+                            "text-rotation-alignment": "auto",
+                            "text-allow-overlap": true,
+                            "text-anchor": "top"
+                        }} paint={{
+                            "text-color": LAYER_COLORS.labelText,
+                            "text-halo-color": LAYER_COLORS.labelHalo,
+                            "text-halo-width": 1.5,
+                        }}/>
+                    </Source>
                     <DrawControl
                         drawRef={drawRef}
                         styles={MapStyle}
@@ -1497,7 +1480,7 @@ export const MapPage: React.FC<{compact?: boolean}> = ({compact = false}) => {
                         onSelectionChange={() => {}}
                         onOpenDetails={() => {}}
                     />
-                    <Source type={"geojson"} id={"display-features"} data={mapDisplayData}>
+                    <Source type={"geojson"} id={"display-features"} data={displayFeatures}>
                         <Layer type={"line"} id={"display-lines"} filter={['==', ['geometry-type'], 'LineString']}
                             layout={{'line-cap': 'round', 'line-join': 'round'}}
                             paint={{
@@ -1520,20 +1503,6 @@ export const MapPage: React.FC<{compact?: boolean}> = ({compact = false}) => {
                                 'circle-stroke-color': LAYER_COLORS.halo,
                                 'circle-stroke-width': 2,
                             }}/>
-                        <Layer type={"symbol"} id={"fleet-peer-label"}
-                            filter={['==', ['get', 'feature_type'], 'fleet-peer']}
-                            layout={{
-                                'text-field': ['get', 'name'],
-                                'text-size': 11,
-                                'text-font': ['Open Sans Bold'],
-                                'text-offset': [0, 1.4],
-                                'text-anchor': 'top',
-                            }}
-                            paint={{
-                                'text-color': FLEET_PEER_COLOR,
-                                'text-halo-color': LAYER_COLORS.halo,
-                                'text-halo-width': 1.5,
-                            }}/>
                         <Layer type={"symbol"} id={"dock-label"}
                             filter={['==', ['get', 'feature_type'], 'dock']}
                             layout={{
@@ -1548,47 +1517,14 @@ export const MapPage: React.FC<{compact?: boolean}> = ({compact = false}) => {
                                 'text-halo-color': LAYER_COLORS.halo,
                                 'text-halo-width': 1.5,
                             }}/>
-                        {/* Mower footprint (robot shape from URDF) */}
-                        <Layer type={"fill"} id={"mower-footprint-fill"}
-                            filter={['==', ['get', 'feature_type'], 'mower-footprint']}
-                            paint={{
-                                'fill-color': ['get', 'color'],
-                                'fill-opacity': 0.55,
-                            }}/>
-                        <Layer type={"line"} id={"mower-footprint-outline"}
-                            filter={['==', ['get', 'feature_type'], 'mower-footprint']}
-                            paint={{
-                                'line-color': LAYER_COLORS.mowerOutline,
-                                'line-width': 2,
-                            }}/>
-                        {/* Mower center point */}
-                        <Layer type={"circle"} id={"mower-point"}
-                            filter={['==', ['get', 'feature_type'], 'mower']}
-                            paint={{
-                                'circle-radius': 4,
-                                'circle-color': LAYER_COLORS.mower,
-                                'circle-stroke-color': LAYER_COLORS.halo,
-                                'circle-stroke-width': 1.5,
-                            }}/>
-                        {/* Other display points (Point geometry only — exclude polygon/line vertices) */}
-                        <Layer type={"circle"} id={"display-points-halo"}
-                            filter={['all', ['==', ['geometry-type'], 'Point'], ['!=', ['get', 'feature_type'], 'dock'], ['!=', ['get', 'feature_type'], 'mower']]}
-                            paint={{
-                                'circle-radius': 8,
-                                'circle-color': LAYER_COLORS.halo,
-                                'circle-opacity': 0.9,
-                            }}/>
-                        <Layer type={"circle"} id={"display-points"}
-                            filter={['all', ['==', ['geometry-type'], 'Point'], ['!=', ['get', 'feature_type'], 'dock'], ['!=', ['get', 'feature_type'], 'mower']]}
-                            paint={{
-                                'circle-radius': 5,
-                                'circle-color': ['get', 'color'],
-                            }}/>
-                        {/* Persistent tracked-obstacle polygons + id labels (compact overview: no highlight) */}
+                    </Source>
+                    <LiveRobotLayers {...liveRobot} peers={fleetPeers} colors={LAYER_COLORS}/>
+                    {/* Persistent tracked-obstacle polygons + id labels (compact overview: no highlight) */}
+                    <Source type={"geojson"} id={"dyn-obstacles"} data={dynObstacleData}>
                         {renderDynObstacleLayers(false)}
                     </Source>
                     {dockImageMarker}
-                    {mowerImageMarker}
+                    <LiveMowerMarker {...liveRobot} settings={settings}/>
                     {dockForegroundMarker}
                 </Map> : <Spinner/>}
             </div>
@@ -1664,19 +1600,23 @@ export const MapPage: React.FC<{compact?: boolean}> = ({compact = false}) => {
                                                          onMouseMove={handleMapMouseMove}
                                                          cursor={dockPlacementMode || corridorDrawing ? 'crosshair' : undefined}
                 >
-                    {tileUri ? <Source type={"raster"} id={"custom-raster"} tiles={[tileUri]} tileSize={256}/> : null}
-                    {tileUri ? <Layer type={"raster"} source={"custom-raster"} id={"custom-layer"}/> : null}
-                    <Source type={"geojson"} id={"labels"} data={labelsCollection}/>
-                    <Layer type={"symbol"} id={"mower"} source={"labels"} layout={{
-                        "text-field": ['get', 'title'],
-                        "text-rotation-alignment": "auto",
-                        "text-allow-overlap": true,
-                        "text-anchor": "top"
-                    }} paint={{
-                        "text-color": LAYER_COLORS.labelText,
-                        "text-halo-color": LAYER_COLORS.labelHalo,
-                        "text-halo-width": 1.5,
-                    }}/>
+                    {/* Layers are children of their Source: after a style change both then come
+                        back together, in this order, whether or not the page renders again. */}
+                    {tileUri ? <Source type={"raster"} id={"custom-raster"} tiles={[tileUri]} tileSize={256}>
+                        <Layer type={"raster"} id={"custom-layer"}/>
+                    </Source> : null}
+                    <Source type={"geojson"} id={"labels"} data={labelsCollection}>
+                        <Layer type={"symbol"} id={"mower"} layout={{
+                            "text-field": ['get', 'title'],
+                            "text-rotation-alignment": "auto",
+                            "text-allow-overlap": true,
+                            "text-anchor": "top"
+                        }} paint={{
+                            "text-color": LAYER_COLORS.labelText,
+                            "text-halo-color": LAYER_COLORS.labelHalo,
+                            "text-halo-width": 1.5,
+                        }}/>
+                    </Source>
                     <DrawControl
                         drawRef={drawRef}
                         styles={MapStyle}
@@ -1694,8 +1634,8 @@ export const MapPage: React.FC<{compact?: boolean}> = ({compact = false}) => {
                         onSelectionChange={onSelectionChange}
                         onOpenDetails={onDrawOpenDetails}
                     />
-                    {/* Display-only features: mower, dock, heading, paths */}
-                    <Source type={"geojson"} id={"display-features"} data={mapDisplayData}>
+                    {/* Display-only features: dock, heading, paths */}
+                    <Source type={"geojson"} id={"display-features"} data={displayFeatures}>
                         <Layer type={"line"} id={"display-lines"} filter={['==', ['geometry-type'], 'LineString']}
                             layout={{'line-cap': 'round', 'line-join': 'round'}}
                             paint={{
@@ -1718,20 +1658,6 @@ export const MapPage: React.FC<{compact?: boolean}> = ({compact = false}) => {
                                 'circle-stroke-color': LAYER_COLORS.halo,
                                 'circle-stroke-width': 2,
                             }}/>
-                        <Layer type={"symbol"} id={"fleet-peer-label"}
-                            filter={['==', ['get', 'feature_type'], 'fleet-peer']}
-                            layout={{
-                                'text-field': ['get', 'name'],
-                                'text-size': 11,
-                                'text-font': ['Open Sans Bold'],
-                                'text-offset': [0, 1.4],
-                                'text-anchor': 'top',
-                            }}
-                            paint={{
-                                'text-color': FLEET_PEER_COLOR,
-                                'text-halo-color': LAYER_COLORS.halo,
-                                'text-halo-width': 1.5,
-                            }}/>
                         <Layer type={"symbol"} id={"dock-label"}
                             filter={['==', ['get', 'feature_type'], 'dock']}
                             layout={{
@@ -1746,47 +1672,14 @@ export const MapPage: React.FC<{compact?: boolean}> = ({compact = false}) => {
                                 'text-halo-color': LAYER_COLORS.halo,
                                 'text-halo-width': 1.5,
                             }}/>
-                        {/* Mower footprint (robot shape from URDF) */}
-                        <Layer type={"fill"} id={"mower-footprint-fill"}
-                            filter={['==', ['get', 'feature_type'], 'mower-footprint']}
-                            paint={{
-                                'fill-color': ['get', 'color'],
-                                'fill-opacity': 0.55,
-                            }}/>
-                        <Layer type={"line"} id={"mower-footprint-outline"}
-                            filter={['==', ['get', 'feature_type'], 'mower-footprint']}
-                            paint={{
-                                'line-color': LAYER_COLORS.mowerOutline,
-                                'line-width': 2,
-                            }}/>
-                        {/* Mower center point */}
-                        <Layer type={"circle"} id={"mower-point"}
-                            filter={['==', ['get', 'feature_type'], 'mower']}
-                            paint={{
-                                'circle-radius': 4,
-                                'circle-color': LAYER_COLORS.mower,
-                                'circle-stroke-color': LAYER_COLORS.halo,
-                                'circle-stroke-width': 1.5,
-                            }}/>
-                        {/* Other display points (Point geometry only — exclude polygon/line vertices) */}
-                        <Layer type={"circle"} id={"display-points-halo"}
-                            filter={['all', ['==', ['geometry-type'], 'Point'], ['!=', ['get', 'feature_type'], 'dock'], ['!=', ['get', 'feature_type'], 'mower']]}
-                            paint={{
-                                'circle-radius': 8,
-                                'circle-color': LAYER_COLORS.halo,
-                                'circle-opacity': 0.9,
-                            }}/>
-                        <Layer type={"circle"} id={"display-points"}
-                            filter={['all', ['==', ['geometry-type'], 'Point'], ['!=', ['get', 'feature_type'], 'dock'], ['!=', ['get', 'feature_type'], 'mower']]}
-                            paint={{
-                                'circle-radius': 5,
-                                'circle-color': ['get', 'color'],
-                            }}/>
-                        {/* Persistent tracked-obstacle polygons + id labels + hover/select highlight */}
+                    </Source>
+                    <LiveRobotLayers {...liveRobot} peers={fleetPeers} colors={LAYER_COLORS}/>
+                    {/* Persistent tracked-obstacle polygons + id labels + hover/select highlight */}
+                    <Source type={"geojson"} id={"dyn-obstacles"} data={dynObstacleData}>
                         {renderDynObstacleLayers(true)}
                     </Source>
                     {dockImageMarker}
-                    {mowerImageMarker}
+                    <LiveMowerMarker {...liveRobot} settings={settings}/>
                     {dockForegroundMarker}
                     {/* PENDING obstacle proposals (dig reports): dashed, never a real keepout */}
                     {renderProposalLayers()}

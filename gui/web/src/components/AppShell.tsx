@@ -74,7 +74,29 @@ const PAGE_META: Record<string, {titleKey: string; subtitleKey?: string}> = {
   '/onboarding':  {titleKey: 'nav.onboarding'},
 };
 
+/**
+ * Auto-notifications hook (BT-state derived push notifications). A leaf beside
+ * the frame: telemetry must not re-render the shell and the page inside it, and
+ * a mobile/desktop switch must not remount it (that would repeat an alert).
+ */
+function AutoNotifications() {
+  const {highLevelStatus} = useHighLevelStatus();
+  const emergency = useEmergency();
+  const hwStatus = useStatus();
+  useAutoNotifications({
+    emergencyActive: highLevelStatus.emergency === true || emergency.active_emergency === true,
+    emergencyLatched: emergency.latched_emergency ?? false,
+    rainDetected: hwStatus.rain_detected ?? false,
+    state: highLevelStatus.state_name,
+  });
+  return null;
+}
+
 export function AppShell() {
+  return <><AutoNotifications/><ShellFrame/></>;
+}
+
+function ShellFrame() {
   const asyncHandler = useAsyncHandler();
   const {colors} = useThemeMode();
   const {t} = useTranslation();
@@ -123,17 +145,6 @@ export function AppShell() {
     })());
     return () => { active = false; };
   }, [configChecked, currentPath, navigate]);
-
-  // Auto-notifications hook (BT-state derived push notifications)
-  const {highLevelStatus} = useHighLevelStatus();
-  const emergency = useEmergency();
-  const hwStatus = useStatus();
-  useAutoNotifications({
-    emergencyActive: highLevelStatus.emergency === true || emergency.active_emergency === true,
-    emergencyLatched: emergency.latched_emergency ?? false,
-    rainDetected: hwStatus.rain_detected ?? false,
-    state: highLevelStatus.state_name,
-  });
 
   // Bottom-nav items: the primary destinations live in the bar; the rest are
   // reachable through a "More" overflow sheet so nothing is unreachable on mobile.
