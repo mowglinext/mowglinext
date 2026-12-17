@@ -212,10 +212,70 @@ function ThemedApp() {
     );
 }
 
+/** Language-free recovery when every locale chunk failed to load. */
+function LocaleLoadErrorScreen({onRetry}: {onRetry: () => void}) {
+    return (
+        <main role="alert" style={{
+            minHeight: "100dvh",
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: 14,
+            padding: 24,
+            boxSizing: "border-box",
+            background: "#02110D",
+            color: "#ECFFF4",
+            fontFamily: '"Satoshi", "Inter", -apple-system, BlinkMacSystemFont, sans-serif',
+            textAlign: "center",
+        }}>
+            <div aria-hidden="true" style={{
+                fontSize: 22,
+                fontWeight: 800,
+                letterSpacing: "-0.02em",
+            }}>
+                Mowgli<span style={{color: "#7CFFB2"}}>Next</span>
+            </div>
+            <p lang="fr" style={{margin: 0, fontSize: 14, color: "rgba(236, 255, 244, 0.78)"}}>
+                Impossible de charger l’interface. Vérifiez votre connexion puis réessayez.
+            </p>
+            <p lang="en" style={{margin: 0, fontSize: 14, color: "rgba(236, 255, 244, 0.58)"}}>
+                Unable to load the interface. Check your connection and try again.
+            </p>
+            <button
+                type="button"
+                onClick={onRetry}
+                style={{
+                    marginTop: 6,
+                    border: "none",
+                    borderRadius: 999,
+                    padding: "9px 20px",
+                    cursor: "pointer",
+                    fontSize: 13,
+                    fontWeight: 700,
+                    color: "#02110D",
+                    background: "linear-gradient(135deg, #7CFFB2 0%, #45D688 100%)",
+                }}
+            >
+                Réessayer · Retry
+            </button>
+        </main>
+    );
+}
+
+function renderLocaleLoadError() {
+    ReactDOM.createRoot(document.getElementById('root')!).render(
+      <React.StrictMode>
+          <LocaleLoadErrorScreen onRetry={() => window.location.reload()}/>
+      </React.StrictMode>,
+    );
+}
+
 const startPath = initialHashPath();
 const initialRouteLoaded = preloadInitialRoute(startPath);
 
-observeAsync(i18nReady.then(() => {
+observeAsync(i18nReady.then(
+  () => {
     ReactDOM.createRoot(document.getElementById('root')!).render(
       <React.StrictMode>
           <ThemeProvider>
@@ -228,4 +288,8 @@ observeAsync(i18nReady.then(() => {
         // not network idle, and the map chunks must not share a weak link with it.
         void initialRouteLoaded.then(() => scheduleIdlePrefetch(loadMapChunks));
     }
-}));
+  },
+  () => {
+    renderLocaleLoadError();
+  },
+));

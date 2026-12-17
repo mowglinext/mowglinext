@@ -17,6 +17,19 @@ const STORAGE_KEY = "mowglinext.lang";
 
 export type LocaleLoaders = Record<LanguageCode, () => Promise<ResourceLanguage>>;
 
+/** Thrown when neither the detected locale nor any supported fallback could load. */
+export class InitialLocaleLoadError extends Error {
+  readonly attempts: readonly LanguageCode[];
+  readonly failures: readonly unknown[];
+
+  constructor(attempts: readonly LanguageCode[], failures: readonly unknown[]) {
+    super(`Unable to load any UI locale (tried ${attempts.join(", ")})`);
+    this.name = "InitialLocaleLoadError";
+    this.attempts = attempts;
+    this.failures = failures;
+  }
+}
+
 const DEFAULT_LOCALE_LOADERS: LocaleLoaders = {
   fr: () => import("./locales/fr.json").then((mod) => mod.default as ResourceLanguage),
   en: () => import("./locales/en.json").then((mod) => mod.default as ResourceLanguage),
@@ -129,11 +142,29 @@ export function initLazyI18n(instance: I18nInstance, options: LazyI18nOptions = 
   let initialized = false;
 
   const ready = (async () => {
+    // Try the preferred locale first, then any other supported locale, before
+    // resolving so a failed initial chunk never leaves the app rendering raw
+    // translation keys.
+    const candidates: LanguageCode[] = [
+      initialLang,
+      ...SUPPORTED_LANGUAGES.map(({code}) => code).filter((code) => code !== initialLang),
+    ];
+    const failures: unknown[] = [];
     let initialBundle: ResourceLanguage | null = null;
-    try {
-      initialBundle = await loaders[initialLang]();
-    } catch (error) {
-      reportAsyncError(error);
+    let loadedLanguage: LanguageCode = initialLang;
+    for (const lang of candidates) {
+      try {
+        initialBundle = await loaders[lang]();
+        loadedLanguage = lang;
+        break;
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    if (failures.length > 0 && initialBundle) {
+      // The preferred locale failed but a supported fallback loaded: keep the
+      // diagnostic without making the operator stare at raw keys.
+      reportAsyncError(failures[failures.length - 1]);
     }
 
     let configured = instance;
@@ -148,7 +179,7 @@ export function initLazyI18n(instance: I18nInstance, options: LazyI18nOptions = 
     try {
       await configured.init({
         ...(useDetector ? {} : {lng: initialLang}),
-        resources: initialBundle ? {[initialLang]: {translation: initialBundle}} : {},
+        resources: initialBundle ? {[loadedLanguage]: {translation: initialBundle}} : {},
         // Fallback chain (covers both directions if a key is ever missing):
         // a missing English key falls back to French (the source language), and a
         // missing French key falls back to English instead of showing a raw key.
@@ -186,13 +217,28 @@ export function initLazyI18n(instance: I18nInstance, options: LazyI18nOptions = 
     }
 
     const resolved = normalizeSupportedLanguage(instance.resolvedLanguage ?? instance.language);
-    if (resolved && !instance.hasResourceBundle(resolved, "translation")) {
+    if (!initialBundle) {
+      throw new InitialLocaleLoadError(candidates, failures);
+    }
+    if (failures.length === 0 && resolved && resolved !== loadedLanguage
+        && !instance.hasResourceBundle(resolved, "translation")) {
       try {
         await loadLocaleIntoInitialized(resolved);
       } catch (error) {
         reportAsyncError(error);
       }
     }
+    const effectiveLanguage = resolved && instance.hasResourceBundle(resolved, "translation")
+      ? resolved : loadedLanguage;
+    const syncDocumentLanguage = (lang: string | null | undefined, fallback: LanguageCode) => {
+      if (typeof document === "undefined") return;
+      const next = normalizeSupportedLanguage(lang) ?? fallback;
+      if (document.documentElement.lang !== next) {
+        document.documentElement.lang = next;
+      }
+    };
+    syncDocumentLanguage(effectiveLanguage, loadedLanguage);
+    instance.on("languageChanged", (lng) => syncDocumentLanguage(lng, effectiveLanguage));
     initialized = true;
   })();
 

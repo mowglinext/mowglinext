@@ -4,6 +4,7 @@ import i18next, {type ResourceLanguage} from "i18next";
 import {I18nextProvider, useTranslation} from "react-i18next";
 import {
   detectInitialLanguage,
+  InitialLocaleLoadError,
   initLazyI18n,
   normalizeSupportedLanguage,
   type LocaleLoaders,
@@ -114,6 +115,72 @@ describe("initLazyI18n", () => {
 
     expect(handle.i18n.language).toBe("fr");
     expect(observedDuringEvent).toEqual(["Bonjour"]);
+    expect(document.documentElement.lang).toBe("fr");
+  });
+
+  it("falls back to the other locale when the initial locale fails to load", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const fr = vi.fn<() => Promise<ResourceLanguage>>().mockRejectedValue(new Error("fr offline"));
+      const en = vi.fn(() => Promise.resolve({greeting: "Hello"}));
+      const handle = initLazyI18n(i18next.createInstance(), {
+        loaders: {fr, en},
+        detect: () => "fr",
+        useDetector: false,
+      });
+      await handle.ready;
+
+      expect(fr).toHaveBeenCalledTimes(1);
+      expect(en).toHaveBeenCalledTimes(1);
+      expect(handle.i18n.t("greeting")).toBe("Hello");
+      expect(handle.i18n.resolvedLanguage).toBe("en");
+      expect(document.documentElement.lang).toBe("en");
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  it("falls back to French when the initial English locale fails to load", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const fr = vi.fn(() => Promise.resolve({greeting: "Bonjour"}));
+      const en = vi.fn<() => Promise<ResourceLanguage>>().mockRejectedValue(new Error("en offline"));
+      const handle = initLazyI18n(i18next.createInstance(), {
+        loaders: {fr, en},
+        detect: () => "en",
+        useDetector: false,
+      });
+      await handle.ready;
+
+      expect(en).toHaveBeenCalledTimes(1);
+      expect(fr).toHaveBeenCalledTimes(1);
+      expect(handle.i18n.t("greeting")).toBe("Bonjour");
+      expect(document.documentElement.lang).toBe("fr");
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  it("rejects ready when every locale fails so boot can show the recovery screen", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const fr = vi.fn<() => Promise<ResourceLanguage>>().mockRejectedValue(new Error("fr offline"));
+      const en = vi.fn<() => Promise<ResourceLanguage>>().mockRejectedValue(new Error("en offline"));
+      const handle = initLazyI18n(i18next.createInstance(), {
+        loaders: {fr, en},
+        detect: () => "fr",
+        useDetector: false,
+      });
+
+      await expect(handle.ready).rejects.toBeInstanceOf(InitialLocaleLoadError);
+      expect(fr).toHaveBeenCalledTimes(1);
+      expect(en).toHaveBeenCalledTimes(1);
+      expect(handle.i18n.hasResourceBundle("fr", "translation")).toBe(false);
+      expect(handle.i18n.hasResourceBundle("en", "translation")).toBe(false);
+    } finally {
+      await Promise.resolve();
+      consoleError.mockRestore();
+    }
   });
 
   it("lets the newest language request win when an older one is still loading", async () => {

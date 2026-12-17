@@ -2,19 +2,28 @@ import {describe, expect, it, vi} from "vitest";
 import {scheduleIdlePrefetch, shouldPrefetchChunks, type IdleDeadlineLike} from "./prefetchMap";
 
 describe("shouldPrefetchChunks", () => {
-  it("allows prefetch when NetworkInformation is absent or normal", () => {
+  it("allows prefetch when NetworkInformation is absent on desktop or normal", () => {
     expect(shouldPrefetchChunks(undefined)).toBe(true);
     expect(shouldPrefetchChunks(null)).toBe(true);
+    expect(shouldPrefetchChunks(null, {viewportWidth: 1440})).toBe(true);
+    expect(shouldPrefetchChunks(undefined, {viewportWidth: 768})).toBe(true);
     expect(shouldPrefetchChunks({saveData: false, effectiveType: "4g"})).toBe(true);
     expect(shouldPrefetchChunks({saveData: false, effectiveType: "3g"})).toBe(true);
   });
 
-  it("skips prefetch when saveData is enabled or the link is 2g / slow-2g", () => {
+  it("skips prefetch when NetworkInformation is absent on a small/mobile viewport", () => {
+    expect(shouldPrefetchChunks(undefined, {viewportWidth: 390})).toBe(false);
+    expect(shouldPrefetchChunks(null, {viewportWidth: 767})).toBe(false);
+  });
+
+  it("skips prefetch when saveData, reduced data, or the link is 2g / slow-2g", () => {
     expect(shouldPrefetchChunks({saveData: true, effectiveType: "4g"})).toBe(false);
     expect(shouldPrefetchChunks({saveData: false, effectiveType: "2g"})).toBe(false);
     expect(shouldPrefetchChunks({saveData: false, effectiveType: "4g", type: "cellular"})).toBe(false);
     expect(shouldPrefetchChunks({saveData: false, effectiveType: "4g", type: "wifi"})).toBe(true);
     expect(shouldPrefetchChunks({saveData: false, effectiveType: "slow-2g"})).toBe(false);
+    expect(shouldPrefetchChunks({saveData: false, effectiveType: "4g"}, {prefersReducedData: true})).toBe(false);
+    expect(shouldPrefetchChunks(null, {viewportWidth: 1440, prefersReducedData: true})).toBe(false);
   });
 });
 
@@ -78,6 +87,59 @@ describe("scheduleIdlePrefetch", () => {
     expect(addEventListener).not.toHaveBeenCalled();
     expect(requestIdleCallback).not.toHaveBeenCalled();
     expect(prefetch).not.toHaveBeenCalled();
+  });
+
+  it("skips mobile prefetch when connection info is unavailable", () => {
+    const addEventListener = vi.fn();
+    const requestIdleCallback = vi.fn(() => 1);
+    const prefetch = vi.fn(() => Promise.resolve());
+
+    scheduleIdlePrefetch(prefetch, {
+      connection: null,
+      viewportWidth: 390,
+      document: {readyState: "complete", visibilityState: "visible"},
+      window: {addEventListener, requestIdleCallback},
+    });
+
+    expect(addEventListener).not.toHaveBeenCalled();
+    expect(requestIdleCallback).not.toHaveBeenCalled();
+    expect(prefetch).not.toHaveBeenCalled();
+  });
+
+  it("reads the viewport and reduced-data media query from the window", () => {
+    const requestIdleCallback = vi.fn(() => 1);
+    const matchMedia = vi.fn(() => ({matches: true}));
+    const prefetch = vi.fn(() => Promise.resolve());
+
+    scheduleIdlePrefetch(prefetch, {
+      connection: null,
+      document: {readyState: "complete", visibilityState: "visible"},
+      window: {innerWidth: 1440, matchMedia, requestIdleCallback},
+    });
+
+    expect(matchMedia).toHaveBeenCalledWith("(prefers-reduced-data: reduce)");
+    expect(requestIdleCallback).not.toHaveBeenCalled();
+    expect(prefetch).not.toHaveBeenCalled();
+  });
+
+  it("keeps desktop prefetch when connection info is unavailable and reduced data is off", () => {
+    let onIdle: ((d: IdleDeadlineLike) => void) | null = null;
+    const requestIdleCallback = vi.fn((cb: (d: IdleDeadlineLike) => void) => {
+      onIdle = cb;
+      return 1;
+    });
+    const matchMedia = vi.fn(() => ({matches: false}));
+    const prefetch = vi.fn(() => Promise.resolve());
+
+    scheduleIdlePrefetch(prefetch, {
+      connection: null,
+      document: {readyState: "complete", visibilityState: "visible"},
+      window: {innerWidth: 1440, matchMedia, requestIdleCallback},
+    });
+
+    expect(requestIdleCallback).toHaveBeenCalledTimes(1);
+    onIdle!({didTimeout: false, timeRemaining: () => 50});
+    expect(prefetch).toHaveBeenCalledTimes(1);
   });
 
   it("skips execution when the tab becomes hidden before idle fires", () => {

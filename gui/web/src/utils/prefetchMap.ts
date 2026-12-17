@@ -14,6 +14,8 @@ export interface IdlePrefetchEnv {
   connection?: NetworkInformationLike | null;
   document?: Pick<Document, "readyState" | "visibilityState"> | null;
   window?: {
+    innerWidth?: number;
+    matchMedia?: (query: string) => {matches: boolean};
     addEventListener?: (type: "load", listener: () => void, options?: AddEventListenerOptions) => void;
     removeEventListener?: (type: "load", listener: () => void) => void;
     requestAnimationFrame?: (cb: () => void) => number;
@@ -23,9 +25,19 @@ export interface IdlePrefetchEnv {
     setTimeout?: (cb: () => void, ms: number) => ReturnType<typeof setTimeout>;
     clearTimeout?: (id: ReturnType<typeof setTimeout>) => void;
   } | null;
+  viewportWidth?: number;
+  prefersReducedData?: boolean;
   idleTimeoutMs?: number;
   fallbackDelayMs?: number;
 }
+
+export interface PrefetchDecisionContext {
+  viewportWidth?: number;
+  prefersReducedData?: boolean;
+}
+
+const SMALL_VIEWPORT_MAX_WIDTH = 767;
+const REDUCED_DATA_QUERY = "(prefers-reduced-data: reduce)";
 
 type NavigatorWithConnection = Navigator & {
   connection?: NetworkInformationLike;
@@ -38,11 +50,22 @@ export function getNetworkConnection(): NetworkInformationLike | null {
 
 /**
  * Returns false when the user explicitly requested reduced data usage
- * (`navigator.connection.saveData`), is on a cellular link, or is on a very
- * constrained 2G link.
+ * (`navigator.connection.saveData`, or the `prefers-reduced-data` media query),
+ * is on a cellular link, or is on a very constrained 2G link. Browsers without
+ * NetworkInformation (Safari/iOS/Firefox) cannot report cellular/save-data, so
+ * their prefetch is skipped on small/mobile viewports where it is unsafe.
  */
-export function shouldPrefetchChunks(connection?: NetworkInformationLike | null): boolean {
-  if (!connection) return true;
+export function shouldPrefetchChunks(
+  connection?: NetworkInformationLike | null,
+  context: PrefetchDecisionContext = {},
+): boolean {
+  if (context.prefersReducedData === true) return false;
+  if (!connection) {
+    const smallViewport = typeof context.viewportWidth === "number"
+      && context.viewportWidth > 0
+      && context.viewportWidth <= SMALL_VIEWPORT_MAX_WIDTH;
+    return !smallViewport;
+  }
   if (connection.saveData === true) return false;
   if (connection.type === "cellular") return false;
   if (connection.effectiveType === "slow-2g" || connection.effectiveType === "2g") return false;
@@ -59,13 +82,26 @@ export function scheduleIdlePrefetch(
   env: IdlePrefetchEnv = {},
 ): () => void {
   const getConnection = () => ("connection" in env ? env.connection : getNetworkConnection());
-  if (!shouldPrefetchChunks(getConnection())) {
-    return () => {};
-  }
-
   const doc = "document" in env ? env.document : typeof document !== "undefined" ? document : null;
   const win = "window" in env ? env.window : typeof window !== "undefined" ? window : null;
   if (!win) {
+    return () => {};
+  }
+
+  const getDecisionContext = (): PrefetchDecisionContext => {
+    const viewportWidth = "viewportWidth" in env ? env.viewportWidth : win.innerWidth;
+    let prefersReducedData = "prefersReducedData" in env ? env.prefersReducedData : undefined;
+    if (prefersReducedData === undefined && typeof win.matchMedia === "function") {
+      try {
+        prefersReducedData = win.matchMedia(REDUCED_DATA_QUERY).matches;
+      } catch {
+        prefersReducedData = false;
+      }
+    }
+    return {viewportWidth, prefersReducedData: prefersReducedData === true};
+  };
+  const canPrefetch = () => shouldPrefetchChunks(getConnection(), getDecisionContext());
+  if (!canPrefetch()) {
     return () => {};
   }
 
@@ -81,7 +117,7 @@ export function scheduleIdlePrefetch(
   const execute = () => {
     if (cancelled) return;
     if (doc?.visibilityState === "hidden") return;
-    if (!shouldPrefetchChunks(getConnection())) return;
+    if (!canPrefetch()) return;
     // Prefetch is strictly speculative; swallow errors so navigating later
     // can retry without noisy console errors while offline.
     try {
