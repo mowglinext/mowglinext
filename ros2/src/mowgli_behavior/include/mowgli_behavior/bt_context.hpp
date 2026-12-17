@@ -1017,19 +1017,12 @@ struct BTContext
   // Swath-segmented coverage state
   // -----------------------------------------------------------------------
 
-  /// Full-area coverage path — the concatenation of all segments, kept for
-  /// the GUI/Foxglove full-plan view and empty-checks. Populated by
-  /// PlanCoverageArea. Execution uses current_strip_segments, NOT this.
+  /// Single continuous coverage path, driven by FollowStrip only when
+  /// current_strip_subpaths is empty. PlanCoverageArea always provides
+  /// sub-paths and clears this: the full path is published on
+  /// /coverage/full_plan, not kept here (one copy of a large lawn's plan is
+  /// ~10 MB).
   nav_msgs::msg::Path current_strip_path;
-
-  /// EXPLICIT ordered coverage segments from the coverage server (headland
-  /// rings first, then straight serpentine swaths). Populated by
-  /// PlanCoverageArea; FollowStrip dispatches ONE segment per
-  /// FollowCoveragePath goal (RotationShim pivots in place at each segment
-  /// start, FTC tracks the straight swath / smooth ring). Replaces the
-  /// heading-jump re-segmentation heuristic, which silently failed on smooth
-  /// turn arcs (field 2026-06-12: one 3982-pose "swath").
-  std::vector<nav_msgs::msg::Path> current_strip_segments;
 
   /// Hole-free continuous SUB-PATHS from the coverage server (issue #333), in
   /// drive order. A forward turn-around connector can't route around a large
@@ -1037,7 +1030,7 @@ struct BTContext
   /// hole or heading discontinuity; FollowStrip drives each sub-path with FTC and bridges the gap
   /// between consecutive sub-paths with a blade-off, costmap-aware Nav2 transit
   /// (its existing >kSegmentTransitGap behaviour) that routes around the
-  /// obstacle. Exactly ONE entry for a hole-free field (== current_strip_path).
+  /// obstacle. Exactly ONE entry for a hole-free field.
   /// When present, FollowStrip drives THESE (one FollowCoveragePath goal per
   /// sub-path) instead of the single current_strip_path.
   std::vector<nav_msgs::msg::Path> current_strip_subpaths;

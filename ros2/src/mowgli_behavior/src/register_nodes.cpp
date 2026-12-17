@@ -114,7 +114,7 @@ void registerAllNodes(BT::BehaviorTreeFactory& factory)
   factory.registerNodeType<DetourAroundObstacle>("DetourAroundObstacle");
 
   // F2C-backed full-area planner (mowgli_coverage plan_coverage segments).
-  // Output goes into ctx->current_strip_path; FollowStrip consumes it.
+  // Output goes into ctx->current_strip_subpaths; FollowStrip consumes it.
   factory.registerNodeType<PlanCoverageArea>("PlanCoverageArea");
 
   // Area recording node
