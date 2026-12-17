@@ -129,7 +129,7 @@ struct BTContext
   /// subscription — every callback of
   /// behavior_tree_node shares its default MutuallyExclusive callback group,
   /// so the tick thread and every service/timer callback are already
-  /// serialized against each other even under the MultiThreadedExecutor (see
+  /// serialized against each other whatever the executor (see
   /// behavior_tree_node.cpp's ~/clear_coverage_resume comment for the full
   /// rationale). Locking context_mutex around them is therefore redundant —
   /// and 2026-07-17 (task #15) was actively HARMFUL: GetNextUnmowedArea was
@@ -1120,7 +1120,8 @@ struct BTContext
   // -----------------------------------------------------------------------
   // Shared helper node for service calls (avoids creating/destroying DDS
   // participants on every call — the main node is in rclcpp::spin so it
-  // cannot be used directly with spin_until_future_complete).
+  // cannot be used directly with spin_until_future_complete). Spun on its own
+  // thread (node_spinner.hpp), so a tick may block on one of its futures.
   // -----------------------------------------------------------------------
   rclcpp::Node::SharedPtr helper_node;
 };

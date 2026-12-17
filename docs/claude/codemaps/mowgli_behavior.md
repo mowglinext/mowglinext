@@ -106,9 +106,10 @@ entry tests; component success does not establish full-mission availability.
 | `dock_alignment.hpp` | 129 | Header-only along/cross-track dock delta + `EvaluateDockYawDrift` (`kDockStagingRunwayM=1.5`, σ floor 0.035 rad) |
 | `coverage_persistence.hpp` | 73 | save/load/clear resume-state API |
 | `battery_filter.hpp` | 108 | `BatteryVoltageFilter` (τ=2 s, min valid 10 V), `batteryPercentFromVoltage` |
+| `node_spinner.hpp` | ~60 | `spinBehaviorNodes(bt_node, helper_node)`: the process's two executor threads |
 | `status_snapshot.hpp` | 55 | `withLiveStatusFields(base, ctx)` |
 | **`src/`** | | |
-| `behavior_tree_node.cpp` | ~1.2k | `BehaviorTreeNode` (rclcpp::Node `mowgli_behavior_node`, launched as `behavior_tree_node`): subs, services, params, blackboard seeding, tick timer, Nav2 readiness poll, `main()` (MultiThreadedExecutor + `_bt_helper_node`) |
+| `behavior_tree_node.cpp` | ~1.2k | `BehaviorTreeNode` (rclcpp::Node `mowgli_behavior_node`, launched as `behavior_tree_node`): subs, services, params, blackboard seeding, tick timer, Nav2 readiness poll, `main()` (`spinBehaviorNodes`, `node_spinner.hpp`: BT node and `_bt_helper_node` each on their own single-threaded executor) |
 | `register_nodes.cpp` | 105 | `registerAllNodes` — the authoritative node registry (56 nodes) |
 | `condition_nodes.cpp` | 917 | Condition ticks (pure reads of `BTContext`, except `PreFlightCheck`/`Nav2Active` which call services) |
 | `coverage_nodes.cpp` | ~2.2k | Coverage nodes; resume cursor + fingerprint logic; START_OCCUPIED classification; detour |
@@ -123,6 +124,7 @@ entry tests; component success does not establish full-mission availability.
 | `coverage_persistence.cpp` | ~480 | Text file `coverage_resume.txt` (atomic tmp+rename): `saved_at` (wall-clock s — the age `applyRestoredCommandPolicy` discards progress by after `kIncompleteResumeMaxAge`, and the clock the kept-for-Play flag is aged from at boot; field 2026-10-25), `current_command`, `single_area_target`, `current_area`, `completed_areas`, per-`area` rows (id, pose_count, fingerprint, resume, completed swaths) |
 | `battery_filter.cpp` | 85 | Rate-independent low-pass on `v_battery` |
 | **`test/`** (gtest + launch tests; all registered in `CMakeLists.txt`) | | |
+| `test_node_spinner.cpp` | | `spinBehaviorNodes`: a tick blocking on a helper-node future completes, callbacks stay serialized with no reliable message lost, shutdown ends both threads |
 | `test_coverage_restart.launch.py` | | DDS-isolated process restart: real `behavior_tree_node`, fake map/planner/Nav2; crash between subpaths, reload START and targeted area, check startup log/GUI resume signal and dispatch only the next subpath |
 | `test_recording_nodes.cpp` | 561 | 21 tests: DP simplification, spacing gate, area math, save/cancel paths of `RecordArea` |
 | `test_obstacle_recovery.cpp` | 305 | 13 tests: `IsObstacleStuck` timing/cap/cooldown against latched collision state |
@@ -156,7 +158,7 @@ entry tests; component success does not establish full-mission availability.
 ### Nodes
 | Node | Executable | Launched by | Type |
 |------|-----------|-------------|------|
-| `behavior_tree_node` (class default name `mowgli_behavior_node`; `test_nodes_startup.launch.py` keeps that name) | `behavior_tree_node` | `ros2/src/mowgli_bringup/launch/full_system.launch.py` :216, `sim_full_system.launch.py` :190 | plain `rclcpp::Node`, `MultiThreadedExecutor` also spins helper node `_bt_helper_node` (`behavior_tree_node.cpp` :1143-1146) |
+| `behavior_tree_node` (class default name `mowgli_behavior_node`; `test_nodes_startup.launch.py` keeps that name) | `behavior_tree_node` | `ros2/src/mowgli_bringup/launch/full_system.launch.py` :216, `sim_full_system.launch.py` :190 | plain `rclcpp::Node` on a `SingleThreadedExecutor`; helper node `_bt_helper_node` spins on a second one in its own thread (`node_spinner.hpp`), so a tick may block on a helper-node service future, never on a future of a client created on the BT node. A new callback group on either node would not run in parallel |
 
 Blackboard: `"context"` = `std::shared_ptr<BTContext>`; keys seeded at startup (`behavior_tree_node.cpp` :837-968): `dock_pose`, `undock_pose`, `undock_speed`, `undock_distance`, `idle_nav2_suspend`, `rain_delay_sec`, `rain_mode`, `rain_debounce_sec`, `battery_low_pct`, `battery_critical_pct`, `battery_full_pct`, `battery_critical_voltage`, `battery_critical_recovery_pct`, `battery_manual_resume_pct`, `mow_angle_deg`, `area_simplification_tolerance`, `area_record_rate_hz`, `bt_tick_rate`. XML consumes `{undock_speed}` `{undock_distance}` `{battery_*_pct}` `{battery_critical_voltage}` `{area_*}` `{current_area_index}`; C++ reads `rain_mode`, `rain_debounce_sec`, `mow_angle_deg`, `idle_nav2_suspend`, `bt_tick_rate`.
 
