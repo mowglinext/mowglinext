@@ -26,9 +26,8 @@ cd ros2 && make e2e-test-no-lidar   # GPS-only variant (src/e2e_test_no_lidar.py
 # ./scripts/format.sh skips it and warns unless clang-format is 18.x — CI pins 18)
 cd ros2 && make format
 
-# Run unit tests — `make test` is BROKEN: scripts/test.sh reads ${PACKAGES} under
-# `set -u` and never defaults it (build.sh does), so it dies "PACKAGES: unbound variable".
-cd ros2 && PACKAGES="" ./scripts/test.sh                 # whole workspace
+# Run unit tests (scripts/test.sh; PACKAGES defaults to the whole workspace)
+cd ros2 && make test                                     # whole workspace
 cd ros2 && PACKAGES="mowgli_behavior" ./scripts/test.sh  # one package
 
 # Build firmware (default env Yardforce500 / STM32F103VC)
