@@ -10,6 +10,7 @@
 #include "motor_output_safety.hpp"
 #include "pac5210_drive_request.h"
 #include "actuator_authorization.h"
+#include "emergency_recovery_policy.h"
 
 using mowgli_cmd_vel::SafetyState;
 using mowgli_cmd_vel::apply_safety;
@@ -508,6 +509,104 @@ static void test_configured_mount_maps_accel_and_gyro_basis_vectors()
 #endif
 }
 
+static void test_emergency_recovery_eligibility_rules()
+{
+  EmergencyRecoveryEligibilityInputs base{};
+  base.emergency_latched = 1u;
+  base.onboard_i2c_healthy = 1u;
+  base.blade_target_on = 0u;
+  base.blade_active = 0u;
+  base.blade_rpm = 0u;
+  base.charging = 0u;
+
+  /* Plain latched emergency with no active trigger: use normal reset, not recovery. */
+  TEST_ASSERT_FALSE(emergency_recovery_is_eligible(base));
+
+  /* Single wheel lift (blue or red) is eligible. */
+  auto blue_only = base;
+  blue_only.inputs.wheel_lift_blue = 1u;
+  TEST_ASSERT_TRUE(emergency_recovery_is_eligible(blue_only));
+
+  auto red_only = base;
+  red_only.inputs.wheel_lift_red = 1u;
+  TEST_ASSERT_TRUE(emergency_recovery_is_eligible(red_only));
+
+  /* Mechanical or accelerometer tilt is eligible. */
+  auto mech_tilt = base;
+  mech_tilt.inputs.mechanical_tilt = 1u;
+  TEST_ASSERT_TRUE(emergency_recovery_is_eligible(mech_tilt));
+
+  auto accel_tilt = base;
+  accel_tilt.inputs.accelerometer_tilt = 1u;
+  TEST_ASSERT_TRUE(emergency_recovery_is_eligible(accel_tilt));
+
+  /* Both wheels lifted simultaneously is FORBIDDEN. */
+  auto both_wheels = base;
+  both_wheels.inputs.wheel_lift_blue = 1u;
+  both_wheels.inputs.wheel_lift_red = 1u;
+  TEST_ASSERT_FALSE(emergency_recovery_is_eligible(both_wheels));
+
+  /* Physical STOP button (yellow or white) is FORBIDDEN even with single lift. */
+  auto stop_yellow = blue_only;
+  stop_yellow.inputs.stop_yellow = 1u;
+  TEST_ASSERT_FALSE(emergency_recovery_is_eligible(stop_yellow));
+
+  auto stop_white = mech_tilt;
+  stop_white.inputs.stop_white = 1u;
+  TEST_ASSERT_FALSE(emergency_recovery_is_eligible(stop_white));
+
+  /* Onboard I2C sensor fault is FORBIDDEN. */
+  auto i2c_fault = blue_only;
+  i2c_fault.onboard_i2c_healthy = 0u;
+  TEST_ASSERT_FALSE(emergency_recovery_is_eligible(i2c_fault));
+
+  /* Blade active, commanded ON, or spinning RPM > 0 is FORBIDDEN. */
+  auto blade_cmd = blue_only;
+  blade_cmd.blade_target_on = 1u;
+  TEST_ASSERT_FALSE(emergency_recovery_is_eligible(blade_cmd));
+
+  auto blade_act = blue_only;
+  blade_act.blade_active = 1u;
+  TEST_ASSERT_FALSE(emergency_recovery_is_eligible(blade_act));
+
+  auto blade_rpm = blue_only;
+  blade_rpm.blade_rpm = 120u;
+  TEST_ASSERT_FALSE(emergency_recovery_is_eligible(blade_rpm));
+
+  /* Charging on dock is FORBIDDEN. */
+  auto charging = blue_only;
+  charging.charging = 1u;
+  TEST_ASSERT_FALSE(emergency_recovery_is_eligible(charging));
+}
+
+static void test_emergency_recovery_deadman_and_speed_clamp()
+{
+  TEST_ASSERT_FALSE(emergency_recovery_is_fresh(100u, 100u, 0u, 250u));
+  TEST_ASSERT_TRUE(emergency_recovery_is_fresh(350u, 100u, 1u, 250u));
+  TEST_ASSERT_FALSE(emergency_recovery_is_fresh(351u, 100u, 1u, 250u));
+
+  TEST_ASSERT_FLOAT_WITHIN(1e-6f, 0.15f,
+                           emergency_recovery_clamp_wheel_mps(0.40f, 0.50f));
+  TEST_ASSERT_FLOAT_WITHIN(1e-6f, -0.15f,
+                           emergency_recovery_clamp_wheel_mps(-0.40f, 0.50f));
+  TEST_ASSERT_FLOAT_WITHIN(1e-6f, 0.10f,
+                           emergency_recovery_clamp_wheel_mps(0.40f, 0.10f));
+  TEST_ASSERT_FLOAT_WITHIN(
+      1e-6f, 0.0f,
+      emergency_recovery_clamp_wheel_mps(std::numeric_limits<float>::quiet_NaN(),
+                                         0.50f));
+
+  /* Final PAC5210 gate: recovery allows drive ONLY when link healthy & not inhibited. */
+  TEST_ASSERT_FALSE(pac5210_should_stop_output_with_recovery(
+      true, true, false, true, true, false, true));
+  TEST_ASSERT_TRUE(pac5210_should_stop_output_with_recovery(
+      true, true, true, true, true, false, true));
+  TEST_ASSERT_TRUE(pac5210_should_stop_output_with_recovery(
+      true, true, false, false, true, false, true));
+  TEST_ASSERT_TRUE(pac5210_should_stop_output_with_recovery(
+      true, false, false, true, false, true, false));
+}
+
 int main()
 {
   UNITY_BEGIN();
@@ -534,5 +633,7 @@ int main()
   RUN_TEST(test_imu_mount_rotation_identity_preserves_all_axes);
   RUN_TEST(test_imu_mount_rotation_yaw_180_negates_x_y_only);
   RUN_TEST(test_configured_mount_maps_accel_and_gyro_basis_vectors);
+  RUN_TEST(test_emergency_recovery_eligibility_rules);
+  RUN_TEST(test_emergency_recovery_deadman_and_speed_clamp);
   return UNITY_END();
 }

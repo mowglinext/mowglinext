@@ -46,12 +46,12 @@
 namespace mowgli_hardware
 {
 
-/// The protocol whose odometry layout LlOdometryV8 describes. Kept one version
-/// behind kMowgliProtocolVersion (see docs/UPDATES.md, protocol bump checklist).
+/// The newest protocol whose odometry layout LlOdometryV8 describes (v7/v8).
+/// Protocol v10 left LlOdometry byte-identical to v9 (19 bytes), so v9+ boards
+/// already speak kCurrent while v7/v8 boards still decode via LlOdometryV8.
 static constexpr uint8_t kLegacyOdometryProtocolVersion = 8u;
-static_assert(kLegacyOdometryProtocolVersion + 1u == kMowgliProtocolVersion,
-              "legacy odometry must describe the protocol directly before the current one; "
-              "update LlOdometryV8 (or drop it) when bumping the protocol");
+static_assert(kLegacyOdometryProtocolVersion < kMowgliProtocolVersion,
+              "legacy odometry must describe a protocol older than the current one");
 
 /// The OLDEST protocol that sends the same 17-byte layout. v7 is what v1.5.0
 /// shipped; v8 only added the parameter-log reset packet (0x5B) and left every
