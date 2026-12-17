@@ -51,7 +51,7 @@ export function peerMapPoses(robots: FleetRobotWire[], datum: Datum): PeerMapPos
 }
 
 /**
- * GeoJSON for the display-features source: each peer's URDF silhouette (the
+ * GeoJSON for the live-robots source: each peer's URDF silhouette (the
  * same shape as this robot, in FLEET_PEER_COLOR) and a labelled centre point.
  * Peers run the same software, so our robot geometry stands in for theirs.
  */
