@@ -28,6 +28,36 @@ support still gates the nearby first unit before navigation resumes. The added
 first-entry route needs occupied-start recovery coverage as well as ordinary
 entry tests; component success does not establish full-mission availability.
 
+## Binding rules
+
+> These rules moved here from the root [`CLAUDE.md`](../../../CLAUDE.md), which lists them by number; they bind every change to this area. Change a rule here, in this one place.
+
+<a id="inv-9"></a>
+### Invariant 9 — Emergency auto-reset on dock
+
+**Emergency auto-reset on dock** — When emergency is active and robot is on dock (charging detected), BT auto-sends `ResetEmergency` to firmware. Firmware is sole safety authority and only clears latch if physical trigger is no longer asserted.
+
+<a id="inv-10"></a>
+### Invariant 10 — Undock via Nav2 BackUp
+
+**Undock via Nav2 BackUp behavior** — BackUp (`undock_distance` 1.5 m, `undock_speed` 0.16 m/s — template defaults in `mowgli_robot.yaml`, injected into `behavior_tree_node` and read from the blackboard by `main_tree.xml`) via `behavior_server`, not `opennav_docking` UndockRobot (isDocked() unreliable with GPS drift near the dock). Costmaps are cleared after undock.
+
+<a id="no-start-escape"></a>
+### Start-pose escape (`EscapeStartBlocked`) gates
+
+Do NOT let the start-pose escape (`EscapeStartBlocked`, issue #487, `mowgli_behavior/start_blocked_escape.hpp`) drift from its gates. It is a BT action node, not a hardware_bridge behaviour, precisely because it must stay OVERRIDABLE: it publishes on `/cmd_vel_nav` so collision_monitor still filters it and it rides the LOWEST twist_mux lane. Do NOT move it into the bridge (that layer only ever REDUCES motion — the dig escape of Invariant 16 lives there for the opposite reason), do NOT publish it past collision_monitor, do NOT fire it on anything but `IsCoverageStartBlocked`'s arming token, do NOT drop the verified-blade-off check or either bound, and do NOT replace the last-motion direction with a fixed one — a fixed reverse is correct mid-mow and drives DEEPER right after an undock, which is the reported case.
+
+<a id="no-undock-robot"></a>
+### No opennav_docking `UndockRobot`
+
+Do NOT use opennav_docking UndockRobot — use Nav2 BackUp behavior (isDocked() unreliable with GPS drift)
+
+**Also binding here** (stated in another codemap):
+
+- [Invariant 16 — dig detection, the dig skip zone in `FollowStrip`, `DigObstructionGuard`](mowgli_hardware.md#inv-16)
+- [Dig detector and dig recovery rules](mowgli_hardware.md#no-dig)
+- [Dock body placement — `main_tree.xml` `BackOutOfStation`, `DockRobot` staging](mowgli_map.md#no-dock-body)
+
 ## Where to look
 | Task | Start here |
 |------|------------|

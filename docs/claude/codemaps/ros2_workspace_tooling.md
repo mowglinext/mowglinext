@@ -2,6 +2,12 @@
 
 > Workspace-level tooling around the ROS2 stack: `ros2/Makefile` + `ros2/scripts/` (link / build / test / sim / format / deploy helpers, field-calibration and diagnostic scripts, the config-drift CI gate, the mow-session recorder), the multi-stage production `ros2/Dockerfile` (plus the orphaned `Dockerfile.dev`), the bare-metal `systemd` unit, the Foxglove layout, the two sim E2E harnesses under `ros2/src/`, and the two git submodules (`opennav_coverage`, `universal-gnss`). It owns HOW the workspace is linked, built, imaged and exercised — not the ROS nodes themselves. Index generated 2026-09-03 at f21729e9; regenerate when files are added/removed. Loaded on demand from `ros2/CLAUDE.md`.
 
+## Binding rules
+
+**Also binding here** (stated in another codemap):
+
+- [No upstream `opennav_coverage` — `sync_workspace_packages.sh` links only `opennav_coverage_msgs`](mowgli_coverage.md#no-opennav-server)
+
 ## Where to look
 | Task | Start here |
 |------|------------|

@@ -4,6 +4,35 @@
 > Index generated 2026-09-03 at f21729e9; regenerate when files are added/removed.
 > Loaded on demand from `ros2/CLAUDE.md`.
 
+## Binding rules
+
+> These rules moved here from the root [`CLAUDE.md`](../../../CLAUDE.md), which lists them by number; they bind every change to this area. Change a rule here, in this one place.
+
+<a id="inv-13"></a>
+### Invariant 13 — Docking server cmd_vel through twist_mux
+
+**Docking server cmd_vel** — Remapped to `/cmd_vel_docking` through twist_mux (priority 15).
+
+<a id="no-twist-mux-locks"></a>
+### No `twist_mux` `locks:` without a publisher
+
+Do NOT add a `locks:` block to `twist_mux.yaml` without first wiring a publisher in `hardware_bridge_node`. The earlier `/emergency_stop` lock was listening on a topic no node ever published; the real e-stop path is the `/hardware_bridge/emergency_stop` service which sets the firmware latch.
+
+<a id="no-odom-topic-default"></a>
+### `controller_server.odom_topic` must be set
+
+Do NOT leave `controller_server.odom_topic` unset — Nav2 defaults it to `"odom"`, which **nothing publishes** on this robot, so MPPI/RPP/FTC get ZERO velocity feedback (MPPI circles on tight coverage; RPP's velocity-scaled lookahead collapses → transit weaving). Point it at a published source: `/wheel_odom` (carries vx + angular.z) is the live choice. `/odometry/filtered` is also usable — `fusion_graph` always sets `twist.twist.angular.z` to the bias-corrected gyro yaw rate (`fusion_graph_node_publish.cpp`); leaving it 0 is what made that topic unusable as a feedback source in the first place, and there is no flag that reverts to 0. **Guarded by `test_nav2_params.py::test_controller_server_odom_topic_is_not_default`** (and `…::test_docking_server_odom_topic_is_not_default` for `docking_server.controller.odom_topic`) — both assert the key is set and never `"odom"` in BOTH merged variants.
+
+**Also binding here** (stated in another codemap):
+
+- [Invariant 5 — obstacle handling and the `keepout_filter` costmap order](mowgli_nav2_plugins.md#inv-5)
+- [Invariant 8 — Nav2 base + overlay params, controller slots](mowgli_nav2_plugins.md#inv-8)
+- [No RPP or MPPI for coverage](mowgli_nav2_plugins.md#no-rpp-mppi-coverage)
+- [No `use_footprint_clearance: false` line model](mowgli_nav2_plugins.md#no-line-model)
+- [FTC obstacle detection reads the local costmap only](mowgli_nav2_plugins.md#no-global-detection)
+- [No `StoppedGoalChecker` for coverage](mowgli_nav2_plugins.md#no-stopped-checker)
+- [Dock body placement — `robot_config_util.dock_body_extents`, `dock_no_pivot_distance_m`](mowgli_map.md#no-dock-body)
+
 ## Where to look
 
 | Task | Start here |

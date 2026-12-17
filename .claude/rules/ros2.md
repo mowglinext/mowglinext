@@ -1,3 +1,8 @@
+---
+paths:
+  - "ros2/**"
+---
+
 # ROS2 Project Rules
 
 > These rules are specific to the MowgliNext ROS2 stack. They extend the common rules with ROS2/robotics conventions.
