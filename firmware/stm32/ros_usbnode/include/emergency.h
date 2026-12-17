@@ -10,6 +10,10 @@ extern "C" {
 uint8_t Emergency_State(void);
 void Emergency_SetState(uint8_t new_emergency_state);
 void Emergency_OnboardSensorFault(void);
+/* Firmware-authoritative final gate for slow, blade-off remote recovery drive
+ * during an eligible emergency (single wheel lift or tilt). Implemented in
+ * cpp_main.cpp where both emergency sensors and recovery dead-man state live. */
+uint8_t Emergency_RecoveryOutputAuthorized(void);
 int Emergency_Tilt(void);
 int Emergency_StopButtonYellow(void);
 int Emergency_StopButtonWhite(void);

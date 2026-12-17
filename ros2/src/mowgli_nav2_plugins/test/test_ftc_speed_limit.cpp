@@ -584,7 +584,8 @@ protected:
                                         {"obstacle_reverse_enabled", true},
                                         {"obstacle_reverse_speed_mps", 0.15},
                                         {"obstacle_reverse_max_dist_m", 0.30},
-                                        {"turn_fallback_enabled", false}})
+                                        {"turn_fallback_enabled", false},
+                                        {"contour_bypass_enabled", false}})
     {
       node_->declare_parameter(std::string(kPlugin) + "." + parameter.get_name(),
                                parameter.get_parameter_value());
@@ -1303,6 +1304,9 @@ protected:
 
 // A resumed FOLLOWING state can leave the stop point beside the body. The
 // ordinary driving floor must not sustain an orbit outside the arrival radius.
+// Since 2026-11-13 a corner ABEAM within pivot_arrival_lateral_tolerance_m is
+// an arrival (field: the robot stalled 10 s 4-7 cm beside the corner and FTC
+// aborted); the 2 cm disc only governs a corner ahead.
 TEST_P(FtcPivotArrival, AsideCornerConvergesWithoutDrivingFloorOrbit)
 {
   SetParameter("goal_timeout", 12.0);
@@ -1325,7 +1329,7 @@ TEST_P(FtcPivotArrival, AsideCornerConvergesWithoutDrivingFloorOrbit)
     EXPECT_LE(command.linear.x, .3);
     if (Access::State(controller_) == 5)
     {
-      EXPECT_LE(std::hypot(x_ - 1, y_), .02);
+      EXPECT_LE(std::hypot(x_ - 1, y_), .08);
       pivoted = true;
     }
     if (pivoted && Access::State(controller_) == 1 && Access::Index(controller_) > 20)
@@ -2282,6 +2286,43 @@ TEST_P(FtcPivotArrival, TranslationSettlingRetainsPivotDeadline)
   }
   Command();
   EXPECT_THROW(Command(), nav2_core::ControllerException);
+}
+
+TEST_P(FtcPivotArrival, OneTickOdometryNoiseDoesNotStutterASettledPivot)
+{
+  // Field 2026-11-09: an in-place pivot reads +-0.027 m/s on the wheel odometry
+  // (one tick of difference between the wheels). Every such sample used to zero
+  // the rotation command; 6 of 13 pivots then hit the 10 s timeout.
+  controller_.newPathReceived(CornerPlan());
+  bool pivoted = false;
+  for (int i = 0; i < 300; ++i)
+  {
+    const auto command = Command();
+    if (Access::State(controller_) == 5)
+    {
+      pivoted = true;
+      break;
+    }
+    Advance(command, GetParam());
+  }
+  ASSERT_TRUE(pivoted);
+  v_ = 0;
+  Command();  // translation observed settled in this PIVOT
+  for (int i = 0; i < 4; ++i)
+  {
+    v_ = (i % 2 == 0) ? .027 : -.027;
+    const auto command = Command();
+    if (Access::State(controller_) != 5)
+      break;  // the turn may already be complete
+    EXPECT_NE(command.angular.z, 0) << "tick " << i;
+  }
+  // Real translation after the settle still inhibits the rotation.
+  if (Access::State(controller_) == 5)
+  {
+    v_ = .15;
+    const auto command = Command();
+    EXPECT_DOUBLE_EQ(command.angular.z, 0);
+  }
 }
 
 TEST_P(FtcPivotArrival, ObstacleOverlayRetainsArrivalAndSettling)

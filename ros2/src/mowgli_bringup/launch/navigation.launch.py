@@ -435,6 +435,7 @@ def generate_launch_description() -> LaunchDescription:
     # (normally the mowgli_robot.yaml template supplies it — default 30.0, see
     # #396). Kept equal to that default so the effective timeout is one number.
     progress_timeout_sec = 30.0
+    transit_planning_timeout_sec = 8.0
     # num_headland_passes: 0 = auto (ceil(headland_width / tool_width)),
     # >0 forces exactly that many concentric perimeter rings, <0 = NONE (no
     # perimeter rings at all — the serpentine swaths mow to the boundary, #429).
@@ -616,6 +617,8 @@ def generate_launch_description() -> LaunchDescription:
         # forced the gate BELOW FTC's 0.50 m park distance and caused the stall).
         progress_timeout_sec = float(
             rt_rp.get("progress_timeout_sec", progress_timeout_sec))
+        transit_planning_timeout_sec = float(
+            rt_rp.get("transit_planning_timeout_sec", transit_planning_timeout_sec))
         dock_pose_yaw_sigma_rad = float(rt_rp.get(
             "dock_pose_yaw_sigma_rad", dock_pose_yaw_sigma_rad))
         enable_mag_cal = bool(rt_rp.get("enable_mag_cal", enable_mag_cal))
@@ -1019,9 +1022,12 @@ def generate_launch_description() -> LaunchDescription:
                     f"[{rear:.3f}, {-half:.3f}], [{rear:.3f}, {half:.3f}]]")
 
         if "PolygonStopNarrow" in cm_params:
-            # Band from just behind the front edge to 0.12 m ahead of it.
+            # Band from just behind the front edge to 0.05 m ahead of it
+            # (was 0.12 until 2026-11-13: swept over the approach horizon it
+            # reached ~0.36 m past the nose and held the robot beside the dock
+            # and the hedge where FTC's own footprint check found clearance).
             cm_params["PolygonStopNarrow"]["points"] = _poly(
-                fp_f + 0.12, fp_f - 0.02, fp_hw)
+                fp_f + 0.05, fp_f - 0.02, fp_hw)
         if "PolygonStop" in cm_params:
             # Whole body plus 0.05 m fore and aft.
             cm_params["PolygonStop"]["points"] = _poly(
@@ -1068,6 +1074,18 @@ def generate_launch_description() -> LaunchDescription:
         # achieve required_movement_radius before declaring no-progress.
         pc = cs_params.setdefault("progress_checker", {})
         pc["movement_time_allowance"] = progress_timeout_sec
+
+        # Global transit planner timeout (AuthorizedTransitPlanner / BoundaryRecovery):
+        # clamped to [1.0, 60.0] s so an operator override can raise the 8.0 s
+        # budget on multi-zone gardens without starving A* or hanging indefinitely.
+        clamped_planning_timeout = min(
+            60.0, max(1.0, transit_planning_timeout_sec))
+        ps_params = (doc.setdefault("planner_server", {})
+                        .setdefault("ros__parameters", {}))
+        grid_based = ps_params.setdefault("GridBased", {})
+        grid_based["max_planning_time"] = clamped_planning_timeout
+        if "BoundaryRecovery" in ps_params:
+            ps_params["BoundaryRecovery"]["max_planning_time"] = clamped_planning_timeout
 
         # coverage_server (mowgli_coverage / Fields2Cover v3): the F2C
         # operation_width is the swath SPACING (Robot::setCovWidth). It must not
@@ -1510,6 +1528,11 @@ def generate_launch_description() -> LaunchDescription:
              "dock_pose_x": dock_pose_x,
              "dock_pose_y": dock_pose_y,
              "dock_pose_yaw": dock_pose_yaw,
+             # The same forward shift _inject_dock_pose_and_speeds adds to
+             # home_dock.pose: SimpleChargingDock stops docking_threshold short
+             # of the DETECTED pose, so without it the robot stopped short of
+             # the contacts (field 2026-11-11, issues #515/#661).
+             "approach_overshoot_m": float(dock_approach_overshoot),
              # MUST match docking_server.fixed_frame / .base_frame so the
              # detection lands in the frame getRefinedPose() expects (and skips
              # its internal TF) and isDocked() compares the right frames.

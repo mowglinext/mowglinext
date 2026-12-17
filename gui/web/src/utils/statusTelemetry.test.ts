@@ -9,6 +9,8 @@ import {
 const emergency: Required<Emergency> = {
     stamp: {sec: 12, nanosec: 5}, active_emergency: false, latched_emergency: true,
     lift_warning: false, lift_duration_sec: 0, reason: 'STOP',
+    tilt_active: false, both_wheels_lifted: false, sensor_fault: false,
+    recovery_eligible: false, recovery_active: false,
 };
 const highLevel: Required<HighLevelStatus> = {
     state: 2, state_name: 'PLANNING', sub_state_name: '', current_area: -1,
