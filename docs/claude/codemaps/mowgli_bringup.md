@@ -48,7 +48,7 @@
 | **`config/`** | | |
 | `config/mowgli_robot.yaml` | 739 | TEMPLATE of every robot-param default (Invariant 15); installed sparse twin is `install/config/mowgli/mowgli_robot.yaml` |
 | `config/backends/<backend>.yaml` | — | per-`HARDWARE_BACKEND` DEFAULT overrides (only `openmower.yaml` today), layered template ← backend ← installed by `robot_config_util.load_robot_config`; never adds keys (`test_robot_config_util.py`); mirrored into the GUI by `gui/cmd/gen-backend-defaults` |
-| `config/nav2_params_base.yaml` | ~1.2k | Shared Nav2 base: bt_navigator, controller_server (FollowPath RPP / FollowCoveragePath FTC / goal+progress checkers), planner, smoother, behavior_server, costmaps, docking_server, collision_monitor I/O, coverage_server |
+| `config/nav2_params_base.yaml` | ~1.2k | Shared Nav2 base: bt_navigator, controller_server (FollowPath RPP / FollowCoveragePath FTC / goal+progress checkers), planner, behavior_server, costmaps, docking_server, collision_monitor I/O, coverage_server |
 | `config/nav2_params_lidar.yaml` | 284 | Overlay: `/scan_costmap` obstacle layers, `/scan_collision` collision_monitor polygons, `FollowPath.use_collision_detection: true` |
 | `config/nav2_params_no_lidar.yaml` | 80 | Overlay: `/no_lidar_static_map` static layers, FTC obstacle flags off, monitor pass-through, planner `costmap_update_timeout: 5.0` |
 | `config/twist_mux.yaml` | 53 | 5 lanes, `use_stamped: true`, deliberately no `locks:` |
@@ -92,7 +92,7 @@
 | `costmap_scan_filter` | mowgli_localization/`costmap_scan_filter_node` | `navigation.launch.py` L1203 | `use_lidar`; `/scan_deskewed`→`/scan_costmap` (+`/scan_collision`, node default); `lidar_height_m`=`lidar_z`, `lidar_mount_yaw`=`lidar_yaw−imu_yaw` |
 | `gps_dock_detection` | mowgli_localization/`gps_dock_detection_node` | `navigation.launch.py` L1259 | `use_gps_dock_detection`; publishes `/detected_dock_pose` in `odom` |
 | `wait_for_map_odom_tf` | ExecuteProcess `wait_for_tf.py` | `navigation.launch.py` L992 | Nav2 group starts `OnProcessExit` (L1029) — also on exit code 1 |
-| `controller_server`, `smoother_server`, `planner_server`, `behavior_server`, `bt_navigator`, `waypoint_follower`, `collision_monitor`, `docking_server` (opennav_docking), `coverage_server` (mowgli_coverage/`mowgli_coverage`), `lifecycle_manager_navigation` | Nav2 | `nav2_navigation_launch.py` L131–256 via `navigation.launch.py` L1013 | all lifecycle-managed, `use_composition: False`, `respawn` off; controller/behavior `cmd_vel`→`cmd_vel_nav`, docking `cmd_vel`→`cmd_vel_docking` |
+| `controller_server`, `planner_server`, `behavior_server`, `bt_navigator`, `collision_monitor`, `docking_server` (opennav_docking), `coverage_server` (mowgli_coverage/`mowgli_coverage`), `lifecycle_manager_navigation` | Nav2 | `nav2_navigation_launch.py` L131–256 via `navigation.launch.py` L1013 | all lifecycle-managed, `use_composition: False`, `respawn` off; controller/behavior `cmd_vel`→`cmd_vel_nav`, docking `cmd_vel`→`cmd_vel_docking` |
 | `empty_static_map_pub` | mowgli_bringup/`empty_static_map_pub.py` | `navigation.launch.py` L1040 | `UnlessCondition(use_lidar)` |
 | `behavior_tree_node` | mowgli_behavior | `full_system.launch.py` L216; sim L190 | `behavior_tree.yaml` + ~35 injected keys (sim injects none) |
 | `map_server_node` | mowgli_map | `full_system.launch.py` L366; sim L204 | `map_server.yaml` + dock/geometry/datum injection; sim adds polygon `main_mow` |

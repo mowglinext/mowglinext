@@ -116,8 +116,8 @@ private:
 /// PAUSEs or RESUMEs the Nav2 lifecycle stack via
 /// /lifecycle_manager_navigation/manage_nodes, to drop idle CPU/thermal
 /// load while the robot sits docked. The whole Nav2 navigation group
-/// (controller/planner/smoother/behaviors/bt_navigator/waypoint/docking/
-/// coverage/collision_monitor) is otherwise kept fully active and looping
+/// (controller/planner/behaviors/bt_navigator/docking/coverage/
+/// collision_monitor) is otherwise kept fully active and looping
 /// its costmaps even while parked — on the Pi 4 that is the dominant idle
 /// thermal cost (triaged 2026-06-16).
 ///
