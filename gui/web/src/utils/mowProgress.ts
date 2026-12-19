@@ -1,5 +1,5 @@
 import {OccupancyGrid} from "../types/ros.ts";
-import {RasterizedGrid, Rgba, rasterizeOccupancyGrid} from "./occupancyGrid.ts";
+import {GridGeometry, RasterizedGrid, Rgba, drawOccupancyGrid, rasterizeOccupancyGrid} from "./occupancyGrid.ts";
 
 export type RasterizedMowProgress = RasterizedGrid;
 
@@ -18,4 +18,9 @@ export function mowProgressPaint(value: number): Rgba | null {
  */
 export function rasterizeMowProgress(grid: OccupancyGrid): RasterizedMowProgress | null {
     return rasterizeOccupancyGrid(grid, mowProgressPaint);
+}
+
+/** Paint the mow-progress overlay into the map page's canvas source. */
+export function drawMowProgress(canvas: HTMLCanvasElement, grid: OccupancyGrid): GridGeometry | null {
+    return drawOccupancyGrid(canvas, grid, mowProgressPaint);
 }
