@@ -444,6 +444,49 @@ func compactMultiplexNumbers(value any) any {
 	return value
 }
 
+// encodeMultiplexFrame re-encodes one upstream message as a MessagePack
+// multiplex frame. `data` is the per-message snake_case JSON produced
+// upstream; it is decoded to a generic value and msgpack-encoded as
+// {topic, data:obj[, seq]} so the browser does ONE fast msgpack decode instead
+// of JSON.parse(envelope) → atob → JSON.parse(payload) on the main thread.
+// Field names (snake_case) are preserved, so the frontend TS interfaces are
+// unchanged. seq is set (one value) only on the full frames of a delta
+// subscription; parsed is the already decoded grid of such a frame.
+func encodeMultiplexFrame(topic string, data []byte, parsed *parsedGrid, seq ...uint64) ([]byte, error) {
+	var obj any
+	var err error
+	if parsed != nil {
+		obj, err = parsed.object()
+	} else {
+		obj, err = multiplexObject(topic, data)
+	}
+	if err != nil {
+		return nil, err
+	}
+	// Generic JSON numbers arrive as float64. Parsed grid cells are already
+	// compact arrays. Only compact browser Number values: MessagePack
+	// int64/uint64 decode as BigInt in msgpackr. Keep the compact plan's
+	// coordinate array as MessagePack float32 (generic JSON decoding otherwise
+	// widens every number to float64).
+	if topic == "path" {
+		compactCoveragePreview(obj)
+	}
+	var payload bytes.Buffer
+	encoder := msgpack.NewEncoder(&payload)
+	encoder.UseCompactInts(true)
+	frame := map[string]interface{}{
+		"topic": topic,
+		"data":  compactMultiplexNumbers(obj),
+	}
+	if len(seq) > 0 {
+		frame["seq"] = seq[0]
+	}
+	if err := encoder.Encode(frame); err != nil {
+		return nil, err
+	}
+	return payload.Bytes(), nil
+}
+
 // MultiplexRoute multiplexes any number of topic subscriptions over one
 // WebSocket so a single browser tab does not need ~25 simultaneous TCP
 // connections. Wire format:
@@ -483,61 +526,45 @@ func MultiplexRoute(group *gin.RouterGroup, provider types.IRosProvider) {
 		state := map[string]*subState{}
 
 		var writeMu sync.Mutex
-		// seq is set (one value) only on the full frames of a delta subscription.
-		writeParsedFrame := func(topic string, data []byte, parsed *parsedGrid, seq ...uint64) {
-			// Re-encode the frame as MessagePack and send it as a BINARY frame.
-			// `data` is the per-message snake_case JSON produced upstream; we
-			// decode it to a generic value and msgpack-encode {topic, data:obj}
-			// so the browser does ONE fast msgpack decode instead of
-			// JSON.parse(envelope) → atob → JSON.parse(payload) on the main
-			// thread. Field names (snake_case) are preserved, so the frontend
-			// TS interfaces are unchanged. The JSON→obj cost moves to Go (fast,
-			// off the browser's single thread).
-			var obj any
-			var err error
-			if parsed != nil {
-				obj, err = parsed.object()
-			} else {
-				obj, err = multiplexObject(topic, data)
-			}
-			if err != nil {
-				return
-			}
-			// Generic JSON numbers arrive as float64. Parsed grid cells are
-			// already compact arrays. Only compact browser Number values:
-			// MessagePack int64/uint64 decode as BigInt in msgpackr.
-			// Keep the compact plan's coordinate array as MessagePack float32
-			// (generic JSON decoding otherwise widens every number to float64).
-			if topic == "path" {
-				compactCoveragePreview(obj)
-			}
-			var payload bytes.Buffer
-			encoder := msgpack.NewEncoder(&payload)
-			encoder.UseCompactInts(true)
-			frame := map[string]interface{}{
-				"topic": topic,
-				"data":  compactMultiplexNumbers(obj),
-			}
-			if len(seq) > 0 {
-				frame["seq"] = seq[0]
-			}
-			err = encoder.Encode(frame)
-			if err != nil {
-				return
-			}
+		// send writes one encoded frame. Bound every write: a frozen browser
+		// tab must NOT block this goroutine indefinitely, because all topics
+		// share one conn + one writeMu — one stuck write would otherwise freeze
+		// every subscription on this tab (the "stale components" symptom). On
+		// timeout/error, close the conn so the read loop unblocks and the
+		// deferred cleanup releases all subscriptions.
+		send := func(topic string, size int, write func() error) {
 			writeMu.Lock()
 			defer writeMu.Unlock()
-			// Bound every write: a frozen browser tab must NOT block this
-			// goroutine indefinitely, because all topics share one conn + one
-			// writeMu — one stuck write would otherwise freeze every
-			// subscription on this tab (the "stale components" symptom). On
-			// timeout/error, close the conn so the read loop unblocks and the
-			// deferred cleanup releases all subscriptions.
 			_ = conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
-			conn.EnableWriteCompression(compressFrame(topic, payload.Len()))
-			if err := conn.WriteMessage(websocket.BinaryMessage, payload.Bytes()); err != nil {
+			conn.EnableWriteCompression(compressFrame(topic, size))
+			if err := write(); err != nil {
 				_ = conn.Close()
 			}
+		}
+
+		// seq is set (one value) only on the full frames of a delta subscription.
+		writeParsedFrame := func(topic string, data []byte, parsed *parsedGrid, seq ...uint64) {
+			payload, err := encodeMultiplexFrame(topic, data, parsed, seq...)
+			if err != nil {
+				return
+			}
+			send(topic, len(payload), func() error { return conn.WriteMessage(websocket.BinaryMessage, payload) })
+		}
+
+		// writeSharedFrame sends an upstream message as it is: every client of
+		// the topic gets the same encoded, and when negotiated deflated, frame
+		// (multiplex_shared.go). A topic only this connection holds is encoded
+		// directly, without a PreparedMessage nobody else would reuse.
+		writeSharedFrame := func(topic string, data []byte) {
+			if !sharedFrames.shared(topic) {
+				writeParsedFrame(topic, data, nil)
+				return
+			}
+			frame, err := sharedMultiplexFrame(topic, data)
+			if err != nil {
+				return
+			}
+			send(topic, frame.size, func() error { return conn.WritePreparedMessage(frame.msg) })
 		}
 
 		writeFrame := func(topic string, data []byte, seq ...uint64) {
@@ -564,12 +591,7 @@ func MultiplexRoute(group *gin.RouterGroup, provider types.IRosProvider) {
 			}); err != nil {
 				return
 			}
-			writeMu.Lock()
-			defer writeMu.Unlock()
-			_ = conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
-			if err := conn.WriteMessage(websocket.BinaryMessage, payload.Bytes()); err != nil {
-				_ = conn.Close()
-			}
+			send(topic, payload.Len(), func() error { return conn.WriteMessage(websocket.BinaryMessage, payload.Bytes()) })
 		}
 
 		// sendGrid sends one grid message of a delta subscription as a patch or in full.
@@ -599,7 +621,7 @@ func MultiplexRoute(group *gin.RouterGroup, provider types.IRosProvider) {
 			id := uuid.Generate().String()
 			sub := &subState{id: id}
 			if delta && gridDeltaTopics[topic] {
-				sub.delta = &gridDelta{}
+				sub.delta = &gridDelta{topic: topic}
 			}
 			if topic == "diagnostics" {
 				sub.diagnostics = newDiagnosticsRateGate(diagnosticsBrowserInterval, func(frame []byte) {
@@ -608,6 +630,7 @@ func MultiplexRoute(group *gin.RouterGroup, provider types.IRosProvider) {
 			}
 			state[topic] = sub
 			stateMu.Unlock()
+			acquireSharedTopic(topic)
 
 			// Throttling is enforced inside the RosSubscriber (coalescing,
 			// non-blocking) — NOT with a time.Sleep here, which used to block
@@ -621,13 +644,14 @@ func MultiplexRoute(group *gin.RouterGroup, provider types.IRosProvider) {
 					sub.diagnostics.deliver(msg)
 					return
 				}
-				writeFrame(topic, msg)
+				writeSharedFrame(topic, msg)
 			})
 			if err != nil {
 				log.Printf("MultiplexRoute: subscribe %s: %v", topic, err)
 				stateMu.Lock()
 				delete(state, topic)
 				stateMu.Unlock()
+				releaseSharedTopic(topic)
 				if sub.diagnostics != nil {
 					sub.diagnostics.close()
 				}
@@ -641,6 +665,7 @@ func MultiplexRoute(group *gin.RouterGroup, provider types.IRosProvider) {
 			stateMu.Unlock()
 			if ok {
 				provider.UnSubscribe(topic, s.id)
+				releaseSharedTopic(topic)
 				if s.diagnostics != nil {
 					s.diagnostics.close()
 				}
@@ -664,6 +689,7 @@ func MultiplexRoute(group *gin.RouterGroup, provider types.IRosProvider) {
 			stateMu.Unlock()
 			for _, s := range snapshot {
 				provider.UnSubscribe(s.topic, s.sub.id)
+				releaseSharedTopic(s.topic)
 				if s.sub.diagnostics != nil {
 					s.sub.diagnostics.close()
 				}
