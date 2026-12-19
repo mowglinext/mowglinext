@@ -203,14 +203,14 @@ REP-105 chain: `map → odom → base_footprint → base_link → sensors`. The 
 | `map` | — (root) | — | — |
 | `odom` | `map` | `fusion_graph_node` · `fusion_graph/src/fusion_graph_node_publish.cpp:275` (inline) and `:390` (TF thread) | dynamic |
 | `base_footprint` | `odom` | `fusion_graph_node` · `fusion_graph_node_publish.cpp:93` (inline, `primary_mode_` only) and `:373` (TF thread) | dynamic |
-| `base_link` | `base_footprint` | `robot_state_publisher` (URDF joint `base_footprint_to_base_link`, `mowgli_bringup/urdf/mowgli.urdf.xacro:142`) | static |
-| `blade_link` | `base_link` | `robot_state_publisher` (`mowgli.urdf.xacro:293`) | static |
-| `imu_link` | `base_link` | `robot_state_publisher` (`mowgli.urdf.xacro:327`) | static |
-| `gps_link` | `base_link` | `robot_state_publisher` (`mowgli.urdf.xacro:361`) | static |
-| `lidar_link` | `base_link` | `robot_state_publisher` (`mowgli.urdf.xacro:394`) | static |
-| `gps` | `gps_link` | `static_transform_publisher` `static_gps_link_to_gps_alias` · `mowgli_bringup/launch/navigation.launch.py:1055` | static (identity alias for third-party tools) |
+| `base_link` | `base_footprint` | `robot_state_publisher` (URDF joint `base_footprint_to_base_link`, `mowgli_bringup/urdf/mowgli.urdf.xacro:170`) | static |
+| `blade_link` | `base_link` | `robot_state_publisher` (`mowgli.urdf.xacro:321`) | static |
+| `imu_link` | `base_link` | `robot_state_publisher` (`mowgli.urdf.xacro:355`) | static |
+| `gps_link` | `base_link` | `robot_state_publisher` (`mowgli.urdf.xacro:389`) | static |
+| `lidar_link` | `base_link` | `robot_state_publisher` (`mowgli.urdf.xacro:433`) | static |
+| `gps` | `gps_link` | `robot_state_publisher` (URDF fixed joint `gps_alias_joint`, `mowgli.urdf.xacro:400`; sim: `mowgli_webots.urdf`) | static (identity alias for third-party tools) |
 
-`left_wheel_link` / `right_wheel_link` / `front_{left,right}_caster_link` are **continuous** joints in the URDF (`mowgli.urdf.xacro:199,250`) and no `joint_state_publisher` is launched, so they never appear in TF.
+`left_wheel_link` / `right_wheel_link` / `front_{left,right}_caster_link` are **continuous** joints in the URDF (`mowgli.urdf.xacro:227,278`) and no `joint_state_publisher` is launched, so they never appear in TF.
 
 **Sole-ownership rule (Inv 2).** Only `fusion_graph_node` may broadcast `map→odom` or `odom→base_footprint`. `wheel_odometry_node` is the one other node that *can* (`mowgli_localization/src/wheel_odometry_node.cpp:96,252`) but its `publish_tf` defaults to `false` and the shipped config pins it there. `ros2/src/mowgli_bringup/test/test_tf_ownership.py` fails the build if any other file constructs a `tf2_ros::TransformBroadcaster`. All Nav2 nodes use `base_footprint` as `robot_base_frame`; `base_link` sits at the rear wheel axis (OpenMower convention — do not move it).
 

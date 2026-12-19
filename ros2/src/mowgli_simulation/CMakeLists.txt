@@ -126,6 +126,9 @@ if(BUILD_TESTING)
   ament_add_pytest_test(test_cutting_tool_frame
     test/test_cutting_tool_frame.py
   )
+  ament_add_pytest_test(test_sim_gps_alias_frame
+    test/test_sim_gps_alias_frame.py
+  )
   ament_add_pytest_test(test_sim_navsat_rtk_fix
     test/test_sim_navsat_rtk_fix.py
   )

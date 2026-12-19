@@ -167,7 +167,7 @@ No actions are defined in this package.
 - `map→odom` and `odom→base_footprint`: `fusion_graph_node` only (CLAUDE.md Invariant 2); `diffdrive_controller` has `enable_odom_tf: false` (`ros2_control.yaml:46`).
 - `base_footprint→base_link`: fixed, z = 0.093 (`mowgli_webots.urdf:67–73`, base_link at the rear axle).
 - `base_link→left_wheel` / `right_wheel`: continuous joints `left_wheel_motor` / `right_wheel_motor` at y = ±0.1625 (`:90–124`), animated from `/joint_states`.
-- `base_link→lidar_link` (0, 0.024, 0.390, yaw 3.1408 — composes with `mowgli_garden.wbt:106` to net 0) `:128–141`; `base_link→imu_link` (0.18, 0, 0.095) `:144–149`; `base_link→gps_link` (0.30, 0, 0.19) `:152–158`.
+- `base_link→lidar_link` (0, 0.024, 0.390, yaw 3.1408 — composes with `mowgli_garden.wbt:106` to net 0) `:128–141`; `base_link→imu_link` (0.18, 0, 0.095) `:144–149`; `base_link→gps_link` (0.30, 0, 0.19) `:163–169`; `gps_link→gps` identity alias `gps_alias_joint` `:172–179`, the same joint as `mowgli.urdf.xacro` (pinned by `test/test_sim_gps_alias_frame.py`).
 - Webots side: sensors sit in the PROTO `extensionSlot`, lifted +0.283 m (`MowgliMower.proto:137–140`); wheel-bottom is z = 0 in the robot frame so the world instance is at `translation 0 0 0` (`mowgli_garden.wbt:72`).
 
 ## Build, test, run

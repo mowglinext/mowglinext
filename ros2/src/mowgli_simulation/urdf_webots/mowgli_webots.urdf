@@ -169,6 +169,15 @@
     <origin xyz="0.30 0 0.19" rpy="0 0 0"/>
   </joint>
 
+  <!-- Identity alias gps_link -> gps, the same fixed joint as
+       mowgli_bringup/urdf/mowgli.urdf.xacro. -->
+  <link name="gps"/>
+  <joint name="gps_alias_joint" type="fixed">
+    <parent link="gps_link"/>
+    <child  link="gps"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+
   <!-- ── Webots device + plugin wiring ─────────────────────────────── -->
   <webots>
     <device reference="lidar" type="Lidar">
