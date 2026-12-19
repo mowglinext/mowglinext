@@ -7,14 +7,13 @@ export type CellPaint = (value: number) => Rgba | null;
 
 export interface PaintedGrid {
     /** RGBA pixels, canvas row order (row 0 = top = max map Y). */
-    pixels: Uint8ClampedArray;
+    pixels: Uint8ClampedArray<ArrayBuffer>;
     width: number;
     height: number;
 }
 
-export interface RasterizedGrid {
-    /** PNG data URL of the overlay (transparent where paint returned null). */
-    dataUrl: string;
+/** Where a painted grid sits in the map frame. */
+export interface GridGeometry {
     /** Cells along the map X axis. */
     width: number;
     /** Cells along the map Y axis. */
@@ -25,6 +24,11 @@ export interface RasterizedGrid {
     originX: number;
     /** Map-frame Y of grid row 0 (min Y). */
     originY: number;
+}
+
+export interface RasterizedGrid extends GridGeometry {
+    /** PNG data URL of the overlay (transparent where paint returned null). */
+    dataUrl: string;
 }
 
 /**
@@ -55,32 +59,38 @@ export function paintOccupancyGrid(grid: OccupancyGrid, paint: CellPaint): Paint
 }
 
 /**
- * Rasterize an OccupancyGrid to a PNG data URL through a 2D canvas. Callers own
- * placement: MapPage maps the returned geometry to Mapbox lon/lat corners, the
- * dashboard mini-map maps it into its normalised 0..1 space. Returns null for
- * a degenerate grid or when a 2D canvas context is unavailable.
+ * Paint an OccupancyGrid into a canvas the caller keeps (resized to the grid).
+ * Returns the grid's geometry, or null for a degenerate grid or when a 2D
+ * canvas context is unavailable; the canvas is then left untouched.
  */
-export function rasterizeOccupancyGrid(grid: OccupancyGrid, paint: CellPaint): RasterizedGrid | null {
+export function drawOccupancyGrid(canvas: HTMLCanvasElement, grid: OccupancyGrid, paint: CellPaint): GridGeometry | null {
     const painted = paintOccupancyGrid(grid, paint);
     if (!painted || !grid.info) return null;
     const {width, height} = painted;
-    const info = grid.info;
-
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
     const ctx = canvas.getContext("2d");
     if (!ctx) return null;
-    const imageData = ctx.createImageData(width, height);
-    imageData.data.set(painted.pixels);
-    ctx.putImageData(imageData, 0, 0);
-
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
+    ctx.putImageData(new ImageData(painted.pixels, width, height), 0, 0);
+    const info = grid.info;
     return {
-        dataUrl: canvas.toDataURL(),
         width,
         height,
         resolution: info.resolution ?? 0.1,
         originX: info.origin?.position?.x ?? 0,
         originY: info.origin?.position?.y ?? 0,
     };
+}
+
+/**
+ * Rasterize an OccupancyGrid to a PNG data URL through a 2D canvas. The
+ * dashboard mini-map maps the returned geometry into its normalised 0..1
+ * space. Returns null for a degenerate grid or when a 2D canvas context is
+ * unavailable. The map page paints into a canvas source instead
+ * (drawOccupancyGrid): no PNG encode and decode per grid.
+ */
+export function rasterizeOccupancyGrid(grid: OccupancyGrid, paint: CellPaint): RasterizedGrid | null {
+    const canvas = document.createElement("canvas");
+    const geometry = drawOccupancyGrid(canvas, grid, paint);
+    return geometry ? {dataUrl: canvas.toDataURL(), ...geometry} : null;
 }

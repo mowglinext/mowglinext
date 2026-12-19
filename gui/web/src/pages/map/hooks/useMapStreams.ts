@@ -17,8 +17,8 @@ import {
     PathFeature,
 } from "../../../types/map.ts";
 import { transpose } from "../../../utils/map.tsx";
-import { rasterizeMowProgress } from "../../../utils/mowProgress.ts";
-import { rasterizeLidarMap } from "../../../utils/lidarMap.ts";
+import { drawMowProgress } from "../../../utils/mowProgress.ts";
+import { drawLidarMap } from "../../../utils/lidarMap.ts";
 import { GridImage, useGridImageStream } from "./useGridImageStream.ts";
 import {createLivePoseStore, type LivePose} from "../livePose.ts";
 import {useLatestThrottle} from "./useLatestThrottle.ts";
@@ -155,8 +155,8 @@ export function useMapStreams({
 
     // Mow-progress overlay and the LiDAR anchor map are both OccupancyGrids
     // rasterized off the message handler (see useGridImageStream).
-    const mowProgress = useGridImageStream(rasterizeMowProgress, offsetX, offsetY, datum);
-    const lidarMap = useGridImageStream(rasterizeLidarMap, offsetX, offsetY, datum);
+    const mowProgress = useGridImageStream(drawMowProgress, offsetX, offsetY, datum);
+    const lidarMap = useGridImageStream(drawLidarMap, offsetX, offsetY, datum);
     const lidarRender = useLatestThrottle<LidarRenderFrame>(({scan, pose}) => {
         if (!scan.ranges) return;
 

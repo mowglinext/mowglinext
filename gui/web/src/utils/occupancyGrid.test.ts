@@ -1,7 +1,7 @@
-import {describe, expect, it} from "vitest";
-import {paintOccupancyGrid} from "./occupancyGrid.ts";
+import {describe, expect, it, vi} from "vitest";
+import {drawOccupancyGrid, paintOccupancyGrid} from "./occupancyGrid.ts";
 import {mowProgressPaint} from "./mowProgress.ts";
-import {lidarMapHasStructure, lidarMapPaint, rasterizeLidarMap} from "./lidarMap.ts";
+import {drawLidarMap, lidarMapHasStructure, lidarMapPaint} from "./lidarMap.ts";
 import {OccupancyGrid} from "../types/ros.ts";
 import mapPageSource from "../pages/MapPage.tsx?raw";
 
@@ -32,6 +32,43 @@ describe("paintOccupancyGrid", () => {
         expect(painted!.width).toBe(3);
         expect(painted!.height).toBe(2);
         expect(painted!.pixels.length).toBe(3 * 2 * 4);
+    });
+});
+
+describe("drawOccupancyGrid", () => {
+    // jsdom has canvases but no ImageData.
+    if (typeof ImageData === "undefined") {
+        vi.stubGlobal("ImageData", class {
+            constructor(readonly data: Uint8ClampedArray, readonly width: number, readonly height: number) {}
+        });
+    }
+
+    function canvasWith(ctx: Partial<CanvasRenderingContext2D> | null) {
+        const canvas = document.createElement("canvas");
+        vi.spyOn(canvas, "getContext").mockReturnValue(ctx as CanvasRenderingContext2D);
+        return canvas;
+    }
+
+    it("puts the painted pixels into the caller's canvas and returns the geometry", () => {
+        const putImageData = vi.fn();
+        const canvas = canvasWith({putImageData});
+        // 1 column, 2 rows: bottom cell mowed, top cell not.
+        const geometry = drawOccupancyGrid(canvas, grid(1, 2, [100, 0]), mowProgressPaint);
+        expect(geometry).toEqual({width: 1, height: 2, resolution: 0.1, originX: 1, originY: 2});
+        expect([canvas.width, canvas.height]).toEqual([1, 2]);
+        const image = putImageData.mock.calls[0][0] as ImageData;
+        expect(Array.from(image.data)).toEqual(
+            Array.from(paintOccupancyGrid(grid(1, 2, [100, 0]), mowProgressPaint)!.pixels));
+        expect(image.data[3]).toBe(0);       // top row = max map Y (Invariant 14)
+        expect(image.data[4 + 3]).toBe(150); // bottom row = grid row 0
+    });
+
+    it("leaves the canvas untouched without a 2D context or a grid", () => {
+        const canvas = canvasWith(null);
+        canvas.width = 7;
+        expect(drawOccupancyGrid(canvas, grid(3, 2, [0, 0, 0, 0, 0, 0]), mowProgressPaint)).toBeNull();
+        expect(drawOccupancyGrid(canvasWith({putImageData: vi.fn()}), grid(0, 3, []), mowProgressPaint)).toBeNull();
+        expect(canvas.width).toBe(7);
     });
 });
 
@@ -66,11 +103,11 @@ describe("lidarMapPaint", () => {
     });
 });
 
-describe("lidarMapHasStructure / rasterizeLidarMap", () => {
+describe("lidarMapHasStructure / drawLidarMap", () => {
     it("treats a grid with only free and unknown cells as no map yet", () => {
         const empty = grid(2, 2, [0, -1, 0, -1]);
         expect(lidarMapHasStructure(empty)).toBe(false);
-        expect(rasterizeLidarMap(empty)).toBeNull();
+        expect(drawLidarMap(document.createElement("canvas"), empty)).toBeNull();
     });
 
     it("recognises a single occupied cell as a map", () => {

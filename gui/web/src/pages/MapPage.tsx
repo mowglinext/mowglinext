@@ -5,6 +5,7 @@ import {dockVisualGeometry} from "../components/robot/dockGeometry";
 import {useMowerVisual} from "../hooks/useMowerVisual";
 import {StyledDockMarker} from "./map/components/StyledDockMarker";
 import {LiveMowerMarker, LiveRobotLayers} from "./map/components/LiveRobots";
+import {GridCanvasSource} from "./map/components/GridCanvasSource";
 import {formatArea} from "../utils/areaLabel.ts";
 import {mowingAreaIndexById} from "../utils/mapAreaIndex.ts";
 import "@mapbox/mapbox-gl-draw/dist/mapbox-gl-draw.css";
@@ -1762,23 +1763,24 @@ export const MapPage: React.FC<{compact?: boolean}> = ({compact = false}) => {
                             layout={{'line-cap': 'round', 'line-join': 'round'}}
                             paint={{'line-color': CORRIDOR_COLOR, 'line-width': 4, 'line-dasharray': [2, 1]}}/>
                     </Source>
-                    {/* fusion_graph's LiDAR anchor map (walls as ink, scanned ground as a faint wash). */}
+                    {/* fusion_graph's LiDAR anchor map (walls as ink, scanned ground as a faint wash),
+                        under the mow progress whichever grid arrives first. */}
                     {lidarMapImage && (
-                        <Source type={"image"} id={"lidar-map"} url={lidarMapImage.url} coordinates={lidarMapImage.coordinates}>
+                        <GridCanvasSource id={"lidar-map"} image={lidarMapImage} beneath={"mow-progress-layer"}>
                             <Layer type={"raster"} id={"lidar-map-layer"} paint={{
                                 "raster-opacity": 0.85,
                                 "raster-fade-duration": 0,
                                 "raster-resampling": "nearest",
                             }}/>
-                        </Source>
+                        </GridCanvasSource>
                     )}
                     {mowProgressImage && (
-                        <Source type={"image"} id={"mow-progress"} url={mowProgressImage.url} coordinates={mowProgressImage.coordinates}>
+                        <GridCanvasSource id={"mow-progress"} image={mowProgressImage}>
                             <Layer type={"raster"} id={"mow-progress-layer"} paint={{
                                 "raster-opacity": 1,
                                 "raster-fade-duration": 0,
                             }}/>
-                        </Source>
+                        </GridCanvasSource>
                     )}
                     {/* Raw scan points only until the LiDAR map exists — then the map replaces them. */}
                     {!lidarMapImage && (

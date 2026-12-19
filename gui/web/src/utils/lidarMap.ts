@@ -1,5 +1,5 @@
 import {OccupancyGrid} from "../types/ros.ts";
-import {RasterizedGrid, Rgba, rasterizeOccupancyGrid} from "./occupancyGrid.ts";
+import {GridGeometry, Rgba, drawOccupancyGrid} from "./occupancyGrid.ts";
 
 /**
  * The LiDAR anchor map (/fusion_graph/lidar_map, fusion_graph's log-odds grid
@@ -26,11 +26,11 @@ export function lidarMapHasStructure(grid: OccupancyGrid): boolean {
 }
 
 /**
- * Rasterize the anchor map, or null while it has no occupied cell: the map
- * page replaces the raw scan points with the map only once there is a map,
+ * Paint the anchor map, or null while it has no occupied cell: the map page
+ * replaces the raw scan points with the map only once there is a map,
  * otherwise a fresh (empty, latched) grid would blank the points for nothing.
  */
-export function rasterizeLidarMap(grid: OccupancyGrid): RasterizedGrid | null {
+export function drawLidarMap(canvas: HTMLCanvasElement, grid: OccupancyGrid): GridGeometry | null {
     if (!lidarMapHasStructure(grid)) return null;
-    return rasterizeOccupancyGrid(grid, lidarMapPaint);
+    return drawOccupancyGrid(canvas, grid, lidarMapPaint);
 }

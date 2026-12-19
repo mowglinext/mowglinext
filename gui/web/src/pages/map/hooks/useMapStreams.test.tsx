@@ -25,7 +25,7 @@ vi.mock('../../../hooks/useWS.ts', () => ({useWS: (onError: (error: Error) => vo
 vi.mock('../../../hooks/useHighLevelStatus.ts', () => ({useHighLevelStatus: () => ({
     highLevelStatus: {state_name: mock.stateName}, start: mock.highStart, stop: mock.highStop,
 })}));
-vi.mock('../../../utils/lidarMap.ts', () => ({rasterizeLidarMap: () => ({dataUrl: 'data:', originX: 0, originY: 0, width: 1, height: 1, resolution: 1})}));
+vi.mock('../../../utils/lidarMap.ts', () => ({drawLidarMap: () => ({originX: 0, originY: 0, width: 1, height: 1, resolution: 1})}));
 vi.mock('../../../theme/ThemeContext.tsx', () => ({useThemeMode: () => ({displayMode: 'balanced'})}));
 
 describe('map stream dependency transitions', () => {
