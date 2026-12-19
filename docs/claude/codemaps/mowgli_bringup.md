@@ -12,7 +12,7 @@
 | Add a new operator knob (`mowgli_robot.yaml` → node param) | 1) template `ros2/src/mowgli_bringup/config/mowgli_robot.yaml`; 2) inject in the launch file that owns the node (`navigation.launch.py` `_inject_dock_pose_and_speeds` L646 for Nav2/coverage, `full_system.launch.py` L221–353 BT / L371–435 map_server, `mowgli.launch.py` L194–254 hardware_bridge); 3) GUI schema `gui/asserts/mower_config.schema.json`; 4) guard in `test/test_launch_injection.py` |
 | LiDAR on/off: what `use_lidar` gates | `robot_config_util.py` `resolve_lidar_enabled` (L186, absent key → `DEFAULT_LIDAR_ENABLED=False` L172); `navigation.launch.py` `lidar_gated()` L237, overlay pick L956–962, scan nodes L1187–1248; `full_system.launch.py` L135, obstacle_tracker gate L636–647 |
 | Change a Nav2 param shared by both variants | `ros2/src/mowgli_bringup/config/nav2_params_base.yaml` (never the overlays); pin with `test/test_nav2_params.py` |
-| Change a LiDAR-only / GPS-only Nav2 difference | `config/nav2_params_lidar.yaml` (costmap obstacle layers, collision_monitor polygons) / `config/nav2_params_no_lidar.yaml` (static layers, pass-through monitor); `test_nav2_params.py` `test_base_has_no_costmap_layers_or_polygons` L605 |
+| Change a LiDAR-only / GPS-only Nav2 difference | `config/nav2_params_lidar.yaml` (costmap obstacle layers, collision_monitor polygons) / `config/nav2_params_no_lidar.yaml` (fleet peers layer, fleet-only monitor); `test_nav2_params.py` `test_base_has_no_costmap_layers_or_polygons` L605 |
 | Coverage speeds / turn radius / swath spacing injection | `navigation.launch.py` L741–803 (FollowPath/FTC speeds, `derive_turn_speed`, `check_turn_geometry`), L922–948 (`coverage_server.*`); helpers `robot_config_util.py` L268, L309 |
 | Docking tuning (staging distance, overshoot, retries, GPS dock detection) | `navigation.launch.py` L665–739 (`ds`/`home_dock`/`scd` writes), gps_dock_detection node L1259–1287; static base `nav2_params_base.yaml` L888–1090; template L421–467 |
 | Obstacle-avoidance knobs (GUI Settings → Obstacles) | template L569–669 → `navigation.launch.py` L811–868 (clamps) → `nav2_params_base.yaml` `FollowCoveragePath` L421–546, local `inflation_layer` L831–866 |
@@ -21,7 +21,6 @@
 | collision_monitor polygons | `nav2_params_lidar.yaml` L137–284 (`FootprintApproach`, `PolygonStopNarrow`, `PolygonSlow`; static `PolygonStop` disabled L238–245); no-LiDAR pass-through `nav2_params_no_lidar.yaml` L56–80; shared I/O topics `nav2_params_base.yaml` L1095–1118 |
 | Add / remove a Nav2 lifecycle server | `launch/nav2_navigation_launch.py` `lifecycle_nodes` L49–59 + its `Node(...)` block L131–256 (vendored nav2_bringup, route_server removed) |
 | Why Nav2 waits at startup / bond settings | `scripts/wait_for_tf.py` (gate on `map→odom`, 120 s) via `navigation.launch.py` L987–1034; `bond_timeout` 10 s / `bond_heartbeat_period` 0.5 s L1005–1012 |
-| No-LiDAR global costmap "never current" | `scripts/empty_static_map_pub.py` (`/no_lidar_static_map`, transient_local) launched `navigation.launch.py` L1040–1046; consumed by `nav2_params_no_lidar.yaml` L35–40, L48–53 |
 | BT operator params (speeds, undock, LocalizationGuard, battery, start-pose escape) | `full_system.launch.py` L216–354 (every `robot_params.get(...)` there is an injection) |
 | Hardware bridge wiring (serial, final command slew, PID push, dig detector, remaps) | `mowgli.launch.py` L184–268; static `config/hardware_bridge.yaml` |
 | GUI/Foxglove bridge + manual-mow relay | `full_system.launch.py` includes `foxglove_bridge.launch.py` (foxglove :8765, shared GNSS-internal topic whitelist); `scripts/cmd_vel_ws_relay.py` (ws :8766 → `/cmd_vel_teleop`) |
@@ -50,13 +49,12 @@
 | `config/backends/<backend>.yaml` | — | per-`HARDWARE_BACKEND` DEFAULT overrides (only `openmower.yaml` today), layered template ← backend ← installed by `robot_config_util.load_robot_config`; never adds keys (`test_robot_config_util.py`); mirrored into the GUI by `gui/cmd/gen-backend-defaults` |
 | `config/nav2_params_base.yaml` | ~1.2k | Shared Nav2 base: bt_navigator, controller_server (FollowPath RPP / FollowCoveragePath FTC / goal+progress checkers), planner, smoother, behavior_server, costmaps, docking_server, collision_monitor I/O, coverage_server |
 | `config/nav2_params_lidar.yaml` | 284 | Overlay: `/scan_costmap` obstacle layers, `/scan_collision` collision_monitor polygons, `FollowPath.use_collision_detection: true` |
-| `config/nav2_params_no_lidar.yaml` | 80 | Overlay: `/no_lidar_static_map` static layers, FTC obstacle flags off, monitor pass-through, planner `costmap_update_timeout: 5.0` |
+| `config/nav2_params_no_lidar.yaml` | 149 | Overlay: `fleet_layer` as the only costmap source (no `static_layer`), FTC obstacle flags on, fleet-only collision_monitor, planner `costmap_update_timeout: 5.0` |
 | `config/twist_mux.yaml` | 53 | 5 lanes, `use_stamped: true`, deliberately no `locks:` |
 | `config/hardware_bridge.yaml` | 158 | Serial/baud/rates, final `cmd_vel_*_{accel,decel}_limit`, `imu_cal_samples: 1000`, dig-detector `dig_*` (Invariant 16) |
 | `config/foxglove_bridge.yaml` | 11 | Foxglove params + GNSS-internal whitelist — **not referenced by any launch file** |
 | **`scripts/`** (installed to `lib/mowgli_bringup/`) | | |
 | `scripts/wait_for_tf.py` | 70 | `--parent map --child odom --timeout 120`; exit 0 when TF resolvable, 1 on timeout |
-| `scripts/empty_static_map_pub.py` | 61 | Latched empty `OccupancyGrid` on `/no_lidar_static_map` (params `size_m` 200, `resolution` 0.5, `frame_id` map) |
 | `scripts/cmd_vel_ws_relay.py` | 121 | WebSocket 127.0.0.1:8766 JSON → `/cmd_vel_teleop` (`TwistStamped`, clamps ±2.0 m/s / ±5.0 rad/s) |
 | `scripts/fleet_peer_obstacles.py` | 158 | Fleet coordination (commit `4bc36b74`, 2026-09-15): subs `/fleet/peers` + `/fleet/docked_peers` + `/odometry/filtered_map` + `/map_server_node/docking_pose`, publishes `/fleet/peer_obstacles` consumed by both Nav2 costmap variants as an obstacle source; a charging peer beside our dock is left out while we undock/dock (`classify_docked_peer`, side-by-side docks, 2026-10-28); launched unconditionally from `full_system.launch.py` |
 | **`urdf/`** | | |
@@ -93,7 +91,6 @@
 | `gps_dock_detection` | mowgli_localization/`gps_dock_detection_node` | `navigation.launch.py` L1259 | `use_gps_dock_detection`; publishes `/detected_dock_pose` in `odom` |
 | `wait_for_map_odom_tf` | ExecuteProcess `wait_for_tf.py` | `navigation.launch.py` L992 | Nav2 group starts `OnProcessExit` (L1029) — also on exit code 1 |
 | `controller_server`, `smoother_server`, `planner_server`, `behavior_server`, `bt_navigator`, `waypoint_follower`, `collision_monitor`, `docking_server` (opennav_docking), `coverage_server` (mowgli_coverage/`mowgli_coverage`), `lifecycle_manager_navigation` | Nav2 | `nav2_navigation_launch.py` L131–256 via `navigation.launch.py` L1013 | all lifecycle-managed, `use_composition: False`, `respawn` off; controller/behavior `cmd_vel`→`cmd_vel_nav`, docking `cmd_vel`→`cmd_vel_docking` |
-| `empty_static_map_pub` | mowgli_bringup/`empty_static_map_pub.py` | `navigation.launch.py` L1040 | `UnlessCondition(use_lidar)` |
 | `behavior_tree_node` | mowgli_behavior | `full_system.launch.py` L216; sim L190 | `behavior_tree.yaml` + ~35 injected keys (sim injects none) |
 | `map_server_node` | mowgli_map | `full_system.launch.py` L366; sim L204 | `map_server.yaml` + dock/geometry/datum injection; sim adds polygon `main_mow` |
 | `obstacle_tracker` | mowgli_map/`obstacle_tracker_node` | `full_system.launch.py` L636; sim L282 | `use_obstacle_tracker AND use_lidar` (sim: `use_lidar`) |
@@ -116,7 +113,7 @@
 | | `use_lidar` | `mowgli_robot.yaml.lidar_enabled` (absent → `false` + loud warn) | obstacle_tracker gate, `diagnostics_node.lidar_enabled`, forwarded to `navigation.launch.py` |
 | | `use_obstacle_tracker` | `true` | obstacle_tracker (ANDed with `use_lidar`) |
 | | `led_enabled` | `mowgli_robot.yaml.led_enabled` | led_ring_node |
-| `navigation` | `use_lidar` | as above (re-resolved, warning deduped) | overlay pick (`nav2_params_lidar` vs `_no_lidar`), scan_deskew/costmap_scan_filter, empty_static_map_pub, AND-gate on the two scan flags |
+| `navigation` | `use_lidar` | as above (re-resolved, warning deduped) | overlay pick (`nav2_params_lidar` vs `_no_lidar`), scan_deskew/costmap_scan_filter, AND-gate on the two scan flags |
 | | `use_magnetometer` | `mowgli_robot.yaml.use_magnetometer` | mag_yaw_publisher gate + fusion_graph arg |
 | | `use_lidar_map_anchor` / `lidar_anchor_shadow_mode` | template `true` / `false`; both LiDAR-gated | fusion_graph scan-to-map outage fallback and calibration mode |
 | | `use_gps_dock_detection` | `mowgli_robot.yaml.use_gps_dock_detection` (`true`) | gps_dock_detection node + `simple_charging_dock.use_external_detection_pose` and zeroed `external_detection_*` (L712–729) |
@@ -139,7 +136,6 @@
 | `/cmd_vel` → `/hardware_bridge/cmd_vel_applied` | TwistStamped | twist_mux out → hardware_bridge common slew limiter → encoded STM32 command diagnostic (sim consumes `/cmd_vel` directly) |
 | `/imu/data`, `/imu/mag_raw`, `/wheel_odom`, `/wheel_ticks`, `/hardware_bridge/{emergency,power,status}`, `/gnss/heading`, `/battery_state` | sensor/status | hardware_bridge remaps (`mowgli.launch.py` L257–267; `/battery_state` absolute, = docking `battery_topic`) |
 | `/scan` → `/scan_deskewed` → `/scan_costmap` / `/scan_collision` | LaserScan | scan_deskew → costmap_scan_filter; costmaps read `/scan_costmap` (lidar overlay L27, L95), collision_monitor reads `/scan_collision` (L273) |
-| `/no_lidar_static_map` | OccupancyGrid (transient_local) | empty_static_map_pub → no-LiDAR static_layers |
 | `/detected_dock_pose` | PoseStamped | gps_dock_detection (remap L1286) → SimpleChargingDock |
 | `/controller_server/FollowCoveragePath/global_plan` | Path | `coverage_goal_checker.plan_topic` (base L189) |
 | `/local_costmap/published_footprint` | Polygon | `FootprintApproach.footprint_topic` (lidar L165) |

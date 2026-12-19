@@ -1817,6 +1817,20 @@ def test_no_lidar_variant_marks_fleet_peers_in_both_costmaps() -> None:
     assert local == glob, "local/global fleet layer configurations drifted apart"
 
 
+def test_no_lidar_local_costmap_has_no_static_layer() -> None:
+    """The no-LiDAR local costmap is the fleet peers plus inflation, nothing
+    else. A rolling static_layer over an empty map changes no cell (unknown
+    space is not tracked, so the window already starts FREE) yet reports the
+    whole window as updated every cycle, which forced a full rewrite and a
+    full re-inflation of the 12 m window at 10 Hz in controller_server."""
+    lc = _load_no_lidar_params()["local_costmap"]["local_costmap"]["ros__parameters"]
+    assert lc["plugins"] == ["fleet_layer", "inflation_layer"]
+    assert "static_layer" not in lc
+    assert not lc.get("track_unknown_space", False), (
+        "dropping the static layer relies on the window defaulting to FREE"
+    )
+
+
 def test_no_lidar_collision_monitor_stops_for_fleet_peers_without_a_stale_stop() -> None:
     """Without a LiDAR the collision monitor's only source is the fleet peer
     cloud: an ACTIVE velocity-projected approach gate (never a static stop —

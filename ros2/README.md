@@ -112,7 +112,7 @@ Originally inspired by the [OpenMower](https://github.com/ClemensElflein/open_mo
 |---------|-------------|-------------|
 | `mowgli_interfaces` | — | All ROS2 msg/srv/action definitions: 15 messages, 14 services, 3 actions |
 | `mowgli_hardware` | `hardware_bridge_node` | COBS+CRC-16 serial bridge to STM32. Publishes sensor data + wheel odometry, subscribes to `cmd_vel`, hosts the wheel-slip dig detector |
-| `mowgli_bringup` | `empty_static_map_pub.py` `cmd_vel_ws_relay.py` | Launch files, Nav2 config, URDF/xacro, `twist_mux` config, the `mowgli_robot.yaml` template |
+| `mowgli_bringup` | `cmd_vel_ws_relay.py` | Launch files, Nav2 config, URDF/xacro, `twist_mux` config, the `mowgli_robot.yaml` template |
 | `mowgli_localization` | `wheel_odometry_node` `navsat_to_absolute_pose_node` `localization_monitor_node` `cog_to_imu` `mag_yaw_publisher` `calibrate_imu_yaw_node` `scan_deskew_node` `costmap_scan_filter_node` `gps_dock_detection_node` | GPS absolute pose + `/gps/pose_cov` conversion, localization mode monitor, COG-to-IMU absolute-yaw publisher, magnetometer yaw publisher, scan deskew/filtering, IMU + dock yaw calibration, GPS-based dock detection. The map+odom estimate itself comes from `fusion_graph_node` (`fusion_graph` package); `wheel_odometry_node` is built but not launched — `/wheel_odom` comes from `hardware_bridge_node` |
 | `fusion_graph` | `fusion_graph_node` | GTSAM iSAM2 factor-graph localizer — sole map+odom estimator, publishes both `map→odom` and `odom→base_footprint`, and optionally uses persistent LiDAR submaps after a complete GNSS outage |
 | `mowgli_behavior` | `behavior_tree_node` | BehaviorTree.CPP v4 executor. Loads `main_tree.xml`. All BT action and condition nodes |
