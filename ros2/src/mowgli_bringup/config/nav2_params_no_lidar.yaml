@@ -1,7 +1,7 @@
 # Nav2 parameters — GPS-only / no-LiDAR overlay (merged onto
 # nav2_params_base.yaml). Carries ONLY what differs from the LiDAR variant:
-# static-map costmap layers (no /scan obstacle source) plus the fleet peers
-# layer, a collision_monitor whose only source is the fleet peer cloud, and a
+# the fleet peers layer as the only costmap source (no /scan obstacle layer),
+# a collision_monitor whose only source is the fleet peer cloud, and a
 # longer planner costmap_update_timeout (slow costmaps without LiDAR ticks).
 # Everything else lives in the base. Deep-merged in navigation.launch.py.
 #
@@ -74,14 +74,10 @@ global_costmap:
 local_costmap:
   local_costmap:
     ros__parameters:
-      plugins: ["static_layer", "fleet_layer", "inflation_layer"]
-
-      static_layer:
-        plugin: "nav2_costmap_2d::StaticLayer"
-        enabled: true
-        map_topic: "/no_lidar_static_map"
-        subscribe_to_updates: false
-        transform_tolerance: 0.5
+      # No static_layer: the window starts FREE (track_unknown_space is off),
+      # so an empty static map added nothing but a full-window rewrite and a
+      # full re-inflation at 10 Hz. Same composition as the global costmap.
+      plugins: ["fleet_layer", "inflation_layer"]
 
       # Second copy of the global fleet_layer above — keep them identical,
       # plugin included. A plain ObstacleLayer never forgets a mark here:

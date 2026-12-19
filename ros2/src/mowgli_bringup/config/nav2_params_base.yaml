@@ -3,8 +3,8 @@
 # This file holds everything COMMON to the LiDAR and no-LiDAR variants. It is
 # NOT loaded alone: navigation.launch.py deep-merges it with exactly one
 # overlay — nav2_params_lidar.yaml or nav2_params_no_lidar.yaml — chosen by the
-# use_lidar arg. The overlays carry ONLY genuine differences (costmap obstacle
-# vs static layers, scan-based vs pass-through collision_monitor, FollowPath
+# use_lidar arg. The overlays carry ONLY genuine differences (LiDAR obstacle
+# layer vs fleet peers layer, scan-based vs pass-through collision_monitor, FollowPath
 # collision detection). Edit shared params HERE so the two variants cannot
 # drift; edit variant-specific params in the matching overlay.
 #
@@ -1116,7 +1116,7 @@ local_costmap:
       # planner (swaths stay within the polygon) and the collision_monitor
       # (real LiDAR obstacles only). Speed filter also removed as it depends
       # on the same mask infrastructure.
-      # (The source layer — obstacle_layer with LiDAR, static_layer without —
+      # (The source layer — obstacle_layer with LiDAR, fleet_layer without —
       # plus the plugins list are added by the variant overlay.)
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
