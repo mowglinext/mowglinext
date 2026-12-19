@@ -64,6 +64,7 @@ type gridFrame struct {
 
 // gridDelta is the per-subscription state of one delta-capable topic.
 type gridDelta struct {
+	topic      string // names the shared decode (multiplex_shared.go)
 	mu         sync.Mutex
 	seq        uint64
 	cells      []int8
@@ -87,7 +88,9 @@ func (g *gridDelta) remember(w *gridWire, raw []byte, parsed *parsedGrid) {
 // next decides how to send msg. ok is false when msg is not a decodable grid; the caller then
 // sends it as an ordinary frame.
 func (g *gridDelta) next(msg []byte) (frame gridFrame, ok bool) {
-	w, parsed, err := decodeGrid(msg)
+	// Decoded once per upstream message for all clients (multiplex_shared.go);
+	// the decoded grid is only read here, never modified.
+	w, parsed, err := decodeGridShared(g.topic, msg)
 	if err != nil || len(w.Data) == 0 {
 		return gridFrame{}, false
 	}

@@ -90,48 +90,83 @@ func newDiagnosticsRateLimiter(interval time.Duration) *diagnosticsRateLimiter {
 	}
 }
 
+// diagnosticArray is one parsed DiagnosticArray. It is shared by every
+// connection's limiter (multiplex_shared.go) and only read.
+type diagnosticArray struct {
+	fields   map[string]json.RawMessage
+	statuses []diagnosticStatus
+}
+
+type diagnosticStatus struct {
+	raw   json.RawMessage
+	named bool // parsed, with a string name: subject to the limit
+	key   diagnosticKey
+	level json.RawMessage
+	msg   json.RawMessage
+}
+
+// parseDiagnosticArray returns nil when msg is not a DiagnosticArray with at
+// least one status.
+func parseDiagnosticArray(msg []byte) *diagnosticArray {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(msg, &fields); err != nil {
+		return nil
+	}
+	var raws []json.RawMessage
+	if err := json.Unmarshal(fields["status"], &raws); err != nil || len(raws) == 0 {
+		return nil
+	}
+	statuses := make([]diagnosticStatus, len(raws))
+	for i, raw := range raws {
+		statuses[i].raw = raw
+		var s diagnosticStatusWire
+		if err := json.Unmarshal(raw, &s); err != nil || s.Name == nil {
+			continue
+		}
+		statuses[i].named = true
+		statuses[i].key = diagnosticKey{name: *s.Name, hardwareID: s.HardwareID}
+		statuses[i].level = s.Level
+		statuses[i].msg = s.Message
+	}
+	return &diagnosticArray{fields: fields, statuses: statuses}
+}
+
 // admit returns what to send now for one incoming array: the array reduced to
 // the statuses that are due, or nothing when all of them are held back.
 // Unparseable input is returned unchanged.
 func (l *diagnosticsRateLimiter) admit(now time.Time, msg []byte) []byte {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(msg, &fields); err != nil {
-		return msg
-	}
-	var statuses []json.RawMessage
-	if err := json.Unmarshal(fields["status"], &statuses); err != nil || len(statuses) == 0 {
+	arr := parseDiagnosticArrayShared(msg)
+	if arr == nil {
 		return msg
 	}
 	id := l.next
 	l.next++
-	out := make([]json.RawMessage, 0, len(statuses))
-	for i, raw := range statuses {
-		var s diagnosticStatusWire
-		if err := json.Unmarshal(raw, &s); err != nil || s.Name == nil {
-			out = append(out, raw)
+	out := make([]json.RawMessage, 0, len(arr.statuses))
+	for i, s := range arr.statuses {
+		if !s.named {
+			out = append(out, s.raw)
 			continue
 		}
-		key := diagnosticKey{name: *s.Name, hardwareID: s.HardwareID}
-		last, seen := l.forwarded[key]
+		last, seen := l.forwarded[s.key]
 		if !seen && len(l.forwarded) >= diagnosticsMaxTrackedKeys {
-			out = append(out, raw)
+			out = append(out, s.raw)
 			continue
 		}
 		// A newer report always supersedes a held one.
-		l.release(key)
-		changed := !seen || !bytes.Equal(last.level, s.Level) || !bytes.Equal(last.message, s.Message)
+		l.release(s.key)
+		changed := !seen || !bytes.Equal(last.level, s.level) || !bytes.Equal(last.message, s.msg)
 		if changed || now.Sub(last.at) >= l.interval {
-			l.forwarded[key] = diagnosticForwarded{level: s.Level, message: s.Message, at: now}
-			out = append(out, raw)
+			l.forwarded[s.key] = diagnosticForwarded{level: s.level, message: s.msg, at: now}
+			out = append(out, s.raw)
 			continue
 		}
-		l.held[key] = diagnosticHeld{status: raw, level: s.Level, msg: s.Message, array: id, index: i}
-		l.arrays[id] = fields
+		l.held[s.key] = diagnosticHeld{status: s.raw, level: s.level, msg: s.msg, array: id, index: i}
+		l.arrays[id] = arr.fields
 	}
 	if len(out) == 0 {
 		return nil
 	}
-	frame, ok := encodeDiagnosticArray(fields, out)
+	frame, ok := encodeDiagnosticArray(arr.fields, out)
 	if !ok {
 		return msg
 	}
