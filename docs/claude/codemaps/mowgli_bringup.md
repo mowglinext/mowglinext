@@ -60,7 +60,7 @@
 | `scripts/cmd_vel_ws_relay.py` | 121 | WebSocket 127.0.0.1:8766 JSON → `/cmd_vel_teleop` (`TwistStamped`, clamps ±2.0 m/s / ±5.0 rad/s) |
 | `scripts/fleet_peer_obstacles.py` | 158 | Fleet coordination (commit `4bc36b74`, 2026-09-15): subs `/fleet/peers` + `/fleet/docked_peers` + `/odometry/filtered_map` + `/map_server_node/docking_pose`, publishes `/fleet/peer_obstacles` consumed by both Nav2 costmap variants as an obstacle source; a charging peer beside our dock is left out while we undock/dock (`classify_docked_peer`, side-by-side docks, 2026-10-28); launched unconditionally from `full_system.launch.py` |
 | **`urdf/`** | | |
-| `urdf/mowgli.urdf.xacro` | 408 | Frames + visuals only (no sim plugins): base_footprint→base_link→wheels/casters/blade/imu/gps/lidar; all dims are xacro args |
+| `urdf/mowgli.urdf.xacro` | 447 | Frames + visuals only (no sim plugins): base_footprint→base_link→wheels/casters/blade/imu/gps(+`gps` alias)/lidar; all dims are xacro args |
 | **`test/`** | | |
 | `test/test_nav2_params.py` | 934 | Static pins on merged base⊕overlay (plugins, tolerances, injections, polygons, odom_topic, turn geometry) |
 | `test/test_robot_config_util.py` | 592 | Deep-merge semantics, tool_width/wheel_track single-source, turn-speed/geometry helpers, LiDAR resolution + GUI schema default, scan-factor gating |
@@ -71,7 +71,7 @@
 | `test/test_drive_pid_defaults.py` | 167 | Drive PID/yaw-tuning template defaults |
 | `test/test_fusion_graph_launch_types.py` | 146 | `fusion_graph.launch.py` param type/coercion guards |
 | `test/test_gnss_sidecar_launcher.py` | 178 | Guards the Universal GNSS sidecar inline launcher (`docker-compose.gps.yml`'s Python `command:` block) reads `mowgli_robot.yaml` correctly |
-| `test/test_urdf_xacro.py` | 49 | `chassis_mass_kg` reaches base_link inertial; `blade_joint` is fixed base_link→blade_link |
+| `test/test_urdf_xacro.py` | 176 | `chassis_mass_kg` reaches base_link inertial; `blade_joint` is fixed base_link→blade_link; `gps` is an identity fixed alias of `gps_link` |
 | `test/test_nodes_startup.launch.py` | 257 | launch_test: 5 nodes stay alive 5 s, `/wheel_odom` `/diagnostics` `/mowgli_behavior_node/high_level_status` advertised, map_server/BT services present, exit 0 |
 | `test/test_navsat_status_universal.launch.py` | 138 | launch_test: `navsat_to_absolute_pose_node` publishes `/gps/absolute_pose` + `/gps/pose_cov`, never `/gps/status` |
 
@@ -84,7 +84,6 @@
 | `robot_state_publisher` | robot_state_publisher | `mowgli.launch.py` L173 | `robot_description` = xacro(`urdf/mowgli.urdf.xacro`, args from merged robot params) |
 | `hardware_bridge` | mowgli_hardware/`hardware_bridge_node` | `mowgli.launch.py` L189 | params `config/hardware_bridge.yaml` + injected keys (see Parameters); remaps L257–267 |
 | `twist_mux` | twist_mux | `mowgli.launch.py` L273; sim L372 | `config/twist_mux.yaml`, `cmd_vel_out`→`/cmd_vel` |
-| `static_gps_link_to_gps_alias` | tf2_ros/static_transform_publisher | `navigation.launch.py` L1055 | identity `gps_link`→`gps` |
 | `fusion_graph_node` | fusion_graph (include `fusion_graph.launch.py`) | `navigation.launch.py` L1074 | unconditional (Invariant 1); args listed under Parameters |
 | `cog_to_imu` | mowgli_localization/`cog_to_imu` | `navigation.launch.py` L1114 | datum + `lever_arm_x/y` (= `gps_x/gps_y`), `stationary_seed_rate_hz`, `stationary_yaw_drift_rate: 0.001` |
 | `mag_yaw_publisher` | mowgli_localization/`mag_yaw_publisher` | `navigation.launch.py` L1157 | only if `use_magnetometer` AND `/ros2_ws/maps/mag_calibration.yaml` exists |
@@ -182,7 +181,7 @@ All injection is READ ONCE at launch (container restart required); exceptions: `
 Static (non-template) defaults that matter: `controller_server.odom_topic: /wheel_odom` (base L77); `controller_frequency: 10` (L83); FTC block L338–546 (`max_goal_distance_error: 0.50` L410, `forward_only: true` L420, `use_footprint_clearance: false` L450, `require_clear_exit: true` L468); RPP lookahead L293–296; `behavior_server.max_rotational_vel: 1.0` / `rotational_acc_lim: 2.0` (L643, L650); global costmap 70×70 m @0.08 (L715, L741–742), `keepout_filter` enabled (L782–785); local 12×12 m @0.05 (L812, L821–822); `docking_server.controller.*` L901–1023; `collision_monitor.source_timeout: 1.5` (L1116); hardware_bridge final command slew and `dig_*` (`hardware_bridge.yaml`).
 
 ### TF frames
-URDF (`urdf/mowgli.urdf.xacro`): `base_footprint` →(z=`wheel_radius`, L142–146) `base_link` → `left/right_wheel_link` (continuous, L199–206), `front_left/right_caster_link` (L250–256), `blade_link` (fixed, at `chassis_center_x`, L293–298), `imu_link` (rpy = `imu_roll/pitch/yaw`, L327–332), `gps_link` (L361–365), `lidar_link` (yaw = `lidar_yaw`, L394–399). `gps_link→gps` identity alias from `navigation.launch.py` L1055. `map→odom` and `odom→base_footprint` come from `fusion_graph_node` (Invariant 2; pinned by `test_tf_ownership.py`). Nav2: global frame `map`, local/behavior/docking frame `odom`, robot frame `base_footprint` everywhere.
+URDF (`urdf/mowgli.urdf.xacro`): `base_footprint` →(z=`wheel_radius`, L170–174) `base_link` → `left/right_wheel_link` (continuous, L227–234), `front_left/right_caster_link` (L278–284), `blade_link` (fixed, at `chassis_center_x`, L321–326), `imu_link` (rpy = `imu_roll/pitch/yaw`, L355–360), `gps_link` (L389–393), `lidar_link` (yaw = `lidar_yaw`, L433–438). `gps_link→gps` identity alias as the fixed joint `gps_alias_joint` (L400–404, published by `robot_state_publisher`; `mowgli_webots.urdf` carries the same joint for sim). `map→odom` and `odom→base_footprint` come from `fusion_graph_node` (Invariant 2; pinned by `test_tf_ownership.py`). Nav2: global frame `map`, local/behavior/docking frame `odom`, robot frame `base_footprint` everywhere.
 
 ## Build, test, run
 

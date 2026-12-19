@@ -53,6 +53,29 @@ def test_blade_link_is_attached_by_a_fixed_joint() -> None:
     assert child.attrib["link"] == "blade_link"
 
 
+def test_gps_frame_is_an_identity_alias_of_gps_link() -> None:
+    """Tools that stamp NavSatFix with frame_id "gps" must resolve it to the antenna."""
+    result = subprocess.run(
+        ["xacro", str(_XACRO_FILE), "gps_x:=0.3", "gps_y:=-0.1", "gps_z:=0.4"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    robot = ET.fromstring(result.stdout)
+    joints = [
+        j for j in robot.findall("./joint")
+        if j.find("./child").attrib["link"] == "gps"
+    ]
+    assert len(joints) == 1
+    joint = joints[0]
+    assert joint.attrib["type"] == "fixed"
+    assert joint.find("./parent").attrib["link"] == "gps_link"
+    origin = joint.find("./origin")
+    assert [float(v) for v in origin.attrib["xyz"].split()] == [0.0, 0.0, 0.0]
+    assert [float(v) for v in origin.attrib["rpy"].split()] == [0.0, 0.0, 0.0]
+
+
 def test_caster_offset_reaches_both_axles_and_auto_preserves_placement() -> None:
     for offset, expected in [(-1.0, 0.45), (0.32, 0.32), (0.0, 0.0), (-0.1, -0.1)]:
         result = subprocess.run(

@@ -1297,27 +1297,6 @@ def generate_launch_description() -> LaunchDescription:
         condition=UnlessCondition(use_lidar),
     )
 
-    # ------------------------------------------------------------------
-    # gps_link → gps static alias.
-    # ------------------------------------------------------------------
-    # Historical: some GNSS producers publish NavSatFix in frame_id=gps while
-    # the URDF names the antenna frame gps_link. navsat_transform was removed
-    # 2026-04-26, but keeping the alias is still cheap insurance for third-
-    # party tools that walk the frame tree from gps.
-    static_gps_link_alias = Node(
-        package="tf2_ros",
-        executable="static_transform_publisher",
-        name="static_gps_link_to_gps_alias",
-        output="screen",
-        arguments=[
-            "--x", "0", "--y", "0", "--z", "0",
-            "--roll", "0", "--pitch", "0", "--yaw", "0",
-            "--frame-id", "gps_link",
-            "--child-frame-id", "gps",
-        ],
-        parameters=[{"use_sim_time": use_sim_time}],
-    )
-
     # fusion_graph_node — GTSAM iSAM2 factor-graph localizer. Always
     # primary (no fallback to ekf_map_node, which was removed alongside
     # the use_fusion_graph flag in this refactor). Works WITHOUT LiDAR
@@ -1570,7 +1549,6 @@ def generate_launch_description() -> LaunchDescription:
             # Localization helpers + fusion_graph_node (single localizer
             # for both map→odom AND odom→base_footprint; ekf_odom_node
             # was removed 2026-05-18).
-            static_gps_link_alias,
             fusion_graph_launch,
             cog_to_imu,
             mag_yaw_publisher,

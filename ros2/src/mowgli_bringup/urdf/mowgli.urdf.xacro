@@ -392,6 +392,17 @@
     <origin xyz="$(arg gps_x) $(arg gps_y) $(arg gps_z)" rpy="0 0 0"/>
   </joint>
 
+  <!-- Identity alias gps_link -> gps for third-party GNSS tools that stamp
+       NavSatFix with frame_id "gps". A fixed joint costs nothing at runtime:
+       robot_state_publisher latches it on /tf_static with the rest of the
+       URDF, instead of a dedicated static_transform_publisher process. -->
+  <link name="gps"/>
+  <joint name="gps_alias_joint" type="fixed">
+    <parent link="gps_link"/>
+    <child  link="gps"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+
   <!-- ================================================================
        LiDAR link  (front-top of base, 0.20 m forward, 0.25 m high)
        ================================================================ -->
