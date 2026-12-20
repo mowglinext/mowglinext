@@ -29,6 +29,8 @@ Les compilations s'exécutent sous un utilisateur non privilégié.
 - Le serveur de couverture utilise les options standard de rétention des résultats
   de `SimpleActionServer`. Une rétention de résultat après achèvement ne constitue
   pas une limite de durée de planification.
+  Nav2 1.5.4 a retiré le paramètre `GoalReceivedCallback` du constructeur de
+  `SimpleActionServer` ; l'appel ne le passe plus.
 - À l'arrêt, le nœud de comportement libère l'arbre puis rompt sa référence
   circulaire avec `BTContext`, après l'arrêt des callbacks. Les tests Lyrical ont
   révélé un SIGSEGV intermittent dans un thread Cyclone DDS pendant la fermeture
@@ -40,6 +42,10 @@ Les paquets manquants du dépôt binaire Lyrical sont construits par
 `ros2/scripts/build_lyrical_vendor.sh`, commun à Docker et à la CI, dans
 `/opt/lyrical_vendor`. Le script ne modifie aucun sous-module du projet. Les constructions Docker
 utilisent des caches par architecture pour conserver les compilations après un échec.
+Les workflows Docker passent `ROS_APT_STAMP`, la date de publication du dépôt apt ROS
+(`ros2/scripts/ros_apt_stamp.sh`). Chaque étape qui installe des paquets ROS la déclare :
+une nouvelle synchronisation ROS reconstruit ces couches apt au lieu de réutiliser celles
+du cache du registre, figées sur l'ancienne version de Nav2.
 Les seuls correctifs appliqués à Fields2Cover sont des inclusions standard manquantes
 (`<iomanip>` et `<algorithm>`), sans changement de géométrie.
 
@@ -51,10 +57,11 @@ Les seuls correctifs appliqués à Fields2Cover sont des inclusions standard man
 | Beluga | `22adc90e08cc7229cde042a756f044b908600fed` |
 | Sophus | `de0f8d3d92bf776271e16de56d1803940ebccab9` |
 | Nav2 Smac | `a6354f3f39d12c6e5c3e323f8021c831752edb23`, tag 1.5.1 |
+| Nav2 costmap | `c98a7dbad3e9b5f196cdc8b6384b3355d311150d`, tag 1.5.4, en-têtes identiques au paquet apt installé, correctif d'effacement sélectif ([GARDEN_GLOBAL_COSTMAP.md](GARDEN_GLOBAL_COSTMAP.md)) |
 | LD19/LDLiDAR | `4ee53a8b176037cf418a54b25007075bb2b1d3a0`, v0.3.0, adaptation lifecycle Nav2 |
 | RPLidar | `24cc9b6dea97e045bda1408eaa867ce730fd3fc3` |
 | STL27L | `bf668a89baf722a787dadc442860dcbf33a82f5a` |
-| webots_ros2 | `db4a77c84ee91445d39de9a631e5b57a888814e2`, simulation seulement |
+| webots_ros2 | `db4a77c84ee91445d39de9a631e5b57a888814e2`, simulation seulement, avec [webots_ros2#1059](https://github.com/cyberbotics/webots_ros2/pull/1059) en correctif (API `Handle` de ros2_control 6.14) jusqu'à sa fusion |
 
 L'ancienne copie Fields2Cover v2, inutilisée, n'est plus construite. L'image
 `ros2/Dockerfile.dev`, orpheline et divergente, est retirée ; utiliser

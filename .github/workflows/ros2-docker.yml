@@ -75,6 +75,12 @@ jobs:
         with:
           images: ${{ env.IMAGE_NAME }}${{ matrix.suffix }}
 
+      - name: Resolve ROS apt repository stamp
+        id: ros-apt
+        run: |
+          stamp=$(bash ros2/scripts/ros_apt_stamp.sh)
+          echo "stamp=$stamp" >> "$GITHUB_OUTPUT"
+
       - name: Build and push by digest
         id: build
         uses: docker/build-push-action@v7
@@ -85,6 +91,7 @@ jobs:
           platforms: ${{ matrix.arch }}
           build-args: |
             BUILD_TYPE=Release
+            ROS_APT_STAMP=${{ steps.ros-apt.outputs.stamp }}
           no-cache: ${{ inputs.no-cache == true }}
           cache-from: ${{ inputs.no-cache != true && format('type=registry,ref={0}{1}:buildcache-{2}', env.IMAGE_NAME, matrix.suffix, matrix.arch == 'linux/arm64' && 'arm64' || 'amd64') || '' }}
           cache-to: type=registry,ref=${{ env.IMAGE_NAME }}${{ matrix.suffix }}:buildcache-${{ matrix.arch == 'linux/arm64' && 'arm64' || 'amd64' }},mode=max

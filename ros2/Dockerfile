@@ -1,6 +1,13 @@
 # syntax=docker/dockerfile:1.7
+# Publication date of the ROS 2 apt repository (ros2/scripts/ros_apt_stamp.sh).
+# Every stage that installs ROS apt packages redeclares it, so a new ROS sync
+# rebuilds those layers together instead of reusing a registry-cached apt layer
+# from an older sync. A stale layer mixes Nav2 versions: the costmap overlay must
+# match the installed headers and the runtime stage must match what was built.
+ARG ROS_APT_STAMP=
 # Source overlays for dependencies not released as Lyrical binaries.
 FROM ros:lyrical-ros-base AS lyrical-vendor
+ARG ROS_APT_STAMP
 ARG TARGETARCH
 ARG DEBIAN_FRONTEND=noninteractive
 COPY ros2/lyrical-vendor-packages.txt /tmp/vendor-packages.txt
@@ -70,6 +77,7 @@ RUN --mount=type=cache,id=mowgli-gtsam-lyrical-4.3a1-${TARGETARCH},target=/tmp/g
 # returns vector<F2CMultiLineString>, was vector<F2CCells>).
 # =============================================================================
 FROM ros:lyrical-ros-base AS fields2cover-v3-builder
+ARG ROS_APT_STAMP
 ARG TARGETARCH
 
 ARG DEBIAN_FRONTEND=noninteractive
@@ -123,6 +131,7 @@ RUN --mount=type=cache,id=mowgli-f2c-lyrical-884d895-${TARGETARCH},target=/tmp/f
 # Bump both Dockerfiles together when the fork moves.
 # =============================================================================
 FROM ros:lyrical-ros-base AS ublox-msgs-builder
+ARG ROS_APT_STAMP
 
 ARG DEBIAN_FRONTEND=noninteractive
 ARG UBLOX_DGNSS_REF=fix/hp-fix-stale-status-cov
@@ -157,6 +166,7 @@ RUN . /opt/ros/lyrical/setup.sh \
 # external Universal GNSS sidecar.
 # =============================================================================
 FROM ros:lyrical-ros-base AS universal-gnss-interfaces-builder
+ARG ROS_APT_STAMP
 
 ARG DEBIAN_FRONTEND=noninteractive
 
@@ -189,6 +199,7 @@ RUN . /opt/ros/lyrical/setup.sh \
 # below) — it gets only the shared libraries the build output links.
 # =============================================================================
 FROM ros:lyrical-ros-base AS base
+ARG ROS_APT_STAMP
 
 ARG DEBIAN_FRONTEND=noninteractive
 COPY ros2/lyrical-vendor-packages.txt /tmp/vendor-packages.txt
@@ -425,6 +436,7 @@ RUN chmod +x /ros2_entrypoint.sh \
 
 FROM ros:lyrical-ros-core AS runtime
 LABEL garden.mowgli.maintenance-api="1"
+ARG ROS_APT_STAMP
 
 ARG DEBIAN_FRONTEND=noninteractive
 COPY ros2/runtime-packages.txt /tmp/runtime-packages.txt
@@ -514,12 +526,16 @@ RUN mkdir src && chown -R ubuntu:ubuntu /webots_ws
 # Round the upstream simulation epoch to nanoseconds; float-second truncation
 # can leave TF exactly 1 ns behind the next clock tick and cause false stops.
 COPY --chown=ubuntu:ubuntu ros2/patches/webots-supervisor-clock.patch /tmp/webots-supervisor-clock.patch
+# ros2_control 6.14 removed the Handle API webots_ros2_control still uses;
+# upstream fix cyberbotics/webots_ros2#1059 is not merged yet.
+COPY --chown=ubuntu:ubuntu ros2/patches/webots-ros2-control-handle-api.patch /tmp/webots-ros2-control-handle-api.patch
 USER ubuntu
 RUN git init -q src/webots_ros2 \
  && git -C src/webots_ros2 fetch --depth 1 https://github.com/cyberbotics/webots_ros2.git db4a77c84ee91445d39de9a631e5b57a888814e2 \
  && git -C src/webots_ros2 checkout -q --detach FETCH_HEAD \
  && git -C src/webots_ros2 submodule update --init --recursive \
  && git -C src/webots_ros2 apply /tmp/webots-supervisor-clock.patch \
+ && git -C src/webots_ros2 apply /tmp/webots-ros2-control-handle-api.patch \
  && sed -i 's/CMAKE_CXX_STANDARD 17/CMAKE_CXX_STANDARD 20/' src/webots_ros2/webots_ros2_driver/CMakeLists.txt
 RUN /bin/bash -c 'source /opt/ros/lyrical/setup.bash && MAKEFLAGS=-j3 colcon build \
     --merge-install --packages-up-to webots_ros2_control --parallel-workers 2 \

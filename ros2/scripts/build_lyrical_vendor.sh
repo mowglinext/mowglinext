@@ -26,7 +26,7 @@ checkout grid_map https://github.com/ANYbotics/grid_map.git 7ae24725d7effa0c22a2
 checkout beluga https://github.com/Ekumen-OS/beluga.git 22adc90e08cc7229cde042a756f044b908600fed
 checkout sophus https://github.com/strasdat/Sophus.git de0f8d3d92bf776271e16de56d1803940ebccab9
 checkout navigation2 https://github.com/ros-navigation/navigation2.git a6354f3f39d12c6e5c3e323f8021c831752edb23
-checkout navigation2_costmap https://github.com/ros-navigation/navigation2.git ae23216fd4d0178f456975b644b842cb482a452e
+checkout navigation2_costmap https://github.com/ros-navigation/navigation2.git c98a7dbad3e9b5f196cdc8b6384b3355d311150d
 
 # Keep the costmap overlay ABI identical to the installed Nav2 clients. The
 # older Smac source pin has different class layouts and cannot supply this DSO.
@@ -36,10 +36,17 @@ import sys
 package = Path(sys.argv[1])
 headers = package / 'include/nav2_costmap_2d'
 installed = Path('/opt/ros/lyrical/include/nav2_costmap_2d/nav2_costmap_2d')
-for header in headers.rglob('*.hpp'):
+mismatched = []
+for header in sorted(headers.rglob('*.hpp')):
     peer = installed / header.relative_to(headers)
-    assert peer.is_file() and header.read_bytes() == peer.read_bytes(), (
-        f'Nav2 costmap source/header mismatch: {peer}; update the reviewed source pin')
+    if not peer.is_file() or header.read_bytes() != peer.read_bytes():
+        mismatched.append(str(peer))
+if mismatched:
+    manifest = (installed.parents[2] / 'share/nav2_costmap_2d/package.xml').read_text()
+    version = manifest.split('<version>', 1)[1].split('</version>', 1)[0]
+    sys.exit('Nav2 costmap source/header mismatch with installed nav2_costmap_2d '
+             f'{version}; review that Nav2 tag and update the source pin:\n  '
+             + '\n  '.join(mismatched))
 
 # Selective clearing erases the complete combined grid, so it must invalidate
 # filter output too. Otherwise a bounded update can leave distant mask cells free.

@@ -53,8 +53,10 @@ grid. Legacy mask placement in the normal plugin list retains full updates.
 The rolling local fleet layer retains its full-update policy; local obstacle
 handling and collision-monitor settings are unchanged.
 
-The vendor overlay builds Nav2 costmap 1.5.2 from a separate source pin, guarded
-against public-header differences from the installed binary dependencies. Its
+The vendor overlay builds Nav2 costmap from a separate source pin (listed in
+[ROS2_LYRICAL_MIGRATION.md](ROS2_LYRICAL_MIGRATION.md)) and stops when its public
+headers differ from the installed binary package. Each Lyrical Nav2 sync therefore
+needs the pin moved to the matching release tag and the patch re-checked. Its
 selective-clear correction resets filters whenever the complete combined grid is
 erased, matching the existing all-layer reset contract. Without that notification,
 distant authorization cells could remain free after a plugin-specific clear.

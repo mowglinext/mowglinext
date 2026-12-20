@@ -166,7 +166,6 @@ nav2::CallbackReturn CoverageServer::on_configure(const rclcpp_lifecycle::State&
                                                   "plan_coverage",
                                                   std::bind(&CoverageServer::planCoverage, this),
                                                   nullptr,
-                                                  nullptr,
                                                   std::chrono::milliseconds(500),
                                                   true);
 
