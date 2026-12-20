@@ -29,6 +29,8 @@ Les compilations s'exécutent sous un utilisateur non privilégié.
 - Le serveur de couverture utilise les options standard de rétention des résultats
   de `SimpleActionServer`. Une rétention de résultat après achèvement ne constitue
   pas une limite de durée de planification.
+  Nav2 1.5.4 a retiré le paramètre `GoalReceivedCallback` du constructeur de
+  `SimpleActionServer` ; l'appel ne le passe plus.
 - À l'arrêt, le nœud de comportement libère l'arbre puis rompt sa référence
   circulaire avec `BTContext`, après l'arrêt des callbacks. Les tests Lyrical ont
   révélé un SIGSEGV intermittent dans un thread Cyclone DDS pendant la fermeture
@@ -59,7 +61,7 @@ Les seuls correctifs appliqués à Fields2Cover sont des inclusions standard man
 | LD19/LDLiDAR | `4ee53a8b176037cf418a54b25007075bb2b1d3a0`, v0.3.0, adaptation lifecycle Nav2 |
 | RPLidar | `24cc9b6dea97e045bda1408eaa867ce730fd3fc3` |
 | STL27L | `bf668a89baf722a787dadc442860dcbf33a82f5a` |
-| webots_ros2 | `db4a77c84ee91445d39de9a631e5b57a888814e2`, simulation seulement |
+| webots_ros2 | `db4a77c84ee91445d39de9a631e5b57a888814e2`, simulation seulement, avec [webots_ros2#1059](https://github.com/cyberbotics/webots_ros2/pull/1059) en correctif (API `Handle` de ros2_control 6.14) jusqu'à sa fusion |
 
 L'ancienne copie Fields2Cover v2, inutilisée, n'est plus construite. L'image
 `ros2/Dockerfile.dev`, orpheline et divergente, est retirée ; utiliser
