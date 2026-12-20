@@ -51,6 +51,7 @@ Les seuls correctifs appliqués à Fields2Cover sont des inclusions standard man
 | Beluga | `22adc90e08cc7229cde042a756f044b908600fed` |
 | Sophus | `de0f8d3d92bf776271e16de56d1803940ebccab9` |
 | Nav2 Smac | `a6354f3f39d12c6e5c3e323f8021c831752edb23`, tag 1.5.1 |
+| Nav2 costmap | `c98a7dbad3e9b5f196cdc8b6384b3355d311150d`, tag 1.5.4, en-têtes identiques au paquet apt installé, correctif d'effacement sélectif ([GARDEN_GLOBAL_COSTMAP.md](GARDEN_GLOBAL_COSTMAP.md)) |
 | LD19/LDLiDAR | `4ee53a8b176037cf418a54b25007075bb2b1d3a0`, v0.3.0, adaptation lifecycle Nav2 |
 | RPLidar | `24cc9b6dea97e045bda1408eaa867ce730fd3fc3` |
 | STL27L | `bf668a89baf722a787dadc442860dcbf33a82f5a` |
