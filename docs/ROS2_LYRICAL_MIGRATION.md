@@ -40,6 +40,10 @@ Les paquets manquants du dépôt binaire Lyrical sont construits par
 `ros2/scripts/build_lyrical_vendor.sh`, commun à Docker et à la CI, dans
 `/opt/lyrical_vendor`. Le script ne modifie aucun sous-module du projet. Les constructions Docker
 utilisent des caches par architecture pour conserver les compilations après un échec.
+Les workflows Docker passent `ROS_APT_STAMP`, la date de publication du dépôt apt ROS
+(`ros2/scripts/ros_apt_stamp.sh`). Chaque étape qui installe des paquets ROS la déclare :
+une nouvelle synchronisation ROS reconstruit ces couches apt au lieu de réutiliser celles
+du cache du registre, figées sur l'ancienne version de Nav2.
 Les seuls correctifs appliqués à Fields2Cover sont des inclusions standard manquantes
 (`<iomanip>` et `<algorithm>`), sans changement de géométrie.
 

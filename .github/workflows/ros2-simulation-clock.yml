@@ -54,12 +54,20 @@ jobs:
       - name: Resolve cache reference
         run: echo "RUNTIME_CACHE=ghcr.io/${GITHUB_REPOSITORY,,}/mowgli-ros2:buildcache-amd64" >> "$GITHUB_ENV"
 
+      - name: Resolve ROS apt repository stamp
+        id: ros-apt
+        run: |
+          stamp=$(bash ros2/scripts/ros_apt_stamp.sh)
+          echo "stamp=$stamp" >> "$GITHUB_OUTPUT"
+
       - name: Build complete simulator and clock-test layer
         uses: docker/build-push-action@v7
         with:
           context: .
           file: ./ros2/Dockerfile
           target: simulation-clock-test
+          build-args: |
+            ROS_APT_STAMP=${{ steps.ros-apt.outputs.stamp }}
           platforms: linux/amd64
           load: true
           push: false
