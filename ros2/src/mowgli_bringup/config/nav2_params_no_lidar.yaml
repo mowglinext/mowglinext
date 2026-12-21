@@ -75,8 +75,9 @@ local_costmap:
   local_costmap:
     ros__parameters:
       # No static_layer: the window starts FREE (track_unknown_space is off),
-      # so an empty static map added nothing but a full-window rewrite and a
-      # full re-inflation at 10 Hz. Same composition as the global costmap.
+      # so an empty static map added nothing but a per-cell transform and copy
+      # every cycle. fleet_layer still reports the whole rolling window as
+      # updated. Same composition as the global costmap.
       plugins: ["fleet_layer", "inflation_layer"]
 
       # Second copy of the global fleet_layer above — keep them identical,

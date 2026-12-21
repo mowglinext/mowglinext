@@ -1820,9 +1820,8 @@ def test_no_lidar_variant_marks_fleet_peers_in_both_costmaps() -> None:
 def test_no_lidar_local_costmap_has_no_static_layer() -> None:
     """The no-LiDAR local costmap is the fleet peers plus inflation, nothing
     else. A rolling static_layer over an empty map changes no cell (unknown
-    space is not tracked, so the window already starts FREE) yet reports the
-    whole window as updated every cycle, which forced a full rewrite and a
-    full re-inflation of the 12 m window at 10 Hz in controller_server."""
+    space is not tracked, so the window already starts FREE) yet cost
+    controller_server a per-cell transform and copy every cycle."""
     lc = _load_no_lidar_params()["local_costmap"]["local_costmap"]["ros__parameters"]
     assert lc["plugins"] == ["fleet_layer", "inflation_layer"]
     assert "static_layer" not in lc
