@@ -16,7 +16,7 @@ config/
 │                                 #   count, wheel-slip dig detection
 ├── nav2_params_base.yaml         # Navigation stack — everything COMMON to both variants
 ├── nav2_params_lidar.yaml        # LiDAR overlay (obstacle layers, scan collision_monitor)
-├── nav2_params_no_lidar.yaml     # GPS-only overlay (static layers, pass-through monitor)
+├── nav2_params_no_lidar.yaml     # GPS-only overlay (fleet peers layer, fleet-only monitor)
 ├── twist_mux.yaml                # Velocity multiplexer priorities
 ├── foxglove_bridge.yaml          # Foxglove Studio visualization bridge
 └── mowgli_robot.yaml             # In-package TEMPLATE: the default value of
@@ -322,7 +322,7 @@ hardware_bridge:
 
 **Purpose:** Configure Nav2 navigation stack (planning, control, costmaps).
 
-The base file holds everything **common** to the two variants; each overlay carries **only** the genuine differences (costmap obstacle vs static layers, scan-based vs pass-through `collision_monitor`, `FollowPath.use_collision_detection`, FTC's obstacle flags). **Edit shared params in the base, variant params in the overlay** — `test_nav2_params.py` validates the merged result and pins the two variants in lockstep.
+The base file holds everything **common** to the two variants; each overlay carries **only** the genuine differences (LiDAR obstacle layer vs fleet peers layer, scan-based vs fleet-only `collision_monitor`, `FollowPath.use_collision_detection`, FTC's obstacle flags). **Edit shared params in the base, variant params in the overlay** — `test_nav2_params.py` validates the merged result and pins the two variants in lockstep.
 
 ### Navigation Stack Overview
 
@@ -340,7 +340,7 @@ nav2 (lifecycle manager)
   │
   ├── nav2_costmap_2d (obstacle map)
   │   ├── Obstacle layer: /scan_costmap from LiDAR (LiDAR variant)
-  │   ├── Static layer: /no_lidar_static_map (GPS-only variant)
+  │   ├── Fleet layer: /fleet/peer_obstacles (GPS-only variant)
   │   ├── Keepout filter: area boundary mask from map_server (global only)
   │   └── Inflation layer: costmap + inflation radius
   │
@@ -636,12 +636,12 @@ global_costmap:
         enabled: true
         filter_info_topic: "/costmap_filter_info"
 
-  # LiDAR overlay adds:    plugins: ["obstacle_layer", "keepout_filter", "inflation_layer"]
+  # LiDAR overlay adds:    plugins: ["obstacle_layer", "inflation_layer"], filters: ["keepout_filter"]
   #                        obstacle_layer source /scan_costmap (IMU-tilt-filtered),
   #                        min_obstacle_height 0.12, max 1.5, obstacle_max_range 3.0,
   #                        raytrace_max_range 8.0, observation_persistence 0.0
-  # no-LiDAR overlay adds: plugins: ["static_layer", "keepout_filter", "inflation_layer"]
-  #                        static_layer map_topic /no_lidar_static_map
+  # no-LiDAR overlay adds: plugins: ["fleet_layer", "inflation_layer"], filters: ["keepout_filter"]
+  #                        fleet_layer source /fleet/peer_obstacles (other fleet mowers)
 
 # Local costmap (used by controller, smaller window around robot) — base file
 local_costmap:
@@ -677,7 +677,7 @@ local_costmap:
         inflation_radius: 0.58
 
   # LiDAR overlay adds:    plugins: ["obstacle_layer", "inflation_layer"] on /scan_costmap
-  # no-LiDAR overlay adds: plugins: ["static_layer", "inflation_layer"] on /no_lidar_static_map
+  # no-LiDAR overlay adds: plugins: ["fleet_layer", "inflation_layer"] on /fleet/peer_obstacles
 ```
 
 #### collision_monitor Configuration

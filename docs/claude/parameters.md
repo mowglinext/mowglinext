@@ -17,7 +17,7 @@
 | `gui/asserts/mower_config.schema.json` | GUI form definition **and** the GUI's authoritative default source (14 sections, ~200 fields) | `settings.go` `getSchema` L1032, `GetSettingsYAMLDefaults` L1318 | maintainer; pinned to the template by `gui/pkg/api/schema_template_parity_test.go` |
 | `ros2/src/mowgli_bringup/config/nav2_params_base.yaml` (1193 L) | shared Nav2 params for BOTH LiDAR and no-LiDAR variants | `navigation.launch.py:659` (deep-merge) | maintainer |
 | `ros2/src/mowgli_bringup/config/nav2_params_lidar.yaml` (284 L) | LiDAR-only overlay (scan obstacle layers, scan collision_monitor) | `navigation.launch.py:270`, merged L663 | maintainer |
-| `ros2/src/mowgli_bringup/config/nav2_params_no_lidar.yaml` (80 L) | GPS-only overlay (static layers, pass-through monitor) | `navigation.launch.py:271`, merged L663 | maintainer |
+| `ros2/src/mowgli_bringup/config/nav2_params_no_lidar.yaml` (149 L) | GPS-only overlay (fleet peers layer, fleet-only collision_monitor) | `navigation.launch.py:271`, merged L663 | maintainer |
 | `ros2/src/mowgli_bringup/config/hardware_bridge.yaml` (158 L) | serial port/baud/rates, final merged-command slew `cmd_vel_*_{accel,decel}_limit`, IMU cal count, **dig detector** `dig_*` + repeat-dig escalation `dig_escalate_*` (Invariant 16) | `mowgli.launch.py:185` | maintainer |
 | `ros2/src/mowgli_bringup/config/twist_mux.yaml` (53 L) | 5 cmd_vel lanes + priorities; deliberately **no `locks:`** | `mowgli.launch.py:271` | maintainer |
 | `ros2/src/mowgli_bringup/config/foxglove_bridge.yaml` (11 L) | Foxglove params + GNSS-internal topic whitelist — **not referenced by any launch file** | nothing | maintainer |
@@ -473,9 +473,9 @@ There is **no `use_fusion_graph` arg** — it was removed with the dual EKF (Inv
 
 | Difference | LiDAR overlay | No-LiDAR overlay |
 |---|---|---|
-| Global costmap `plugins` | `[obstacle_layer, inflation_layer, keepout_filter]` | `[static_layer, inflation_layer, keepout_filter]` fed by `/no_lidar_static_map`. **Inflation BEFORE keepout in both** — the keepout mask already carries the body and must not be inflated (pinned by `test_global_costmap_inflates_before_the_keepout_filter`) |
-| Local costmap `plugins` | `[obstacle_layer, inflation_layer]` (L75) | `[static_layer, inflation_layer]` (L46) |
-| `FollowPath.primary_controller.use_collision_detection` | `true` (L13) | `false` (L11) |
+| Global costmap `plugins` | `[obstacle_layer, inflation_layer]` + `filters: [keepout_filter]` | `[fleet_layer, inflation_layer]` + `filters: [keepout_filter]`. **Inflation BEFORE keepout in both** — the keepout mask already carries the body and must not be inflated (pinned by `test_global_costmap_inflates_before_the_keepout_filter`) |
+| Local costmap `plugins` | `[obstacle_layer, inflation_layer]` (L103) | `[fleet_layer, inflation_layer]` (L80); no `static_layer` (`test_no_lidar_local_costmap_has_no_static_layer`) |
+| `FollowPath.primary_controller.use_collision_detection` | `true` (L14) | `true` (L22; local costmap = fleet peers) |
 | `FollowCoveragePath` obstacle flags | from base (`check_obstacles: true`, `enable_obstacle_deviation: true`) | `check_obstacles: false`, `enable_obstacle_deviation: false` (L20–21) |
 | `collision_monitor.polygons` | `[FootprintApproach, PolygonStopNarrow, PolygonSlow]` (L146) — all `enabled: true`; the static `PolygonStop` is kept **disabled** at L238–245 for the record | `[PolygonStop, FootprintApproach]` both `enabled: false`, `scan` source `enabled: false` (L56–80) — pass-through |
 | `planner_server.costmap_update_timeout` | unset in base and overlay → Nav2 default 1.0 | `5.0` (L28) |

@@ -23,7 +23,6 @@ install(
 install(
   PROGRAMS
     scripts/wait_for_tf.py
-    scripts/empty_static_map_pub.py
     scripts/cmd_vel_ws_relay.py
     scripts/fleet_peer_obstacles.py
   DESTINATION lib/${PROJECT_NAME}

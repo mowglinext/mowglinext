@@ -58,7 +58,7 @@ from launch.actions import (
     IncludeLaunchDescription,
     RegisterEventHandler,
 )
-from launch.conditions import IfCondition, UnlessCondition
+from launch.conditions import IfCondition
 from launch.event_handlers import OnProcessExit
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PythonExpression
@@ -255,7 +255,7 @@ def generate_launch_description() -> LaunchDescription:
     # ------------------------------------------------------------------
     # Config paths — one shared base + thin lidar/no-lidar overlays, deep-
     # merged in _inject_dock_pose_and_speeds below. The overlays carry ONLY
-    # what genuinely differs (costmap obstacle vs static layers, scan-based
+    # what genuinely differs (LiDAR obstacle layer vs fleet peers layer, scan-based
     # vs pass-through collision_monitor, FollowPath collision detection); the
     # base holds everything else so the two variants cannot silently drift.
     # ------------------------------------------------------------------
@@ -1285,18 +1285,6 @@ def generate_launch_description() -> LaunchDescription:
         )
     )
 
-    # No-lidar global_costmap needs an always-current static_layer to keep
-    # the costmap reporting current_=true under Nav2 Kilted's KeepoutFilter
-    # (otherwise every plan aborts with "Costmap timed out waiting for
-    # update"). Publishes a single empty OccupancyGrid (latched).
-    empty_static_map_pub = Node(
-        package="mowgli_bringup",
-        executable="empty_static_map_pub.py",
-        name="empty_static_map_pub",
-        output="screen",
-        condition=UnlessCondition(use_lidar),
-    )
-
     # ------------------------------------------------------------------
     # gps_link → gps static alias.
     # ------------------------------------------------------------------
@@ -1579,6 +1567,5 @@ def generate_launch_description() -> LaunchDescription:
             gps_dock_detection,
             wait_for_map_odom_tf,
             nav2_after_tf,
-            empty_static_map_pub,
         ]
     )
