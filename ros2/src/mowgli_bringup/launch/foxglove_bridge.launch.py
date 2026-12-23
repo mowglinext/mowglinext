@@ -38,6 +38,17 @@ def generate_launch_description() -> LaunchDescription:
     internal_gnss_topic_whitelist = (
         r"^(?!/(?:_gps_internal|gps_internal|universal_gnss)(?:/.*)?$).*"
     )
+    # The bridge opens a client for every service it advertises. Most of the
+    # graph's ~400 services are the per-node parameter, type-description and
+    # lifecycle plumbing nobody calls through it: those clients cost discovery
+    # memory in every process and CPU on each of the bridge's wake-ups. Live
+    # parameters use the "parameters" capability below, not these services.
+    service_whitelist = (
+        r"^(?!.*/(?:describe_parameters|get_parameter_types|get_parameters"
+        r"|list_parameters|set_parameters|set_parameters_atomically"
+        r"|get_type_description|change_state|get_state|get_available_states"
+        r"|get_available_transitions|get_transition_graph)$).*"
+    )
     # ------------------------------------------------------------------
     # Declared arguments
     # ------------------------------------------------------------------
@@ -103,6 +114,7 @@ def generate_launch_description() -> LaunchDescription:
                 "num_threads": ParameterValue(num_threads, value_type=int),
                 "topic_whitelist": [internal_gnss_topic_whitelist],
                 "client_topic_whitelist": [internal_gnss_topic_whitelist],
+                "service_whitelist": [service_whitelist],
                 "capabilities": [
                     "clientPublish",
                     "services",

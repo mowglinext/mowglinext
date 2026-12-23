@@ -477,6 +477,12 @@ COPY ros2/src/fusion_graph/config/  /ros2_ws/install/fusion_graph/share/fusion_g
 # and unreliable service discovery on ARM boards
 ENV RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
 
+# Cap glibc malloc arenas. Every ROS node runs 11-16 DDS and executor
+# threads, and glibc's default (8 x cores) lets each grow its own arena of
+# mostly idle heap. Two arenas per process trims an estimated ~30 MB
+# across the stack (x86, mowing).
+ENV MALLOC_ARENA_MAX=2
+
 # Entrypoint script sources both ROS and workspace setups before exec'ing CMD
 COPY ros2/scripts/ros2_entrypoint.sh /ros2_entrypoint.sh
 RUN chmod +x /ros2_entrypoint.sh
