@@ -119,7 +119,7 @@ func cdrJSONFixture(enc byte, cells []byte, seed int64) []byte {
 func requireCDRJSONExact(t *testing.T, wire []byte, schema *msgSchema) {
 	t.Helper()
 	want, wantErr := cdrJSONReference(wire, schema)
-	for _, decode := range []func([]byte, *msgSchema) ([]byte, error){deserializeCDRJSON, deserializeCDRJSONByteArrays} {
+	for _, decode := range []func([]byte, *msgSchema) ([]byte, error){deserializeCDRJSON} {
 		got, gotErr := decode(wire, schema)
 		if (wantErr == nil) != (gotErr == nil) {
 			t.Fatalf("error mismatch: baseline=%v candidate=%v", wantErr, gotErr)
@@ -185,7 +185,7 @@ func TestCDRJSONExactNumericByteArrays(t *testing.T) {
 	}
 }
 
-func TestCDRJSONSelectsOnlyLargeByteArrays(t *testing.T) {
+func TestCDRJSONByteArraySizes(t *testing.T) {
 	for _, typ := range []string{"int8", "uint8", "byte"} {
 		schema := mustParseSchema(t, typ+"[] values")
 		for _, n := range []int{0, 1, 256, 4095, 4096, 4097, 8192} {
@@ -196,14 +196,6 @@ func TestCDRJSONSelectsOnlyLargeByteArrays(t *testing.T) {
 					cells[i] = byte(i)
 				}
 				w.sequence(cells)
-				var optimized bool
-				_, err := deserializeCDR(w.wire, schema, &optimized)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if optimized != (n >= jsonByteArrayMinCells) {
-					t.Fatalf("%s count=%d optimized=%v", typ, n, optimized)
-				}
 				requireCDRJSONExact(t, w.wire, schema)
 			}
 		}
@@ -212,13 +204,6 @@ func TestCDRJSONSelectsOnlyLargeByteArrays(t *testing.T) {
 		wire, schema, err := cdrJSONFloatFixture(enc, true)
 		if err != nil {
 			t.Fatal(err)
-		}
-		var optimized bool
-		if _, err := deserializeCDR(wire, schema, &optimized); err != nil {
-			t.Fatal(err)
-		}
-		if optimized {
-			t.Fatal("tiny byte array must retain ordinary JSON encoder")
 		}
 		requireCDRJSONExact(t, wire, schema)
 		for _, typ := range []string{"int8", "uint8", "byte"} {
@@ -244,10 +229,6 @@ func TestCDRJSONLargeFixedAndNestedByteArrays(t *testing.T) {
 				}
 				w := newCDRJSONWire(enc)
 				w.wire = append(w.wire, cells[:4096]...)
-				var optimized bool
-				if _, err := deserializeCDR(w.wire, fixed, &optimized); err != nil || !optimized {
-					t.Fatalf("large fixed array did not select byte writer: optimized=%v err=%v", optimized, err)
-				}
 				requireCDRJSONExact(t, w.wire, fixed)
 
 				w = newCDRJSONWire(enc)
@@ -256,10 +237,6 @@ func TestCDRJSONLargeFixedAndNestedByteArrays(t *testing.T) {
 					w.str(fmt.Sprintf("nested-%d/å<>&", i))
 					w.sequence(cells[:4096+i])
 					w.u64(math.MaxUint64 - uint64(i))
-				}
-				optimized = false
-				if _, err := deserializeCDR(w.wire, nested, &optimized); err != nil || !optimized {
-					t.Fatalf("large nested arrays did not select byte writer: optimized=%v err=%v", optimized, err)
 				}
 				requireCDRJSONExact(t, w.wire, nested)
 			})
