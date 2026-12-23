@@ -44,7 +44,7 @@
 | `launch/mowgli.launch.py` | 298 | Tier-1 hardware: robot_state_publisher (xacro args from robot config), hardware_bridge, twist_mux |
 | `launch/nav2_navigation_launch.py` | 358 | Vendored nav2_bringup `navigation_launch.py` (Jazzy) minus route_server, plus `docking_server` + `coverage_server` |
 | `launch/sim_full_system.launch.py` | 535 | Webots full stack (sim_time=true), sim helpers, own twist_mux/navsat/map_server |
-| `launch/foxglove_bridge.launch.py` | 129 | Shared foxglove_bridge (1 MB send buffer, 2 s respawn), included by `full_system`; 2 production threads, automatic selection standalone |
+| `launch/foxglove_bridge.launch.py` | 141 | Shared foxglove_bridge (1 MB send buffer, 2 s respawn; `service_whitelist` leaves out parameter, type-description and lifecycle services), included by `full_system`; 2 production threads, automatic selection standalone |
 | **`config/`** | | |
 | `config/mowgli_robot.yaml` | 739 | TEMPLATE of every robot-param default (Invariant 15); installed sparse twin is `install/config/mowgli/mowgli_robot.yaml` |
 | `config/backends/<backend>.yaml` | — | per-`HARDWARE_BACKEND` DEFAULT overrides (only `openmower.yaml` today), layered template ← backend ← installed by `robot_config_util.load_robot_config`; never adds keys (`test_robot_config_util.py`); mirrored into the GUI by `gui/cmd/gen-backend-defaults` |

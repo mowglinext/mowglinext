@@ -224,3 +224,17 @@ def test_shared_definition_preserves_production_capabilities_and_gnss_filter():
         assert re.match(pattern, prefix + "/status") is None
     for public in ("/gps/fix", "/gps/status", "/imu/data", "/universal_gnss_other"):
         assert re.match(pattern, public)
+
+
+def test_only_callable_services_are_advertised():
+    node, context, _ = _production_bridge()
+    (pattern,) = _parameters(node, context)["service_whitelist"]
+    for service in ("set_parameters", "get_type_description", "change_state"):
+        assert re.match(pattern, f"/controller_server/{service}") is None
+    for service in (
+        "/behavior_tree_node/high_level_control",
+        "/hardware_bridge/emergency_stop",
+        "/map_server_node/get_mowing_area",
+        "/lifecycle_manager_navigation/manage_nodes",
+    ):
+        assert re.match(pattern, service)
