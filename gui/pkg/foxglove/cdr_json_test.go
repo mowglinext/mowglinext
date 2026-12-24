@@ -398,3 +398,15 @@ func BenchmarkCDRJSON(b *testing.B) {
 		})
 	}
 }
+
+func TestCDRJSONDoesNotPoolMapBuffers(t *testing.T) {
+	schema := mustParseSchema(t, cdrJSONTestSchema)
+	if _, err := deserializeCDRJSON(cdrJSONFixture(1, make([]byte, 300_000), 719), schema); err != nil {
+		t.Fatal(err)
+	}
+	w := cdrJSONWriters.Get().(*cdrJSONWriter)
+	defer cdrJSONWriters.Put(w)
+	if got := cap(w.out) + cap(w.scratch); got > maxPooledJSONBytes {
+		t.Fatalf("pooled writer keeps %d bytes after a map", got)
+	}
+}

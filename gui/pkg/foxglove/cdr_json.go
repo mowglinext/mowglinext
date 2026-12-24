@@ -22,7 +22,13 @@ func deserializeCDRJSON(data []byte, schema *msgSchema) ([]byte, error) {
 	}
 	schema.jsonOnce.Do(func() { schema.json = newJSONMessage(schema.Fields) })
 	w := cdrJSONWriters.Get().(*cdrJSONWriter)
-	defer cdrJSONWriters.Put(w)
+	defer func() {
+		// Drop a map's megabyte buffers instead of pooling them: they would stay
+		// live between maps, and the heap grows to twice what is live.
+		if cap(w.out)+cap(w.scratch) <= maxPooledJSONBytes {
+			cdrJSONWriters.Put(w)
+		}
+	}()
 	w.cdrReader = *r
 	w.out = w.out[:0]
 	err = w.message(schema.json)
@@ -33,6 +39,8 @@ func deserializeCDRJSON(data []byte, schema *msgSchema) ([]byte, error) {
 	// The result outlives this call (last-message cache, subscriber mailboxes).
 	return append(make([]byte, 0, len(w.out)), w.out...), nil
 }
+
+const maxPooledJSONBytes = 256 << 10
 
 var cdrJSONWriters = sync.Pool{New: func() any { return new(cdrJSONWriter) }}
 
