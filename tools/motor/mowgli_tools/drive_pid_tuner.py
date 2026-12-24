@@ -1190,7 +1190,7 @@ class DrivePidTuner(Node):
         if distance <= 0.0:
             raise RuntimeError("Robot is charging and no undock distance was provided.")
         duration = distance / max(speed, 1e-6)
-        self.get_logger().warn(
+        self.get_logger().warning(
             f"Robot is charging, reversing {distance:.2f} m at {speed:.2f} m/s to leave the dock."
         )
         self._drive_for_duration(vx=-speed, duration_s=duration)
@@ -2479,7 +2479,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return node.run()
     except KeyboardInterrupt:
-        node.get_logger().warn("Interrupted by operator, stopping and restoring state.")
+        node.get_logger().warning("Interrupted by operator, stopping and restoring state.")
         return 130
     finally:
         node.destroy_node()

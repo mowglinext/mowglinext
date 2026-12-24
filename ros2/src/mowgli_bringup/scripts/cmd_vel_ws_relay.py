@@ -111,7 +111,7 @@ async def _ws_handler(websocket) -> None:
                         _node.publish_zero()
                     latest_msg = None
             except (ValueError, KeyError) as exc:
-                _node.get_logger().warn(f"cmd_vel_ws_relay: bad message: {exc}")
+                _node.get_logger().warning(f"cmd_vel_ws_relay: bad message: {exc}")
     except websockets.exceptions.ConnectionClosed:
         pass
     finally:
