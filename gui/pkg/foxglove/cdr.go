@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync"
 )
 
 // ---------------------------------------------------------------------------
@@ -26,14 +27,17 @@ const (
 type schemaField struct {
 	Name      string
 	Kind      fieldKind
-	Primitive string       // for kindPrimitive / kindFixedArray / kindDynArray base type
-	ArrayLen  int          // for kindFixedArray
+	Primitive string        // for kindPrimitive / kindFixedArray / kindDynArray base type
+	ArrayLen  int           // for kindFixedArray
 	SubFields []schemaField // for kindMessage (inline or referenced)
 }
 
 // msgSchema is a parsed ROS2 message definition.
 type msgSchema struct {
 	Fields []schemaField
+
+	jsonOnce sync.Once
+	json     *jsonMessage // built from Fields by deserializeCDRJSON
 }
 
 // ParseSchema parses a multi-message ROS2 .msg definition (as provided by
@@ -290,20 +294,23 @@ func primitiveSize(t string) int {
 
 // cdrReader reads CDR-encoded data using a parsed schema.
 type cdrReader struct {
-	data           []byte
-	offset         int
-	le             bool // little-endian
-	maxAlign       int  // max alignment (4 for XCDR2/PLAIN_CDR2, 8 for CDR1)
-	jsonByteArrays *bool // non-nil enables numeric array markers and records their use
+	data     []byte
+	offset   int
+	le       bool // little-endian
+	maxAlign int  // max alignment (4 for XCDR2/PLAIN_CDR2, 8 for CDR1)
 }
 
 // DeserializeCDR deserializes CDR-encoded data using the given schema into a
 // JSON-friendly map. The data must include the 4-byte CDR encapsulation header.
 func DeserializeCDR(data []byte, schema *msgSchema) (map[string]interface{}, error) {
-	return deserializeCDR(data, schema, nil)
+	r, err := newCDRReader(data)
+	if err != nil {
+		return nil, err
+	}
+	return r.readMessage(schema.Fields)
 }
 
-func deserializeCDR(data []byte, schema *msgSchema, jsonByteArrays *bool) (map[string]interface{}, error) {
+func newCDRReader(data []byte) (*cdrReader, error) {
 	if len(data) < 4 {
 		return nil, fmt.Errorf("cdr: data too short (%d bytes)", len(data))
 	}
@@ -321,9 +328,7 @@ func deserializeCDR(data []byte, schema *msgSchema, jsonByteArrays *bool) (map[s
 	if enc == 0x06 || enc == 0x07 {
 		maxAlign = 4 // PLAIN_CDR2: 4-byte max alignment
 	}
-	r := &cdrReader{data: data, offset: 4, le: le, maxAlign: maxAlign, jsonByteArrays: jsonByteArrays}
-
-	return r.readMessage(schema.Fields)
+	return &cdrReader{data: data, offset: 4, le: le, maxAlign: maxAlign}, nil
 }
 
 func (r *cdrReader) readMessage(fields []schemaField) (map[string]interface{}, error) {
@@ -349,22 +354,30 @@ func (r *cdrReader) readField(f schemaField) (interface{}, error) {
 	case kindFixedArray:
 		return r.readArray(f, f.ArrayLen)
 	case kindDynArray:
-		r.align(4)
-		length, err := r.readUint32()
+		length, err := r.readArrayLength()
 		if err != nil {
 			return nil, err
 		}
-		// Guard against a corrupt/hostile length triggering a huge make().
-		// Every element consumes at least one byte on the wire, so the count
-		// can never exceed the bytes remaining in the buffer.
-		if int(length) > len(r.data)-r.offset {
-			return nil, fmt.Errorf("cdr: dynamic array length %d exceeds %d remaining bytes",
-				length, len(r.data)-r.offset)
-		}
-		return r.readArray(f, int(length))
+		return r.readArray(f, length)
 	default:
 		return nil, fmt.Errorf("unknown field kind %d", f.Kind)
 	}
+}
+
+func (r *cdrReader) readArrayLength() (int, error) {
+	r.align(4)
+	length, err := r.readUint32()
+	if err != nil {
+		return 0, err
+	}
+	// Guard against a corrupt/hostile length triggering a huge make().
+	// Every element consumes at least one byte on the wire, so the count
+	// can never exceed the bytes remaining in the buffer.
+	if int(length) > len(r.data)-r.offset {
+		return 0, fmt.Errorf("cdr: dynamic array length %d exceeds %d remaining bytes",
+			length, len(r.data)-r.offset)
+	}
+	return int(length), nil
 }
 
 func (r *cdrReader) readArray(f schemaField, count int) (interface{}, error) {
@@ -398,16 +411,6 @@ func (r *cdrReader) readArray(f schemaField, count int) (interface{}, error) {
 func (r *cdrReader) readPrimitiveArray(typ string, count int) (interface{}, error) {
 	size := primitiveSize(typ)
 	r.align(size)
-	if r.jsonByteArrays != nil && count >= jsonByteArrayMinCells && (typ == "int8" || typ == "uint8" || typ == "byte") {
-		*r.jsonByteArrays = true
-		if count > len(r.data)-r.offset {
-			return nil, fmt.Errorf("cdr: unexpected end of data")
-		}
-		cells := r.data[r.offset : r.offset+count]
-		r.offset += count
-		return numericByteArray{cells: cells, signed: typ == "int8"}, nil
-	}
-
 	switch typ {
 	case "uint8", "byte":
 		// Return as []int to match JSON number semantics
@@ -475,31 +478,57 @@ func (r *cdrReader) readPrimitiveArray(typ string, count int) (interface{}, erro
 			switch typ {
 			case "uint16":
 				var v uint16
-				if r.le { v = binary.LittleEndian.Uint16(r.data[r.offset:]) } else { v = binary.BigEndian.Uint16(r.data[r.offset:]) }
+				if r.le {
+					v = binary.LittleEndian.Uint16(r.data[r.offset:])
+				} else {
+					v = binary.BigEndian.Uint16(r.data[r.offset:])
+				}
 				arr[i] = int(v)
 			case "int16":
 				var v uint16
-				if r.le { v = binary.LittleEndian.Uint16(r.data[r.offset:]) } else { v = binary.BigEndian.Uint16(r.data[r.offset:]) }
+				if r.le {
+					v = binary.LittleEndian.Uint16(r.data[r.offset:])
+				} else {
+					v = binary.BigEndian.Uint16(r.data[r.offset:])
+				}
 				arr[i] = int(int16(v))
 			case "uint32":
 				var v uint32
-				if r.le { v = binary.LittleEndian.Uint32(r.data[r.offset:]) } else { v = binary.BigEndian.Uint32(r.data[r.offset:]) }
+				if r.le {
+					v = binary.LittleEndian.Uint32(r.data[r.offset:])
+				} else {
+					v = binary.BigEndian.Uint32(r.data[r.offset:])
+				}
 				arr[i] = v
 			case "int32":
 				var v uint32
-				if r.le { v = binary.LittleEndian.Uint32(r.data[r.offset:]) } else { v = binary.BigEndian.Uint32(r.data[r.offset:]) }
+				if r.le {
+					v = binary.LittleEndian.Uint32(r.data[r.offset:])
+				} else {
+					v = binary.BigEndian.Uint32(r.data[r.offset:])
+				}
 				arr[i] = int32(v)
 			case "uint64":
 				var v uint64
-				if r.le { v = binary.LittleEndian.Uint64(r.data[r.offset:]) } else { v = binary.BigEndian.Uint64(r.data[r.offset:]) }
+				if r.le {
+					v = binary.LittleEndian.Uint64(r.data[r.offset:])
+				} else {
+					v = binary.BigEndian.Uint64(r.data[r.offset:])
+				}
 				arr[i] = v
 			case "int64":
 				var v uint64
-				if r.le { v = binary.LittleEndian.Uint64(r.data[r.offset:]) } else { v = binary.BigEndian.Uint64(r.data[r.offset:]) }
+				if r.le {
+					v = binary.LittleEndian.Uint64(r.data[r.offset:])
+				} else {
+					v = binary.BigEndian.Uint64(r.data[r.offset:])
+				}
 				arr[i] = int64(v)
 			default:
 				v, err := r.readPrimitive(typ)
-				if err != nil { return nil, err }
+				if err != nil {
+					return nil, err
+				}
 				arr[i] = v
 				continue
 			}
@@ -566,20 +595,26 @@ func (r *cdrReader) readPrimitive(typ string) (interface{}, error) {
 }
 
 func (r *cdrReader) readString() (string, error) {
+	s, err := r.readStringBytes()
+	return string(s), err
+}
+
+// readStringBytes returns the string's bytes inside the frame.
+func (r *cdrReader) readStringBytes() ([]byte, error) {
 	r.align(4)
 	length, err := r.readUint32()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if length == 0 {
-		return "", nil
+		return nil, nil
 	}
 	end := r.offset + int(length)
 	if end > len(r.data) {
-		return "", fmt.Errorf("cdr: string overflows data (need %d, have %d)", end, len(r.data))
+		return nil, fmt.Errorf("cdr: string overflows data (need %d, have %d)", end, len(r.data))
 	}
 	// CDR strings include a null terminator in the length count.
-	s := string(r.data[r.offset : end-1])
+	s := r.data[r.offset : end-1]
 	r.offset = end
 	return s, nil
 }
