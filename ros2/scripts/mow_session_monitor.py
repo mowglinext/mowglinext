@@ -402,7 +402,7 @@ class MowSessionMonitor(Node):
             from diagnostic_msgs.msg import DiagnosticArray  # type: ignore
             sub("/fusion_graph/diagnostics", DiagnosticArray, self._fg_diag_cb, QOS_RELIABLE)
         except ImportError as exc:
-            self.get_logger().warn(f"diagnostic_msgs not available: {exc} — fg diagnostics will be missing.")
+            self.get_logger().warning(f"diagnostic_msgs not available: {exc} — fg diagnostics will be missing.")
 
         # LocalizationMonitorNode's DEAD_RECKONING verdict (mowglinext#694) —
         # QOS_LATCHED to match its transient_local publisher, so a monitor
@@ -427,7 +427,7 @@ class MowSessionMonitor(Node):
             sub("/gps/absolute_pose", AbsolutePose, self._gps_abs_cb, QOS_RELIABLE)
             sub("/gps/status", GnssStatus, self._gnss_status_cb, QOS_RELIABLE)
         except ImportError as exc:
-            self.get_logger().warn(f"mowgli_interfaces not available: {exc} — BT/status fields will be missing.")
+            self.get_logger().warning(f"mowgli_interfaces not available: {exc} — BT/status fields will be missing.")
 
         # Raw pre-bridge Universal GNSS status + the receiver's own snapshot
         # service (mowglinext#694 field-evidence set). Only present when
@@ -457,7 +457,7 @@ class MowSessionMonitor(Node):
                 1.0, self._poll_receiver_snapshot, callback_group=cb
             )
         except ImportError as exc:
-            self.get_logger().warn(
+            self.get_logger().warning(
                 f"universal_gnss_msgs not available: {exc} — raw receiver status/snapshot fields will be missing."
             )
 
@@ -1135,7 +1135,7 @@ class MowSessionMonitor(Node):
             self.file.write(json.dumps(record, default=_json_default) + "\n")
             self.sample_count += 1
         except Exception as exc:
-            self.get_logger().warn(f"Failed to write sample: {exc}")
+            self.get_logger().warning(f"Failed to write sample: {exc}")
 
     # ------------------------------------------------------------------
     # Metadata + summary
