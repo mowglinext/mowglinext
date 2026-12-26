@@ -15,7 +15,8 @@
 // because the lon PID is floored up to min_speed_mps for smooth normal
 // driving and would still push forward into the obstruction. While in_stall
 // the caller caps cmd_vel at stall_crawl_speed (bypassing that floor) and
-// freezes the carrot so lon_error can't run away ahead of a stuck robot.
+// holds the carrot at the crawl lead so lon_error can't run away ahead of a
+// stuck robot.
 
 #pragma once
 
@@ -46,7 +47,7 @@ struct FtcStallResult
 // debounce state (mutated in place), accumulated
 // while stalling and reset to 0 the instant traction returns. Returns the
 // eased target plus `in_stall` so the caller can also bound the commanded
-// velocity and freeze the carrot (see the header comment above).
+// velocity and hold the carrot (see the header comment above).
 inline FtcStallResult StallDecision(double target_speed,
                                     double cmd_speed,
                                     double measured_fwd_speed,
@@ -77,6 +78,15 @@ inline FtcStallResult StallDecision(double target_speed,
     return {std::min(target_speed, cfg.stall_crawl_speed), true};
   }
   return {target_speed, false};
+}
+
+/// Whether the carrot must hold this tick because of a stall: only once it
+/// leads the robot far enough for the lon PID (kp_lon) to ask for the crawl
+/// speed. Holding it any closer commands next to no forward speed, so a robot
+/// that latched while level with its carrot could never move and release it.
+inline bool StallFreezesCarrot(bool in_stall, double carrot_lead, double crawl_speed, double kp_lon)
+{
+  return in_stall && carrot_lead * kp_lon >= crawl_speed;
 }
 
 /// Bound a positive PID output by the acceleration-limited carrot speed while

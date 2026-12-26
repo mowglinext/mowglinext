@@ -1314,7 +1314,7 @@ void FTCController::update_control_point(double dt)
       // down to a slow crawl until traction returns. Easing the carrot's target
       // speed alone is not enough: the lon PID would still be floored up to
       // min_speed_mps and push into the obstruction, so while `in_stall` we also
-      // freeze the carrot (below) and cap the commanded velocity at the crawl
+      // hold the carrot (below) and cap the commanded velocity at the crawl
       // speed (calculate_velocity_commands). See ftc_stall.hpp for the pure
       // decision function + unit tests (test_ftc_stall.cpp).
       const FtcStallCfg stall_cfg{config_.stall_speed_ratio,
@@ -1358,11 +1358,15 @@ void FTCController::update_control_point(double dt)
       double distance_to_move = dt * current_movement_speed_;
       double angle_to_move = dt * config_.speed_angular * (M_PI / 180.0);
 
-      // While stalled (blocked or slipping) freeze the carrot in place. The
-      // robot isn't moving, so advancing the carrot would only grow lon_error
-      // ahead of the chassis and make the lon PID push harder into the
-      // obstruction — the runaway that dug holes.
-      if (is_stalled_ || hold_carrot)
+      // While stalled (blocked or slipping) hold the carrot at the crawl lead.
+      // Advancing it further would only grow lon_error ahead of the chassis
+      // and make the lon PID push harder into the obstruction — the runaway
+      // that dug holes.
+      if (StallFreezesCarrot(is_stalled_,
+                             local_control_point_.translation().x(),
+                             config_.stall_crawl_speed,
+                             config_.kp_lon) ||
+          hold_carrot)
       {
         distance_to_move = 0.0;
         angle_to_move = 0.0;
