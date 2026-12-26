@@ -223,6 +223,47 @@ TEST(StallDecision, LatchedStallReleasesWhenTractionReturnsAtTheCrawl)
   EXPECT_DOUBLE_EQ(stall_time, 0.0);
 }
 
+// A robot that latched a stall while the carrot was not ahead of it (a slow
+// wheel spin-up after a pivot) is commanded kp_lon * lead = 0, so it can never
+// move fast enough to release the latch. The carrot must still build the lead
+// that asks for the crawl speed.
+TEST(StallDecision, LatchedStallWithNoCarrotLeadStillDrivesAndReleases)
+{
+  mnp::FtcStallCfg cfg;
+  const double dt = 0.1, kp_lon = 1.0, acceleration = 0.2;
+  double stall_time = 1.0;  // latched
+  double cmd = cfg.stall_crawl_speed, lead = 0.0, measured = 0.0;
+  bool released = false;
+  for (int tick = 0; tick < 100 && !released; ++tick)
+  {
+    const auto out = mnp::StallDecision(0.20, cmd, measured, dt, cfg, stall_time);
+    released = !out.in_stall;
+    cmd = out.target_speed < cmd ? std::max(out.target_speed, cmd - acceleration * dt)
+                                 : std::min(out.target_speed, cmd + acceleration * dt);
+    if (!mnp::StallFreezesCarrot(out.in_stall, lead, cfg.stall_crawl_speed, kp_lon))
+    {
+      lead += cmd * dt;
+    }
+    measured = std::min(kp_lon * lead, cfg.stall_crawl_speed);  // healthy wheels
+    lead -= measured * dt;
+  }
+  EXPECT_TRUE(released);
+}
+
+// Blocked wheels: the carrot stops at the crawl lead and cannot run away.
+TEST(StallDecision, BlockedRobotCarrotLeadStaysAtTheCrawlLead)
+{
+  double lead = 0.0;
+  for (int tick = 0; tick < 100; ++tick)
+  {
+    if (!mnp::StallFreezesCarrot(true, lead, 0.08, 1.0))
+    {
+      lead += 0.008;
+    }
+  }
+  EXPECT_NEAR(lead, 0.08, 0.009);
+}
+
 TEST(StallDecision, AnUnlatchedCrawlCommandIsStillNotAStall)
 {
   mnp::FtcStallCfg cfg;
